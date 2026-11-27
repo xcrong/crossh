@@ -2,6 +2,9 @@
 # Pre-commit hook: keep CI green by running the same checks locally.
 # Mirrors .github/workflows/ci.yml (fmt + clippy). Set CROSSH_HOOK_TEST=1
 # to also run `cargo test --release` before committing.
+# When editing platform cfg branches, check imports/fields/private methods are
+# not used on only one platform: local macOS clippy cannot see cfg(windows) or
+# cfg(not(any(macos, windows))) code.
 #
 # Installed via `git config core.hooksPath scripts` so this file is shared.
 
@@ -12,11 +15,11 @@ cd "$(git rev-parse --show-toplevel)"
 echo "==> architecture checks"
 scripts/check-architecture.sh
 
-echo "==> cargo fmt --check"
-cargo fmt --check
+echo "==> cargo fmt --all -- --check"
+cargo fmt --all -- --check
 
-echo "==> cargo clippy --workspace --all-targets -- -D warnings"
-cargo clippy --workspace --all-targets --quiet -- -D warnings
+echo "==> cargo clippy --workspace --all-targets -- -D warnings --force-warn clippy::too_many_lines"
+cargo clippy --workspace --all-targets --quiet -- -D warnings --force-warn clippy::too_many_lines
 
 if [ "${CROSSH_HOOK_TEST:-0}" = "1" ]; then
     echo "==> cargo test --release"
