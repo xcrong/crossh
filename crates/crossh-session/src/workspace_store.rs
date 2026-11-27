@@ -262,8 +262,8 @@ fn save_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn sync_dir(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
+    // `File::open`/`sync_all` 跨平台可用，用 `cfg!` 让 Windows 也类型检查这条路径。
+    if cfg!(unix) {
         let dir = std::fs::File::open(path)?;
         dir.sync_all()?;
     }

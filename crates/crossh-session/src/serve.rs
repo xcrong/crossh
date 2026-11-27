@@ -793,38 +793,32 @@ async fn detach_conn(
 /// - 恢复跑独立线程，`attach` 回放不被暂留挡住；连续接入各起一线程，
 ///   都读最新值恢复，以后到者为准自然收敛。
 async fn maybe_nudge_redraw(handle: &Handle, client: ControllerId) {
-    // Windows 无 `tcgetpgrp`：恒按无前台处理，只回放不 nudge。
-    #[cfg(windows)]
-    {
-        let _ = (handle, client);
-        return;
-    }
-    #[cfg(not(windows))]
-    {
-        let ready = {
-            let e = handle.lock().await;
-            let foreground = e.child.foreground_program();
-            let is_observer = e.ownership.controller() != Some(client);
-            let alive = e.meta.alive;
-            let transient = e.child.feed.lock().ok().and_then(|mut f| {
+    // Windows 的 `foreground_program()` 恒 false，`redraw_nudge` 按无前台处理
+    // 直接返回 None，与原来的平台早退等价；主体无条件编译以便本地 clippy 覆盖。
+    let ready = {
+        let e = handle.lock().await;
+        let foreground = e.child.foreground_program();
+        let is_observer = e.ownership.controller() != Some(client);
+        let alive = e.meta.alive;
+        let transient =
+            e.child.feed.lock().ok().and_then(|mut f| {
                 f.poll_redraw_nudge(alive, foreground, is_observer, Instant::now())
             });
-            transient.map(|t| (t, e.child.nudge_resizer(), Arc::clone(&e.child.feed)))
-        };
-        let Some((transient, resizer, feed)) = ready else {
-            return;
-        };
-        let entry = handle.clone();
-        let settled = move || {
-            let size = feed.lock().ok().map(|f| f.current_size())?;
-            // 真实 `resize` 短暂持会话锁时拿不到，按存活处理（尺寸以环为准）；
-            // 拿得到则看 `alive`，死了就放弃恢复。
-            let alive = entry.try_lock().map(|e| e.meta.alive).unwrap_or(true);
-            alive.then_some(size)
-        };
-        if let Err(e) = run_redraw_nudge(transient, REDRAW_NUDGE_SETTLE, resizer, settled) {
-            log::debug!("nudge spawn failed: {e}");
-        }
+        transient.map(|t| (t, e.child.nudge_resizer(), Arc::clone(&e.child.feed)))
+    };
+    let Some((transient, resizer, feed)) = ready else {
+        return;
+    };
+    let entry = handle.clone();
+    let settled = move || {
+        let size = feed.lock().ok().map(|f| f.current_size())?;
+        // 真实 `resize` 短暂持会话锁时拿不到，按存活处理（尺寸以环为准）；
+        // 拿得到则看 `alive`，死了就放弃恢复。
+        let alive = entry.try_lock().map(|e| e.meta.alive).unwrap_or(true);
+        alive.then_some(size)
+    };
+    if let Err(e) = run_redraw_nudge(transient, REDRAW_NUDGE_SETTLE, resizer, settled) {
+        log::debug!("nudge spawn failed: {e}");
     }
 }
 

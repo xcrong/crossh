@@ -15,9 +15,7 @@ use std::thread;
 use tokio::sync::broadcast;
 
 use crate::feed::FeedState;
-use crate::session::Query;
-#[cfg(unix)]
-use crate::session::foreground_command_running;
+use crate::session::{Query, foreground_command_running};
 use crate::workspace::TermSize;
 use crossh_core::terminal::{LocalShellEnvironment, insert_zed_terminal_env};
 
@@ -212,6 +210,20 @@ pub struct ChildSession {
     _shell_env: Option<LocalShellEnvironment>,
 }
 
+/// 前台进程组 id：Unix 问 `MasterPty`，其它平台无此 OS API 恒 `None`。
+#[cfg(unix)]
+fn master_foreground_pgid(master: &Mutex<Option<Box<dyn MasterPty + Send>>>) -> Option<i32> {
+    master
+        .lock()
+        .ok()
+        .and_then(|m| m.as_ref().and_then(|m| m.process_group_leader()))
+}
+
+#[cfg(not(unix))]
+fn master_foreground_pgid(_master: &Mutex<Option<Box<dyn MasterPty + Send>>>) -> Option<i32> {
+    None
+}
+
 impl ChildSession {
     pub fn spawn(id: &str, opt: SpawnOptions) -> std::io::Result<Self> {
         let pty_system = native_pty_system();
@@ -360,21 +372,10 @@ impl ChildSession {
         }
     }
 
-    /// 前台是否有 shell 之外的程序：Unix 问内核，Windows 恒 false 只回放。
-    #[cfg(unix)]
+    /// 前台是否有 shell 之外的程序：Unix 问内核，其它平台恒 false 只回放。
     pub fn foreground_program(&self) -> bool {
-        let fg = self
-            .master
-            .lock()
-            .ok()
-            .and_then(|m| m.as_ref().and_then(|m| m.process_group_leader()));
+        let fg = master_foreground_pgid(&self.master);
         foreground_command_running(fg, self.shell_pid)
-    }
-
-    /// Windows 无 `tcgetpgrp`：恒按无前台处理，只回放不 nudge。
-    #[cfg(not(unix))]
-    pub fn foreground_program(&self) -> bool {
-        false
     }
 
     /// 非阻塞收割退出码（未退出返回 `None`；句柄已移交返回 `None`）。
