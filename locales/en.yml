@@ -194,9 +194,31 @@ git:
   branches_tab: Branches
   stashes_tab: Stash
   remotes_tab: Remotes
+  worktrees_tab: Worktrees
   branches: Branches
   stashes: Stash
   remotes: Remotes
+  worktrees: Worktrees
+  worktrees_empty: No worktrees
+  worktrees_add: New worktree
+  worktrees_prune: Prune
+  worktrees_path: Path
+  worktrees_path_placeholder: /path/to/linked
+  worktrees_branch: Branch
+  worktrees_branch_placeholder: Empty uses HEAD; existing checks out, new creates
+  worktrees_cancel: Cancel
+  worktrees_remove: Remove
+  worktrees_force_remove: Force remove
+  worktrees_remove_confirm: Remove this worktree?
+  worktrees_remove_dirty_confirm: Has uncommitted changes. Force remove?
+  worktrees_open: Open
+  worktrees_main: Main
+  worktrees_locked: Locked
+  worktrees_prunable: Prunable
+  worktrees_bare: Bare
+  worktrees_lock: Lock
+  worktrees_unlock: Unlock
+  worktrees_missing: Worktree path is gone; list refreshed
   staged_changes: Staged Changes
   changes: Changes
   no_history: No commits yet

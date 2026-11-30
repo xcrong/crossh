@@ -145,6 +145,91 @@ impl GitWindow {
         }
     }
 
+    pub(super) fn handle_worktree_add_path_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "enter" | "return" => {
+                window.focus(&self.worktree_add_branch_focus, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            "escape" => {
+                self.close_worktree_add(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "tab" => {
+                window.focus(&self.worktree_add_branch_focus, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if dispatch_text_editing_key(&mut self.worktree_add_path, event, cx) {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_worktree_add_path_pointer(
+        &mut self,
+        event: &TextPointerEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if apply_pointer_selection(&mut self.worktree_add_path, event) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_worktree_add_branch_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "enter" | "return" => {
+                self.submit_worktree_add(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "escape" => {
+                self.close_worktree_add(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "tab" => {
+                window.focus(&self.worktree_add_path_focus, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if dispatch_text_editing_key(&mut self.worktree_add_branch, event, cx) {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_worktree_add_branch_pointer(
+        &mut self,
+        event: &TextPointerEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if apply_pointer_selection(&mut self.worktree_add_branch, event) {
+            cx.notify();
+        }
+    }
+
     pub(super) fn handle_commit_editor_key(
         &mut self,
         event: &KeyDownEvent,
@@ -285,6 +370,10 @@ impl GitWindow {
             &mut self.remote_add_name
         } else if self.remote_add_url_focus.is_focused(window) {
             &mut self.remote_add_url
+        } else if self.worktree_add_path_focus.is_focused(window) {
+            &mut self.worktree_add_path
+        } else if self.worktree_add_branch_focus.is_focused(window) {
+            &mut self.worktree_add_branch
         } else {
             &mut self.commit_editor.state
         }
@@ -297,6 +386,10 @@ impl GitWindow {
             &self.remote_add_name
         } else if self.remote_add_url_focus.is_focused(window) {
             &self.remote_add_url
+        } else if self.worktree_add_path_focus.is_focused(window) {
+            &self.worktree_add_path
+        } else if self.worktree_add_branch_focus.is_focused(window) {
+            &self.worktree_add_branch
         } else {
             &self.commit_editor.state
         }

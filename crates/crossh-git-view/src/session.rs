@@ -14,6 +14,7 @@ use super::branch::BranchState;
 use super::history::HistoryState;
 use super::remote::RemoteState;
 use super::stash::StashState;
+use super::worktree::WorktreeState;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct ChangeKey {
@@ -124,7 +125,12 @@ fn operation_affects_path(operation: &GitOperation, path: &str) -> bool {
         | GitOperation::FetchRemote(_)
         | GitOperation::FetchAllRemotes
         | GitOperation::AddRemote { .. }
-        | GitOperation::RemoveRemote(_) => false,
+        | GitOperation::RemoveRemote(_)
+        | GitOperation::WorktreeAdd { .. }
+        | GitOperation::WorktreeRemove { .. }
+        | GitOperation::WorktreeLock(_)
+        | GitOperation::WorktreeUnlock(_)
+        | GitOperation::WorktreePrune => false,
         GitOperation::ResolveConflict {
             path: candidate, ..
         } => candidate == path,
@@ -159,6 +165,17 @@ pub(super) enum GitOperation {
         url: String,
     },
     RemoveRemote(String),
+    WorktreeAdd {
+        path: String,
+        branch: Option<String>,
+    },
+    WorktreeRemove {
+        path: String,
+        force: bool,
+    },
+    WorktreeLock(String),
+    WorktreeUnlock(String),
+    WorktreePrune,
     ResolveConflict {
         path: String,
         resolution: ConflictResolution,
@@ -181,6 +198,7 @@ pub(super) struct GitSession {
     pub(super) history: HistoryState,
     pub(super) stash: StashState,
     pub(super) remote: RemoteState,
+    pub(super) worktree: WorktreeState,
     pub(super) list_generation: u64,
     pub(super) diff_generation: u64,
     pub(super) operation_generation: u64,
@@ -240,6 +258,7 @@ impl GitSession {
             history: HistoryState::default(),
             stash: StashState::default(),
             remote: RemoteState::default(),
+            worktree: WorktreeState::default(),
             list_generation: 0,
             diff_generation: 0,
             operation_generation: 0,
@@ -745,6 +764,56 @@ mod tests {
         assert!(completion.accepted);
         assert!(completion.clear_message);
         assert_eq!(session.operation, OperationState::Idle);
+    }
+
+    #[test]
+    fn worktree_operations_are_serial_and_keep_changes_selection() {
+        let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
+        session.changes = vec![change("a.rs", false)];
+        session.select_all();
+        let request = session
+            .begin_operation(
+                GitOperation::WorktreeAdd {
+                    path: "/tmp/linked".to_string(),
+                    branch: Some("feature/x".to_string()),
+                },
+                None,
+                false,
+            )
+            .unwrap();
+        assert!(
+            session
+                .begin_operation(GitOperation::WorktreePrune, None, false)
+                .is_none()
+        );
+
+        let completion = session.apply_operation(request, Ok(()));
+        assert!(completion.accepted);
+        assert_eq!(session.operation, OperationState::Idle);
+        assert_eq!(session.selected_keys().len(), 1);
+    }
+
+    #[test]
+    fn worktree_remove_refused_without_force_is_an_operation_error() {
+        let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
+        let request = session
+            .begin_operation(
+                GitOperation::WorktreeRemove {
+                    path: "/tmp/linked".to_string(),
+                    force: false,
+                },
+                None,
+                false,
+            )
+            .unwrap();
+        let completion = session.apply_operation(
+            request,
+            Err(crossh_core::git::GitError::CommandFailed(
+                "工作树有未提交改动，需二次确认后强制删除".to_string(),
+            )),
+        );
+        assert!(completion.accepted);
+        assert!(matches!(session.operation, OperationState::Error(_)));
     }
 
     #[test]

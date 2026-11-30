@@ -18,6 +18,7 @@ pub mod git_launcher;
 pub mod git_remote;
 pub mod git_stash;
 pub mod git_status;
+pub mod git_worktree;
 pub mod i18n;
 pub mod input_handler;
 pub mod locale;

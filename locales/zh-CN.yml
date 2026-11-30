@@ -194,9 +194,31 @@ git:
   branches_tab: 分支
   stashes_tab: 暂存
   remotes_tab: 远端
+  worktrees_tab: 工作树
   branches: 分支
   stashes: 暂存
   remotes: 远端
+  worktrees: 工作树
+  worktrees_empty: 暂无工作树
+  worktrees_add: 新建工作树
+  worktrees_prune: 清理
+  worktrees_path: 路径
+  worktrees_path_placeholder: /path/to/linked
+  worktrees_branch: 分支
+  worktrees_branch_placeholder: 留空用当前 HEAD，已存在则检出，不存在则新建
+  worktrees_cancel: 取消
+  worktrees_remove: 删除
+  worktrees_force_remove: 强制删除
+  worktrees_remove_confirm: 确定删除这个工作树？
+  worktrees_remove_dirty_confirm: 有未提交改动，确定强制删除？
+  worktrees_open: 打开
+  worktrees_main: 主
+  worktrees_locked: 已锁定
+  worktrees_prunable: 可清理
+  worktrees_bare: 裸
+  worktrees_lock: 加锁
+  worktrees_unlock: 解锁
+  worktrees_missing: 工作树路径不存在，已刷新列表
   staged_changes: 已暂存更改
   changes: 更改
   no_history: 暂无提交

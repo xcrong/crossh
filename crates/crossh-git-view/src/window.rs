@@ -32,6 +32,11 @@ use crossh_core::git_stash::{
     apply_stash as apply_git_stash, drop_stash as drop_git_stash, list_stashes,
     pop_stash as pop_git_stash, push_stash as push_git_stash,
 };
+use crossh_core::git_worktree::{
+    add_worktree as add_git_worktree, list_worktrees, lock_worktree as lock_git_worktree,
+    prune_worktrees as prune_git_worktrees, remove_worktree as remove_git_worktree,
+    unlock_worktree as unlock_git_worktree,
+};
 use crossh_core::i18n;
 use crossh_core::terminal::path_display_name;
 use crossh_core::text_editing::TextEditingState;
@@ -52,10 +57,29 @@ pub(super) enum CompactPage {
     Branches,
     Stashes,
     Remotes,
+    Worktrees,
 }
 
 pub(super) fn uses_compact_git_layout(width: f32) -> bool {
     width < GIT_COMPACT_WIDTH
+}
+
+/// Worktree 写操作阻塞执行体：供 `run_operation` 与 `run_worktree_operation` 复用，
+/// 保持 `run_operation` 本体不超 100 行。
+fn run_worktree_blocking(
+    cwd: &std::path::Path,
+    operation: &GitOperation,
+) -> Result<(), crossh_core::git::GitError> {
+    match operation {
+        GitOperation::WorktreeAdd { path, branch } => {
+            add_git_worktree(cwd, path, branch.as_deref())
+        }
+        GitOperation::WorktreeRemove { path, force } => remove_git_worktree(cwd, path, *force),
+        GitOperation::WorktreeLock(path) => lock_git_worktree(cwd, path, None),
+        GitOperation::WorktreeUnlock(path) => unlock_git_worktree(cwd, path),
+        GitOperation::WorktreePrune => prune_git_worktrees(cwd),
+        _ => Ok(()),
+    }
 }
 
 pub(super) struct CommitEditor {
@@ -146,6 +170,12 @@ const fn select_all_shortcut() -> &'static str {
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingWorktreeRemove {
+    pub(super) path: String,
+    pub(super) dirty: bool,
+}
+
 pub struct GitWindow {
     pub(super) session: GitSession,
     pub(super) compact_layout: bool,
@@ -159,8 +189,11 @@ pub struct GitWindow {
     pub(super) branch_focus: FocusHandle,
     pub(super) stash_focus: FocusHandle,
     pub(super) remote_focus: FocusHandle,
+    pub(super) worktree_focus: FocusHandle,
     pub(super) remote_add_name_focus: FocusHandle,
     pub(super) remote_add_url_focus: FocusHandle,
+    pub(super) worktree_add_path_focus: FocusHandle,
+    pub(super) worktree_add_branch_focus: FocusHandle,
     /// 刷新循环已启动标记。仅用于防重入（is_some 检查），从不置回 None：
     /// 持有 Task 句柄使循环随实体 drop 自动取消。
     pub(super) refresh_task: Option<Task<()>>,
@@ -173,13 +206,19 @@ pub struct GitWindow {
     pub(super) branch_scroll: UniformListScrollHandle,
     pub(super) stash_scroll: UniformListScrollHandle,
     pub(super) remote_scroll: UniformListScrollHandle,
+    pub(super) worktree_scroll: UniformListScrollHandle,
     pub(super) changes_pane_width: Rc<Cell<f32>>,
     pub(super) changes_pane_dragging: Rc<Cell<bool>>,
     pub(super) context_menu: Option<ContextMenuState<GitMenuAction>>,
     pub(super) pending_discard: Option<Vec<String>>,
     pub(super) pending_stash_drop: Option<String>,
     pub(super) pending_remote_remove: Option<String>,
+    pub(super) pending_worktree_remove: Option<PendingWorktreeRemove>,
+    pub(super) pending_worktree_select: Option<String>,
     pub(super) remote_add_open: bool,
+    pub(super) worktree_add_open: bool,
+    pub(super) worktree_add_path: TextEditingState,
+    pub(super) worktree_add_branch: TextEditingState,
     pub(super) remote_add_name: TextEditingState,
     pub(super) remote_add_url: TextEditingState,
     pub(super) history_query: TextEditingState,
@@ -204,8 +243,11 @@ impl GitWindow {
             branch_focus: cx.focus_handle(),
             stash_focus: cx.focus_handle(),
             remote_focus: cx.focus_handle(),
+            worktree_focus: cx.focus_handle(),
             remote_add_name_focus: cx.focus_handle(),
             remote_add_url_focus: cx.focus_handle(),
+            worktree_add_path_focus: cx.focus_handle(),
+            worktree_add_branch_focus: cx.focus_handle(),
             refresh_task: None,
             changes_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
@@ -216,13 +258,19 @@ impl GitWindow {
             branch_scroll: UniformListScrollHandle::new(),
             stash_scroll: UniformListScrollHandle::new(),
             remote_scroll: UniformListScrollHandle::new(),
+            worktree_scroll: UniformListScrollHandle::new(),
             changes_pane_width: Rc::new(Cell::new(CHANGES_PANE_DEFAULT_WIDTH)),
             changes_pane_dragging: Rc::new(Cell::new(false)),
             context_menu: None,
             pending_discard: None,
             pending_stash_drop: None,
             pending_remote_remove: None,
+            pending_worktree_remove: None,
+            pending_worktree_select: None,
             remote_add_open: false,
+            worktree_add_open: false,
+            worktree_add_path: TextEditingState::new(String::new()),
+            worktree_add_branch: TextEditingState::new(String::new()),
             remote_add_name: TextEditingState::new(String::new()),
             remote_add_url: TextEditingState::new(String::new()),
             history_query: TextEditingState::new(String::new()),
@@ -374,6 +422,15 @@ impl GitWindow {
     }
 
     #[cfg(feature = "visual-tests")]
+    pub(crate) fn visual_worktree_fixture(cwd: PathBuf, cx: &mut App) -> gpui::Entity<Self> {
+        cx.new(|cx| {
+            let mut git_window = Self::new(cwd, cx);
+            git_window.show_worktrees(cx);
+            git_window
+        })
+    }
+
+    #[cfg(feature = "visual-tests")]
     pub(crate) fn visual_conflict_fixture(cwd: PathBuf, cx: &mut App) -> gpui::Entity<Self> {
         cx.new(|cx| {
             let mut git_window = Self::new(cwd, cx);
@@ -418,6 +475,8 @@ impl GitWindow {
             self.refresh_stashes(true, cx);
         } else if self.is_remote_page() {
             self.refresh_remotes(true, cx);
+        } else if self.is_worktree_page() {
+            self.refresh_worktrees(true, cx);
         } else {
             self.refresh_list(cx);
         }
@@ -456,6 +515,16 @@ impl GitWindow {
         cx.notify();
     }
 
+    pub(super) fn show_worktrees(&mut self, cx: &mut Context<Self>) {
+        self.compact_page = CompactPage::Worktrees;
+        if self.session.worktree.entries.is_empty()
+            && !self.session.worktree.list_state.is_loading()
+        {
+            self.refresh_worktrees(false, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn show_changes(&mut self, cx: &mut Context<Self>) {
         self.compact_page = CompactPage::Changes;
         cx.notify();
@@ -478,6 +547,10 @@ impl GitWindow {
 
     pub(super) fn is_remote_page(&self) -> bool {
         matches!(self.compact_page, CompactPage::Remotes)
+    }
+
+    pub(super) fn is_worktree_page(&self) -> bool {
+        matches!(self.compact_page, CompactPage::Worktrees)
     }
 
     pub(super) fn refresh_history(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -602,6 +675,39 @@ impl GitWindow {
         .detach();
     }
 
+    pub(super) fn refresh_worktrees(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(request) = self
+            .session
+            .worktree
+            .begin_list(self.session.cwd.clone(), force)
+        else {
+            return;
+        };
+        let cwd = request.cwd.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { list_worktrees(&cwd) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.session.worktree.apply_list(request, result) {
+                    if let Some(path) = this.pending_worktree_select.take()
+                        && this
+                            .session
+                            .worktree
+                            .entries
+                            .iter()
+                            .any(|entry| entry.path == path)
+                    {
+                        this.session.worktree.selected = Some(path);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn select_remote(&mut self, name: String, cx: &mut Context<Self>) {
         if self.session.remote.select(name) {
             cx.notify();
@@ -677,6 +783,192 @@ impl GitWindow {
             return;
         };
         self.fetch_remote(name, cx);
+    }
+
+    pub(super) fn select_worktree(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.session.worktree.select(path) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn move_worktree_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
+        if self.session.worktree.entries.is_empty() {
+            return;
+        }
+        let current = self
+            .session
+            .worktree
+            .selected
+            .as_ref()
+            .and_then(|path| {
+                self.session
+                    .worktree
+                    .entries
+                    .iter()
+                    .position(|entry| &entry.path == path)
+            })
+            .unwrap_or(0);
+        let next = if direction < 0 {
+            current.saturating_sub(1)
+        } else {
+            (current + 1).min(self.session.worktree.entries.len() - 1)
+        };
+        self.select_worktree(self.session.worktree.entries[next].path.clone(), cx);
+    }
+
+    pub(super) fn open_worktree(&mut self, path: String, cx: &mut Context<Self>) {
+        if !std::path::Path::new(&path).exists() {
+            self.session.operation =
+                OperationState::Error(crossh_core::i18n::text("git.worktrees_missing"));
+            self.refresh_worktrees(true, cx);
+            cx.notify();
+            return;
+        }
+        open_git_window(std::path::PathBuf::from(path), cx);
+    }
+
+    pub(super) fn open_selected_worktree(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .session
+            .worktree
+            .selected_worktree()
+            .map(|entry| entry.path.clone())
+        else {
+            return;
+        };
+        self.open_worktree(path, cx);
+    }
+
+    pub(super) fn open_worktree_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.session.operation, OperationState::Running) {
+            return;
+        }
+        self.worktree_add_open = true;
+        self.worktree_add_path = TextEditingState::new(String::new());
+        self.worktree_add_branch = TextEditingState::new(String::new());
+        window.focus(&self.worktree_add_path_focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_worktree_add(&mut self, cx: &mut Context<Self>) {
+        if self.worktree_add_open {
+            self.worktree_add_open = false;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn can_submit_worktree_add(&self) -> bool {
+        !self.worktree_add_path.value.trim().is_empty()
+            && !matches!(self.session.operation, OperationState::Running)
+    }
+
+    pub(super) fn submit_worktree_add(&mut self, cx: &mut Context<Self>) {
+        if !self.can_submit_worktree_add() {
+            return;
+        }
+        let path = self.worktree_add_path.value.trim().to_string();
+        let branch_raw = self.worktree_add_branch.value.trim().to_string();
+        let branch = if branch_raw.is_empty() {
+            None
+        } else {
+            Some(branch_raw)
+        };
+        // 复用远端弹窗模式：提交后由刷新收敛，成功关闭弹窗。
+        self.pending_worktree_select = Some(path.clone());
+        self.run_worktree_operation(GitOperation::WorktreeAdd { path, branch }, cx);
+    }
+
+    pub(super) fn is_main_worktree(&self, path: &str) -> bool {
+        self.session
+            .worktree
+            .entries
+            .first()
+            .is_some_and(|entry| entry.path == path)
+    }
+
+    pub(super) fn request_remove_worktree(&mut self, path: String, cx: &mut Context<Self>) {
+        if matches!(self.session.operation, OperationState::Running) {
+            return;
+        }
+        if self.is_main_worktree(&path) {
+            return;
+        }
+        if !self
+            .session
+            .worktree
+            .entries
+            .iter()
+            .any(|entry| entry.path == path)
+        {
+            return;
+        }
+        let dirty_path = path.clone();
+        let cwd = self.session.cwd.clone();
+        cx.spawn(async move |weak, cx| {
+            let dirty = cx
+                .background_executor()
+                .spawn(async move {
+                    crossh_core::git_worktree::is_worktree_dirty(std::path::Path::new(&dirty_path))
+                        .unwrap_or(true)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pending_worktree_remove = Some(PendingWorktreeRemove { path, dirty });
+                cx.notify();
+            });
+            let _ = cwd;
+        })
+        .detach();
+    }
+
+    pub(super) fn cancel_remove_worktree(&mut self, cx: &mut Context<Self>) {
+        if self.pending_worktree_remove.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn confirm_remove_worktree(&mut self, force: bool, cx: &mut Context<Self>) {
+        if matches!(self.session.operation, OperationState::Running) {
+            return;
+        }
+        let Some(pending) = self.pending_worktree_remove.take() else {
+            return;
+        };
+        if pending.dirty && !force {
+            self.pending_worktree_remove = Some(pending);
+            return;
+        }
+        self.run_worktree_operation(
+            GitOperation::WorktreeRemove {
+                path: pending.path,
+                force: pending.dirty,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn lock_worktree(&mut self, path: String, cx: &mut Context<Self>) {
+        if matches!(self.session.operation, OperationState::Running) {
+            return;
+        }
+        if self.is_main_worktree(&path) {
+            return;
+        }
+        self.run_worktree_operation(GitOperation::WorktreeLock(path), cx);
+    }
+
+    pub(super) fn unlock_worktree(&mut self, path: String, cx: &mut Context<Self>) {
+        if matches!(self.session.operation, OperationState::Running) {
+            return;
+        }
+        self.run_worktree_operation(GitOperation::WorktreeUnlock(path), cx);
+    }
+
+    pub(super) fn prune_worktrees(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.session.operation, OperationState::Running) {
+            return;
+        }
+        self.run_worktree_operation(GitOperation::WorktreePrune, cx);
     }
 
     pub(super) fn open_remote_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1284,6 +1576,8 @@ impl GitWindow {
                 | GitOperation::FetchRemote(_)
                 | GitOperation::FetchAllRemotes
                 | GitOperation::RemoveRemote(_)
+                | GitOperation::WorktreeAdd { .. }
+                | GitOperation::WorktreeRemove { .. }
         );
         let refresh_remotes = matches!(
             &operation,
@@ -1295,6 +1589,14 @@ impl GitWindow {
                 | GitOperation::StashApply(_)
                 | GitOperation::StashPop(_)
                 | GitOperation::StashDrop(_)
+        );
+        let refresh_worktrees = matches!(
+            &operation,
+            GitOperation::WorktreeAdd { .. }
+                | GitOperation::WorktreeRemove { .. }
+                | GitOperation::WorktreeLock(_)
+                | GitOperation::WorktreeUnlock(_)
+                | GitOperation::WorktreePrune
         );
         cx.notify();
 
@@ -1324,6 +1626,22 @@ impl GitWindow {
                         GitOperation::FetchAllRemotes => fetch_all_git_remotes(&cwd),
                         GitOperation::AddRemote { name, url } => add_git_remote(&cwd, &name, &url),
                         GitOperation::RemoveRemote(name) => remove_git_remote(&cwd, &name),
+                        GitOperation::WorktreeAdd { path, branch } => {
+                            run_worktree_blocking(&cwd, &GitOperation::WorktreeAdd { path, branch })
+                        }
+                        GitOperation::WorktreeRemove { path, force } => run_worktree_blocking(
+                            &cwd,
+                            &GitOperation::WorktreeRemove { path, force },
+                        ),
+                        GitOperation::WorktreeLock(path) => {
+                            run_worktree_blocking(&cwd, &GitOperation::WorktreeLock(path))
+                        }
+                        GitOperation::WorktreeUnlock(path) => {
+                            run_worktree_blocking(&cwd, &GitOperation::WorktreeUnlock(path))
+                        }
+                        GitOperation::WorktreePrune => {
+                            run_worktree_blocking(&cwd, &GitOperation::WorktreePrune)
+                        }
                         GitOperation::ResolveConflict { path, resolution } => {
                             resolve_conflict(&cwd, &path, resolution)
                         }
@@ -1331,7 +1649,8 @@ impl GitWindow {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                let is_add_operation = matches!(request.operation, GitOperation::AddRemote { .. });
+                let is_remote_add = matches!(request.operation, GitOperation::AddRemote { .. });
+                let is_worktree_add = matches!(request.operation, GitOperation::WorktreeAdd { .. });
                 let completion = this.session.apply_operation(request, result);
                 if !completion.accepted {
                     return;
@@ -1339,8 +1658,11 @@ impl GitWindow {
                 if completion.clear_message {
                     this.commit_editor.state.clear();
                 }
-                if is_add_operation && matches!(this.session.operation, OperationState::Idle) {
+                if is_remote_add && matches!(this.session.operation, OperationState::Idle) {
                     this.close_remote_add(cx);
+                }
+                if is_worktree_add && matches!(this.session.operation, OperationState::Idle) {
+                    this.close_worktree_add(cx);
                 }
                 this.refresh_list(cx);
                 if refresh_branches {
@@ -1352,10 +1674,34 @@ impl GitWindow {
                 if refresh_remotes {
                     this.refresh_remotes(true, cx);
                 }
+                if refresh_worktrees {
+                    this.refresh_worktrees(true, cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Worktree 操作专用入口：复用 `run_operation` 的串行与刷新语义，
+    /// 保持 `run_operation` 本体不膨胀。`add/remove` 的分支联动由
+    /// `run_operation` 内 `refresh_branches` 开关处理。
+    pub(super) fn run_worktree_operation(
+        &mut self,
+        operation: GitOperation,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            &operation,
+            GitOperation::WorktreeAdd { .. }
+                | GitOperation::WorktreeRemove { .. }
+                | GitOperation::WorktreeLock(_)
+                | GitOperation::WorktreeUnlock(_)
+                | GitOperation::WorktreePrune
+        ) {
+            return;
+        }
+        self.run_operation(operation, self.session.selected.clone(), false, cx);
     }
 
     pub(super) fn staged_count(&self) -> usize {
@@ -1423,8 +1769,17 @@ impl GitWindow {
             cx.notify();
             return;
         }
+        if self.pending_worktree_remove.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.remote_add_open {
             self.remote_add_open = false;
+            cx.notify();
+            return;
+        }
+        if self.worktree_add_open {
+            self.worktree_add_open = false;
             cx.notify();
             return;
         }
@@ -1435,6 +1790,7 @@ impl GitWindow {
             CompactPage::Branches => self.compact_page = CompactPage::Changes,
             CompactPage::Stashes => self.compact_page = CompactPage::Changes,
             CompactPage::Remotes => self.compact_page = CompactPage::Changes,
+            CompactPage::Worktrees => self.compact_page = CompactPage::Changes,
             CompactPage::Changes => return,
         }
         cx.notify();
@@ -1460,7 +1816,10 @@ pub fn open_git_window(cwd: PathBuf, cx: &mut App) {
                 this.pending_discard = None;
                 this.pending_stash_drop = None;
                 this.pending_remote_remove = None;
+                this.pending_worktree_remove = None;
+                this.pending_worktree_select = None;
                 this.remote_add_open = false;
+                this.worktree_add_open = false;
             }
             window.activate_window();
             cx.notify();

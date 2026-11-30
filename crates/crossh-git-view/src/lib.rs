@@ -24,7 +24,10 @@ actions!(
         ApplySelectedStash,
         MoveRemoteUp,
         MoveRemoteDown,
-        FetchSelectedRemote
+        FetchSelectedRemote,
+        MoveWorktreeUp,
+        MoveWorktreeDown,
+        OpenSelectedWorktree
     ]
 );
 
@@ -34,6 +37,7 @@ const GIT_HISTORY_CONTEXT: &str = "GitHistory";
 const GIT_BRANCH_CONTEXT: &str = "GitBranch";
 const GIT_STASH_CONTEXT: &str = "GitStash";
 const GIT_REMOTE_CONTEXT: &str = "GitRemote";
+const GIT_WORKTREE_CONTEXT: &str = "GitWorktree";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -54,6 +58,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", MoveRemoteUp, Some(GIT_REMOTE_CONTEXT)),
         KeyBinding::new("down", MoveRemoteDown, Some(GIT_REMOTE_CONTEXT)),
         KeyBinding::new("enter", FetchSelectedRemote, Some(GIT_REMOTE_CONTEXT)),
+        KeyBinding::new("up", MoveWorktreeUp, Some(GIT_WORKTREE_CONTEXT)),
+        KeyBinding::new("down", MoveWorktreeDown, Some(GIT_WORKTREE_CONTEXT)),
+        KeyBinding::new("enter", OpenSelectedWorktree, Some(GIT_WORKTREE_CONTEXT)),
         KeyBinding::new("escape", BackToChanges, Some(GIT_WINDOW_CONTEXT)),
     ]);
 }
@@ -70,5 +77,7 @@ mod session;
 mod stash;
 mod stash_render;
 mod window;
+mod worktree;
+mod worktree_render;
 
 pub use window::open_git_window;
