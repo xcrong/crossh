@@ -75,8 +75,12 @@ fn system_locale() -> Locale {
         .unwrap_or(Locale::English)
 }
 
+pub(crate) fn is_chinese_tag(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("zh") || tag.to_ascii_lowercase().starts_with("zh-")
+}
+
 fn locale_from_system_tag(tag: &str) -> Locale {
-    if tag.eq_ignore_ascii_case("zh") || tag.to_ascii_lowercase().starts_with("zh-") {
+    if is_chinese_tag(tag) {
         Locale::SimplifiedChinese
     } else {
         Locale::English

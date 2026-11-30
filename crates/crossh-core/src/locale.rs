@@ -8,7 +8,7 @@
 //! 只做字符串级解析：即使文件其他字段损坏，语言选择依然有效；非法值走向跟随系统，
 //! 与主应用全文件解析失败即回退默认的可观察结果一致。
 //!
-//! 中文判定规则与 `crate::i18n` 同步维护。
+//! 中文判定规则以 `crate::i18n::is_chinese_tag` 为唯一实现。
 
 /// rust-i18n 中文 locale 代号，与 `locales/zh-CN.yml` 对应。
 pub const SIMPLIFIED_CHINESE_CODE: &str = "zh-CN";
@@ -82,9 +82,7 @@ fn parse_language_value(contents: &str) -> Option<&str> {
     None
 }
 
-fn is_chinese_tag(tag: &str) -> bool {
-    tag.eq_ignore_ascii_case("zh") || tag.to_ascii_lowercase().starts_with("zh-")
-}
+use crate::i18n::is_chinese_tag;
 
 #[cfg(test)]
 mod tests {
