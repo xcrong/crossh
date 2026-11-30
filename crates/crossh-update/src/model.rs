@@ -237,14 +237,39 @@ pub struct UpdateResult {
     pub error: Option<String>,
 }
 
+pub(crate) fn cache_root() -> PathBuf {
+    cache_root_with(
+        dirs::cache_dir(),
+        std::env::var_os("CROSSH_CACHE_DIR"),
+        cfg!(debug_assertions),
+    )
+}
+
+pub(crate) fn cache_root_with(
+    cache_dir: Option<PathBuf>,
+    env: Option<std::ffi::OsString>,
+    debug: bool,
+) -> PathBuf {
+    if let Some(dir) = env {
+        return PathBuf::from(dir);
+    }
+    let suffix = if debug { "-dev" } else { "" };
+    cache_dir
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("crossh{suffix}"))
+}
+
+pub(crate) fn updates_dir() -> PathBuf {
+    cache_root().join("updates")
+}
+
 pub(crate) fn update_result_path_in(cache_root: &Path) -> PathBuf {
-    cache_root.join("crossh").join("update-result.json")
+    cache_root.join("update-result.json")
 }
 
 /// 记录这次安装的结果（updater 进程侧）。
 pub(crate) fn record_update_result(result: &UpdateResult) {
-    let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
-    record_update_result_in(&cache, result);
+    record_update_result_in(&cache_root(), result);
 }
 
 pub(crate) fn record_update_result_in(cache_root: &Path, result: &UpdateResult) {
@@ -269,8 +294,7 @@ pub(crate) fn record_update_result_in(cache_root: &Path, result: &UpdateResult) 
 
 /// 读取并移除上次安装的结果（主应用启动时调用；成功后无需再展示）。
 pub fn take_update_result() -> Option<UpdateResult> {
-    let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
-    take_update_result_in(&cache)
+    take_update_result_in(&cache_root())
 }
 
 pub(crate) fn take_update_result_in(cache_root: &Path) -> Option<UpdateResult> {
@@ -345,6 +369,23 @@ mod tests {
             signature: None,
         };
         sign_manifest(&unsigned, &test_signing_key()).expect("test signing must succeed")
+    }
+
+    #[test]
+    fn cache_root_respects_env_and_debug_suffix() {
+        let base = PathBuf::from("/tmp/cache");
+        assert_eq!(
+            cache_root_with(Some(base.clone()), Some("/tmp/custom".into()), true),
+            PathBuf::from("/tmp/custom")
+        );
+        assert_eq!(
+            cache_root_with(Some(base.clone()), None, true),
+            PathBuf::from("/tmp/cache/crossh-dev")
+        );
+        assert_eq!(
+            cache_root_with(Some(base.clone()), None, false),
+            PathBuf::from("/tmp/cache/crossh")
+        );
     }
 
     #[test]

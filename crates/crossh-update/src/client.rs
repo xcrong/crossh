@@ -205,10 +205,7 @@ pub async fn download_artifact_with_progress(
     on_progress: impl Fn(u64, u64) + Send + Sync,
 ) -> Result<PathBuf, UpdateError> {
     artifact.validate()?;
-    let cache_dir = dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("crossh")
-        .join("updates");
+    let cache_dir = super::model::updates_dir();
     tokio::fs::create_dir_all(&cache_dir).await?;
 
     let destination = cache_dir.join(format!(
