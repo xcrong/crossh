@@ -6,6 +6,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+
+mod db_path;
+
+pub use db_path::note_db_path;
+#[cfg(test)]
+pub use db_path::{clear_test_path, set_test_path};
 /// 单条笔记的字节上限。SQLite TEXT 本身能存到 1 GB，这里只挡病态输入；
 /// 超限一律**拒绝**而非截断——静默砍掉用户写了一半的内容比报错糟糕得多。
 /// 早期版本用 8 KB + 截断，导致长笔记被砍一半且 `is_dirty` 永久为真（存进去的
@@ -71,7 +77,7 @@ fn corrupt_backup_path(path: &Path) -> PathBuf {
 }
 
 /// `<db>-wal` / `<db>-shm` 的路径。SQLite 的侧车文件就是主库路径加后缀。
-fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
@@ -129,7 +135,7 @@ fn backup_unusable_db(path: &Path) -> Result<PathBuf, String> {
 
 /// [`open_usable_sqlite`] 的失败原因。只有“文件内容不是 SQLite 库”才允许洗库重建，
 /// 其余错误必须原样上抛且一个字节都不动。
-enum OpenFailure {
+pub(crate) enum OpenFailure {
     /// 文件确实不是可用 SQLite（`NotADatabase` / `DatabaseCorrupt`）
     Corrupt(String),
     /// 无法证明文件损坏：锁竞争、打不开、io 错误、只读、内存不足……
@@ -161,7 +167,7 @@ fn classify_open_error(error: rusqlite::Error) -> OpenFailure {
 /// 且只有 [`OpenFailure::Corrupt`] 才算数——[`ensure_schema`] 的失败面还包括
 /// `database is locked` / `disk full` / `readonly` / io error（多窗口、磁盘满都会命中），
 /// 把那些也当成损坏去洗库，等于用户笔记被无端清空且没有任何报错。
-fn open_usable_sqlite(path: &Path) -> Result<Connection, OpenFailure> {
+pub(crate) fn open_usable_sqlite(path: &Path) -> Result<Connection, OpenFailure> {
     let conn = Connection::open(path).map_err(classify_open_error)?;
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
         row.get::<_, i64>(0)
@@ -169,35 +175,6 @@ fn open_usable_sqlite(path: &Path) -> Result<Connection, OpenFailure> {
     .map(|_| ())
     .map_err(classify_open_error)?;
     Ok(conn)
-}
-
-pub fn note_db_path() -> PathBuf {
-    if let Some(path) = test_path_override() {
-        return path;
-    }
-    let base = dirs::config_dir()
-        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("crossh").join("note.db")
-}
-
-// 仅测试使用：线程隔离的路径覆盖，隔离并行单测
-thread_local! {
-    static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-}
-
-fn test_path_override() -> Option<PathBuf> {
-    TEST_PATH.with(|c| c.borrow().clone())
-}
-
-#[cfg(test)]
-pub fn set_test_path(path: PathBuf) {
-    TEST_PATH.with(|c| *c.borrow_mut() = Some(path));
-}
-
-#[cfg(test)]
-pub fn clear_test_path() {
-    TEST_PATH.with(|c| *c.borrow_mut() = None);
 }
 
 /// 结构版本。改动 `notes` / `notes_fts` / FTS trigger 定义就 +1：
