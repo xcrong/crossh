@@ -18,7 +18,7 @@ use crossh_ui::{icons, theme};
 use crossh_ui_component::context_menu::render_context_menu;
 use crossh_ui_component::{
     Badge, BadgeTone, Banner, BannerLayout, BannerTone, Button, ButtonSize, ButtonVariant, Hint,
-    ListStatus, SplitResizer, StatusBar, StatusMetric, TabItem, TabStrip, list_pane,
+    ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, git_status_metrics, list_pane,
     list_state_body, pane_toolbar, selectable_row,
 };
 
@@ -289,37 +289,17 @@ impl GitWindow {
                         .child(SharedString::from(status.commit.clone())),
                 );
             }
-            if status.ahead > 0 {
-                branch = branch
-                    .child(StatusMetric::new(format!("↑{}", status.ahead)).tone(BadgeTone::Info));
-            }
-            if status.behind > 0 {
-                branch = branch
-                    .child(StatusMetric::new(format!("↓{}", status.behind)).tone(BadgeTone::Info));
-            }
-            if status.staged > 0 {
-                branch = branch.child(
-                    StatusMetric::new(format!("+{}", status.staged)).tone(BadgeTone::Accent),
-                );
-            }
-            if status.modified > 0 {
-                branch = branch.child(
-                    StatusMetric::new(format!("~{}", status.modified)).tone(BadgeTone::Warning),
-                );
-            }
-            if status.untracked > 0 {
-                branch = branch.child(
-                    StatusMetric::new(format!("?{}", status.untracked)).tone(BadgeTone::Neutral),
-                );
-            }
-            if status.conflicts > 0 {
-                branch = branch.child(
-                    StatusMetric::new(format!("!{}", status.conflicts)).tone(BadgeTone::Danger),
-                );
-            }
-            if status.is_clean() {
-                branch = branch
-                    .child(StatusMetric::new(i18n::text("git.clean")).tone(BadgeTone::Success));
+            let clean_label = status.is_clean().then(|| i18n::text("git.clean"));
+            for metric in git_status_metrics(
+                status.ahead,
+                status.behind,
+                status.staged,
+                status.modified,
+                status.untracked,
+                status.conflicts,
+                clean_label,
+            ) {
+                branch = branch.child(metric);
             }
         }
 

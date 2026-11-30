@@ -28,8 +28,8 @@ use crossh_session::workspace::{
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
-    BadgeTone, Button, ButtonSize, ButtonVariant, ModalDialog, ModalField, SharedTextState,
-    StatusBar, StatusMetric, Tooltip,
+    Button, ButtonSize, ButtonVariant, ModalDialog, ModalField, SharedTextState, StatusBar,
+    Tooltip, git_status_metrics,
 };
 
 const TERMINAL_SPLIT_MIN_PANE_WIDTH: f32 = 160.0;
@@ -1015,29 +1015,17 @@ fn render_git_status(
         );
     }
 
-    if status.ahead > 0 {
-        git = git.child(StatusMetric::new(format!("↑{}", status.ahead)).tone(BadgeTone::Info));
-    }
-    if status.behind > 0 {
-        git = git.child(StatusMetric::new(format!("↓{}", status.behind)).tone(BadgeTone::Info));
-    }
-    if status.staged > 0 {
-        git = git.child(StatusMetric::new(format!("+{}", status.staged)).tone(BadgeTone::Accent));
-    }
-    if status.modified > 0 {
-        git =
-            git.child(StatusMetric::new(format!("~{}", status.modified)).tone(BadgeTone::Warning));
-    }
-    if status.untracked > 0 {
-        git =
-            git.child(StatusMetric::new(format!("?{}", status.untracked)).tone(BadgeTone::Neutral));
-    }
-    if status.conflicts > 0 {
-        git =
-            git.child(StatusMetric::new(format!("!{}", status.conflicts)).tone(BadgeTone::Danger));
-    }
-    if status.is_clean() {
-        git = git.child(StatusMetric::new(i18n::text("git.clean")).tone(BadgeTone::Success));
+    let clean_label = status.is_clean().then(|| i18n::text("git.clean"));
+    for metric in git_status_metrics(
+        status.ahead,
+        status.behind,
+        status.staged,
+        status.modified,
+        status.untracked,
+        status.conflicts,
+        clean_label,
+    ) {
+        git = git.child(metric);
     }
     if status.behind > 0 || status.ahead > 0 || sync.is_some() {
         let mut actions = div().flex().items_center().gap_1();
