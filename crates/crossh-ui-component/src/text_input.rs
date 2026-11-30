@@ -427,7 +427,11 @@ impl TextRun {
 }
 
 /// 空值态的 children：聚焦 caret → placeholder，或有 IME 标记时只显示标记。
-fn empty_text_children(run: TextRun, placeholder: Option<SharedString>) -> Vec<gpui::AnyElement> {
+/// 占位取两家之长：truncate+flex 防窄宽溢出，faint 配色表占位语义。供 ModalField 复用。
+pub(crate) fn empty_text_children(
+    run: TextRun,
+    placeholder: Option<SharedString>,
+) -> Vec<gpui::AnyElement> {
     let mut children = Vec::new();
     if run.focused {
         children.push(text_caret(run.caret_height).into_any_element());
@@ -439,12 +443,13 @@ fn empty_text_children(run: TextRun, placeholder: Option<SharedString>) -> Vec<g
                     .min_w_0()
                     .flex_1()
                     .truncate()
+                    .text_color(theme::faint_text())
                     .child(placeholder)
                     .into_any_element(),
             );
         }
     } else {
-        children.push(marked_element(run.ime_marked_text).into_any_element());
+        children.push(marked_text_span(run.ime_marked_text).into_any_element());
     }
     children
 }
@@ -495,7 +500,7 @@ pub(crate) fn selection_text_children(
             children.push(text_caret(run.caret_height).into_any_element());
         }
         if !run.ime_marked_text.is_empty() {
-            children.push(marked_element(run.ime_marked_text).into_any_element());
+            children.push(marked_text_span(run.ime_marked_text).into_any_element());
         }
     }
     children
@@ -540,7 +545,7 @@ pub(crate) fn cursor_text_children(
             children.push(text_caret(run.caret_height).into_any_element());
         }
         if !run.ime_marked_text.is_empty() {
-            children.push(marked_element(run.ime_marked_text).into_any_element());
+            children.push(marked_text_span(run.ime_marked_text).into_any_element());
         }
     }
     children
@@ -704,15 +709,6 @@ fn suffix_icon_child(icon: icons::IconName) -> gpui::AnyElement {
         .items_center()
         .child(icons::icon(icon, 13.).text_color(theme::muted_text()))
         .into_any_element()
-}
-
-fn marked_element(text: SharedString) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .underline()
-        .text_decoration_color(theme::accent())
-        .child(text)
 }
 
 #[cfg(test)]

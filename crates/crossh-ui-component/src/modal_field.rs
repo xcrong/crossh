@@ -1,25 +1,25 @@
-//! 单行模态输入框：`TextInput` 的选中高亮 + placeholder + 横向滚动缺口。
+//! 单行模态输入框：容器骨架 + 横向滚动缺口，内容 children 与 `TextInput` 同源。
 //!
 //! 复用 `TextEditingState`（value / cursor / anchor / IME）作为单一状态源，
 //! 把 `view.rs` 中 2 个 `render_*_editor` 里 90% 逐行相同的
 //! `div().id(...).min_h(38).px_3.py_2.flex.items_center...` 骨架收敛到一处。
-//! 选中块、caret、placeholder、IME marked 与 `ime_input_canvas` 的分支与
-//! 原 `render_rename_editor` 等逐行等价，修 IME 选中只需改此处。
-//! 与 `TextInput` 的差异：
-//! - `TextInput` 是无选区、末尾 caret 的通用单行框（掩码、搜索等）；
-//! - `ModalField` 暴露 `TextEditingState` 的选区高亮（`accent_soft` 块）
-//!   与 `placeholder` + 可选横向滚动（`ScrollHandle`），专门服务模态单行编辑。
+//! 空值 / 选中 / 光标三态 children 直接复用 `text_input` 的同名分支，
+//! 修 IME 选中只需改 `text_input` 一处。
+//! 与 `TextInput` 的差异仅剩容器层：固定 `min_h(38)` 边框骨架 +
+//! 可选横向滚动（`ScrollHandle`），专门服务模态单行编辑。
 
 use std::rc::Rc;
 
-use crossh_ui::widgets::{ime_input_canvas, marked_text_span, text_caret};
+use crossh_ui::widgets::ime_input_canvas;
 use gpui::{
     App, ElementId, Entity, EntityInputHandler, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px,
 };
 
-use crate::text_input::{TextRun, cursor_text_children, selection_text_children};
+use crate::text_input::{
+    TextRun, cursor_text_children, empty_text_children, selection_text_children,
+};
 use crate::theme;
 
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
@@ -161,21 +161,14 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
         }
 
         if value.is_empty() {
-            if focused {
-                input = input.child(text_caret(caret_height));
-            }
-            if ime_marked_text.is_empty() {
-                if let Some(ph) = placeholder {
-                    input = input.child(
-                        div()
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .text_color(theme::faint_text())
-                            .child(ph),
-                    );
-                }
-            } else {
-                input = input.child(marked_text_span(ime_marked_text.clone()));
+            // 空值态与 TextInput 同源：truncate+flex 防溢出，faint 占位，IME 同源。
+            let run = TextRun::new(
+                focused,
+                caret_height,
+                SharedString::from(ime_marked_text.clone()),
+            );
+            for child in empty_text_children(run, placeholder.clone()) {
+                input = input.child(child);
             }
         } else if selection.is_some() {
             // 选中高亮与 TextInput 同源：边界钳制、字符有效性回退、IME 保留都在一处。
