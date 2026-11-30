@@ -1,3 +1,6 @@
 /target
 /dist
 /.trae
+/website/node_modules
+/website/dist
+.wrangler
