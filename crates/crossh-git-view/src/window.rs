@@ -58,10 +58,6 @@ pub(super) fn uses_compact_git_layout(width: f32) -> bool {
     width < GIT_COMPACT_WIDTH
 }
 
-pub(super) fn clamp_changes_pane_width(width: f32) -> f32 {
-    width.clamp(CHANGES_PANE_MIN_WIDTH, CHANGES_PANE_MAX_WIDTH)
-}
-
 pub(super) struct CommitEditor {
     pub(super) state: TextEditingState,
     pub(super) focus: FocusHandle,

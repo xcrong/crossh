@@ -18,15 +18,15 @@ use crossh_ui::{icons, theme};
 use crossh_ui_component::context_menu::render_context_menu;
 use crossh_ui_component::{
     Badge, BadgeTone, Banner, BannerLayout, BannerTone, Button, ButtonSize, ButtonVariant, Hint,
-    ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, git_status_metrics, list_pane,
-    list_state_body, pane_toolbar, selectable_row,
+    ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, clamp_panel_width, git_status_metrics,
+    list_pane, list_state_body, pane_toolbar, selectable_row,
 };
 
 use super::session::{ChangeKey, DiffState, OperationState};
 use super::window::GitWindow;
 use super::window::{
     CHANGES_PANE_MAX_WIDTH, CHANGES_PANE_MIN_WIDTH, CommitEditor, CompactPage,
-    clamp_changes_pane_width, uses_compact_git_layout,
+    uses_compact_git_layout,
 };
 use super::{
     BackToChanges, CommitChanges, GIT_CHANGES_CONTEXT, GIT_WINDOW_CONTEXT, MoveSelectionDown,
@@ -209,7 +209,11 @@ impl GitWindow {
     }
 
     fn render_standard_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let width = clamp_changes_pane_width(self.changes_pane_width.get());
+        let width = clamp_panel_width(
+            self.changes_pane_width.get(),
+            CHANGES_PANE_MIN_WIDTH,
+            CHANGES_PANE_MAX_WIDTH,
+        );
         let resizer = SplitResizer::new(
             "git-changes-resize",
             self.changes_pane_dragging.clone(),

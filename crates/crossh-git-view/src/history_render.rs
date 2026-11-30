@@ -36,7 +36,11 @@ const GRAPH_STROKE_WIDTH: f32 = 2.;
 
 impl GitWindow {
     pub(super) fn render_history_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let width = super::window::clamp_changes_pane_width(self.changes_pane_width.get());
+        let width = crossh_ui_component::clamp_panel_width(
+            self.changes_pane_width.get(),
+            super::window::CHANGES_PANE_MIN_WIDTH,
+            super::window::CHANGES_PANE_MAX_WIDTH,
+        );
         let resizer = crossh_ui_component::SplitResizer::new(
             "git-history-resize",
             self.changes_pane_dragging.clone(),
