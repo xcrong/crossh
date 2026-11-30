@@ -121,10 +121,7 @@ fn format_rate(rate: Option<u64>) -> String {
 fn render_cpu(snapshot: &Option<SystemSnapshot>) -> AnyElement {
     let (usage_str, load_str, pct) = match snapshot {
         Some(s) => {
-            let u = s
-                .cpu_usage
-                .map(|v| format!("{:.1}%", v))
-                .unwrap_or_else(placeholder);
+            let u = format_percent(s.cpu_usage);
             let l = s
                 .load_avg
                 .as_ref()
