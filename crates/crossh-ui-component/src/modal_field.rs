@@ -12,14 +12,14 @@
 
 use std::rc::Rc;
 
-use crossh_ui::widgets::{ime_input_canvas, marked_text_span, text_caret, text_span};
+use crossh_ui::widgets::{ime_input_canvas, marked_text_span, text_caret};
 use gpui::{
     App, ElementId, Entity, EntityInputHandler, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px,
 };
 
-use crate::text_input::{TextRun, selection_text_children};
+use crate::text_input::{TextRun, cursor_text_children, selection_text_children};
 use crate::theme;
 
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
@@ -195,14 +195,22 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
                 input = input.child(child);
             }
         } else {
-            input = input.child(text_span(value[..selection_start].to_string()));
-            if focused {
-                input = input.child(text_caret(caret_height));
+            // 无选区光标态与 TextInput 同源：字符边界钳制、空片跳过都在一处。
+            let run = TextRun::new(
+                focused,
+                caret_height,
+                SharedString::from(ime_marked_text.clone()),
+            );
+            let shared_value = SharedString::from(value.clone());
+            for child in cursor_text_children(
+                &shared_value,
+                shared_value.clone(),
+                Some(selection_end),
+                false,
+                run,
+            ) {
+                input = input.child(child);
             }
-            if !ime_marked_text.is_empty() {
-                input = input.child(marked_text_span(ime_marked_text.clone()));
-            }
-            input = input.child(text_span(value[selection_end..].to_string()));
         }
 
         input = input.child(ime_input_canvas(

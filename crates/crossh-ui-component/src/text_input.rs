@@ -502,8 +502,8 @@ pub(crate) fn selection_text_children(
 }
 
 /// 无选区态的 children：有明确 cursor 位时按 before/caret/标记/after 拆分，
-/// 否则整体显示文本后置 caret 与标记。
-fn cursor_text_children(
+/// 否则整体显示文本后置 caret 与标记。供 ModalField 复用。
+pub(crate) fn cursor_text_children(
     value: &SharedString,
     display_text: SharedString,
     cursor: Option<usize>,
