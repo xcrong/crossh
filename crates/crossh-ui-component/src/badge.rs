@@ -4,6 +4,9 @@ use crate::layout::h_flex;
 use crate::theme;
 
 /// Semantic color for a compact status badge.
+///
+/// `Success` is an alias of `Accent` (same visual); `canonical()` is the single
+/// place that states the equivalence so `Badge` and `StatusMetric` stay in sync.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BadgeTone {
     #[default]
@@ -13,6 +16,15 @@ pub enum BadgeTone {
     Warning,
     Danger,
     Success,
+}
+
+impl BadgeTone {
+    pub(crate) fn canonical(self) -> Self {
+        match self {
+            Self::Success => Self::Accent,
+            tone => tone,
+        }
+    }
 }
 
 /// A compact, non-interactive status badge.
@@ -38,13 +50,13 @@ impl Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _window: &mut gpui::Window, _cx: &mut App) -> impl IntoElement {
-        let (background, foreground) = match self.tone {
+        let (background, foreground) = match self.tone.canonical() {
             BadgeTone::Neutral => (theme::raised(), theme::muted_text()),
             BadgeTone::Accent => (theme::accent(), theme::canvas()),
             BadgeTone::Info => (theme::info(), theme::canvas()),
             BadgeTone::Warning => (theme::warning(), theme::canvas()),
             BadgeTone::Danger => (theme::danger(), theme::canvas()),
-            BadgeTone::Success => (theme::accent(), theme::canvas()),
+            BadgeTone::Success => unreachable!("canonical() maps Success to Accent"),
         };
         h_flex()
             .flex_shrink_0()

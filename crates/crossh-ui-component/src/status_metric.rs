@@ -27,12 +27,13 @@ impl StatusMetric {
 
 impl RenderOnce for StatusMetric {
     fn render(self, _window: &mut gpui::Window, _cx: &mut App) -> impl IntoElement {
-        let foreground = match self.tone {
+        let foreground = match self.tone.canonical() {
             BadgeTone::Neutral => theme::muted_text(),
-            BadgeTone::Accent | BadgeTone::Success => theme::accent(),
+            BadgeTone::Accent => theme::accent(),
             BadgeTone::Info => theme::info(),
             BadgeTone::Warning => theme::warning(),
             BadgeTone::Danger => theme::danger(),
+            BadgeTone::Success => unreachable!("canonical() maps Success to Accent"),
         };
         h_flex()
             .flex_shrink_0()
