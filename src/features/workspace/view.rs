@@ -52,8 +52,8 @@ fn hover_should_switch_focus(enabled: bool, already_focused: bool, is_plain_hove
 /// 主区：标签条 + 内容区。
 pub fn render_main(
     shell: &mut AppShell,
-    window: &Window,
     available_width: Pixels,
+    available_height: Pixels,
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
     let mut pane = div()
@@ -72,10 +72,6 @@ pub fn render_main(
         pane = pane.child(tab_strip::render_tab_strip(shell, cx));
     }
 
-    let available_height = px((window.viewport_size().height.as_f32()
-        - theme::TAB_HEIGHT
-        - theme::STATUS_BAR_HEIGHT)
-        .max(120.));
     let body = match shell.workspace.active_tab() {
         Some(tab) => render_pane_node(
             shell,

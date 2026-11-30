@@ -17,7 +17,8 @@ use gpui::{
 
 use crossh_ui_base::handle_side_for;
 pub use crossh_ui_base::{
-    PanelSide, RAIL_AVATAR_GAP, RAIL_AVATAR_SIZE, available_main_width, clamp_panel_width,
+    PanelSide, RAIL_AVATAR_GAP, RAIL_AVATAR_SIZE, available_main_height, available_main_width,
+    clamp_panel_width,
 };
 
 use crate::avatar::Avatar;

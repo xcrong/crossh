@@ -38,7 +38,13 @@ impl Render for AppShell {
             sidebar_width,
             0.,
         );
-        let main = render_main(self, window, available_main_width, cx);
+        // ponytail: 高度单源在此一次计算，render_main 只接收不再重算，避免双定义分叉。
+        let available_height = crossh_ui_component::panel_available_main_height(
+            window.viewport_size().height,
+            theme::TAB_HEIGHT + theme::STATUS_BAR_HEIGHT,
+            120.,
+        );
+        let main = render_main(self, available_main_width, available_height, cx);
         let sidebar = if self.workspace_settings.show_host_sidebar {
             render_sidebar(self, window, cx)
         } else {
@@ -63,10 +69,6 @@ impl Render for AppShell {
             .flex_row()
             .child(sidebar)
             .child(main_column);
-        let available_height = px((window.viewport_size().height.as_f32()
-            - theme::TAB_HEIGHT
-            - theme::STATUS_BAR_HEIGHT)
-            .max(120.));
         let status_bar =
             render_workspace_status_bar(self, available_main_width, available_height, cx);
         let linux_titlebar =

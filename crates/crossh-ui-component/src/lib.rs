@@ -59,6 +59,7 @@ pub use modal_field::{ModalField, SharedTextState};
 pub use pane_toolbar::{PaneToolbar, pane_toolbar};
 pub use panel::{
     PanelSide, RAIL_AVATAR_GAP, RAIL_AVATAR_SIZE, Rail, SidePanel,
+    available_main_height as panel_available_main_height,
     available_main_width as panel_available_main_width, clamp_panel_width, rail_avatar,
     rail_avatar_wide, rail_status_badge,
 };

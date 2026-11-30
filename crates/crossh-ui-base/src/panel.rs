@@ -41,6 +41,16 @@ pub fn available_main_width(
     px((viewport_width.as_f32() - sidebar_width - other_width).max(0.0))
 }
 
+/// 工作区可用高度：`max(视口 − 顶部/底部 chrome, 最小值)`，避免分屏被压扁。
+/// 调用方把 `TAB_HEIGHT + STATUS_BAR_HEIGHT` 等顶部/底部占用收敛为 `chrome_height` 一次传入。
+pub fn available_main_height(
+    viewport_height: Pixels,
+    chrome_height: f32,
+    min_height: f32,
+) -> Pixels {
+    px((viewport_height.as_f32() - chrome_height).max(min_height))
+}
+
 /// 手柄方向推导：左侧面板手柄贴右，右侧面板手柄贴左。
 pub fn handle_side_for(side: PanelSide) -> SplitHandleSide {
     match side {
@@ -75,6 +85,12 @@ mod tests {
         assert_eq!(available_main_width(px(700.), 216., 240.), px(244.));
         assert_eq!(available_main_width(px(700.), 44., 40.), px(616.));
         assert_eq!(available_main_width(px(400.), 216., 240.), px(0.));
+    }
+
+    #[test]
+    fn main_height_respects_chrome_and_floor() {
+        assert_eq!(available_main_height(px(900.), 16. + 16., 120.), px(868.));
+        assert_eq!(available_main_height(px(100.), 32., 120.), px(120.));
     }
 
     #[test]

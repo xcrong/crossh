@@ -30,8 +30,8 @@ pub use button::{BaseButton, ButtonPress};
 pub use layout::{h_flex, scroll_y};
 pub use list_state::{ListCursor, ListStatus, StepDirection, next_index};
 pub use panel::{
-    PanelSide, RAIL_AVATAR_GAP, RAIL_AVATAR_SIZE, available_main_width, clamp_panel_width,
-    handle_side_for,
+    PanelSide, RAIL_AVATAR_GAP, RAIL_AVATAR_SIZE, available_main_height, available_main_width,
+    clamp_panel_width, handle_side_for,
 };
 pub use positioner::{PopupPlacement, PopupRequest, clamp_origin, place_popup};
 pub use split::{SplitAxis, SplitHandleSide, clamp_size, drag_height, drag_width};
