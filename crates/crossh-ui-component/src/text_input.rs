@@ -409,15 +409,15 @@ impl<V: EntityInputHandler + 'static> RenderOnce for TextInput<V> {
     }
 }
 
-/// 三个 children 分支共享的聚焦 / caret / IME 标记输入。
-struct TextRun {
+/// 三个 children 分支共享的聚焦 / caret / IME 标记输入；亦供 ModalField 复用。
+pub(crate) struct TextRun {
     focused: bool,
     caret_height: Pixels,
     ime_marked_text: SharedString,
 }
 
 impl TextRun {
-    fn new(focused: bool, caret_height: Pixels, ime_marked_text: SharedString) -> Self {
+    pub(crate) fn new(focused: bool, caret_height: Pixels, ime_marked_text: SharedString) -> Self {
         Self {
             focused,
             caret_height,
@@ -450,8 +450,8 @@ fn empty_text_children(run: TextRun, placeholder: Option<SharedString>) -> Vec<g
 }
 
 /// 选区态的 children：before → 高亮中段 → after → IME 标记；
-/// 切片落在字符内部时回退为整体文本 + caret + 标记。
-fn selection_text_children(
+/// 切片落在字符内部时回退为整体文本 + caret + 标记。供 ModalField 复用。
+pub(crate) fn selection_text_children(
     value: &SharedString,
     display_text: SharedString,
     sel_start: usize,

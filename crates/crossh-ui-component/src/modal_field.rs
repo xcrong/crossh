@@ -19,6 +19,7 @@ use gpui::{
     Window, div, px,
 };
 
+use crate::text_input::{TextRun, selection_text_children};
 use crate::theme;
 
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
@@ -176,24 +177,30 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
             } else {
                 input = input.child(marked_text_span(ime_marked_text.clone()));
             }
+        } else if selection.is_some() {
+            // 选中高亮与 TextInput 同源：边界钳制、字符有效性回退、IME 保留都在一处。
+            let run = TextRun::new(
+                focused,
+                caret_height,
+                SharedString::from(ime_marked_text.clone()),
+            );
+            let shared_value = SharedString::from(value.clone());
+            for child in selection_text_children(
+                &shared_value,
+                shared_value.clone(),
+                selection_start,
+                selection_end,
+                run,
+            ) {
+                input = input.child(child);
+            }
         } else {
             input = input.child(text_span(value[..selection_start].to_string()));
-            if let Some((start, end)) = selection {
-                input = input.child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .bg(theme::accent_soft())
-                        .text_color(theme::text())
-                        .child(SharedString::from(value[start..end].to_string())),
-                );
-            } else {
-                if focused {
-                    input = input.child(text_caret(caret_height));
-                }
-                if !ime_marked_text.is_empty() {
-                    input = input.child(marked_text_span(ime_marked_text.clone()));
-                }
+            if focused {
+                input = input.child(text_caret(caret_height));
+            }
+            if !ime_marked_text.is_empty() {
+                input = input.child(marked_text_span(ime_marked_text.clone()));
             }
             input = input.child(text_span(value[selection_end..].to_string()));
         }
