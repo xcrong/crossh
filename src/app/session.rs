@@ -141,106 +141,118 @@ fn run_open_command(root: std::path::PathBuf) -> Result<(), String> {
 }
 
 pub(crate) fn run_daemon_command(action: DaemonAction) -> i32 {
-    use crossh_session::DaemonState;
     match action {
         // ponytail: 探测与连接收敛在单次 block_on 内，原先 status 分支占两次。
-        DaemonAction::Status => block_on(async {
-            match crossh_session::probe_daemon().await {
-                DaemonState::Ready(addr) => {
-                    let connected = async {
-                        let mut client = crossh_session::Client::connect_to(&addr).await?;
-                        let sessions = client.list().await?;
-                        let workspace = client.workspace_get().await?;
-                        Ok::<_, std::io::Error>((sessions, workspace))
-                    }
-                    .await;
-                    match connected {
-                        Ok((sessions, workspace)) => {
-                            println!("running ({} sessions, port {})", sessions.len(), addr.port);
-                            let tabs = workspace
-                                .projects
-                                .iter()
-                                .map(|project| project.tabs.len())
-                                .sum::<usize>();
-                            let panes = workspace
-                                .projects
-                                .iter()
-                                .flat_map(|project| &project.tabs)
-                                .map(|tab| tab.layout.leaves().count())
-                                .sum::<usize>();
-                            println!(
-                                "workspace: {} projects, {} tabs, {} panes",
-                                workspace.projects.len(),
-                                tabs,
-                                panes
-                            );
-                            0
-                        }
-                        Err(error) => {
-                            eprintln!("crossh daemon: {error}");
-                            1
-                        }
-                    }
-                }
-                DaemonState::Absent { stale } => {
-                    let base = if stale {
-                        "not running (stale port file)"
-                    } else {
-                        "not running"
-                    };
-                    match crossh_session::workspace_store::read_daemon_error() {
-                        Some(reason) => println!("{base}: {reason}"),
-                        None => match crossh_session::workspace_store::workspace_format_too_new() {
-                            Some(found) => println!(
-                                "{base}: workspace format v{found} is newer than supported v{}; upgrade crossh",
-                                crossh_session::workspace::WORKSPACE_FORMAT_VERSION
-                            ),
-                            None => println!("{base}"),
-                        },
-                    }
-                    1
-                }
-                DaemonState::Incompatible { message } => {
-                    let found = {
-                        let rest = message.split("daemon ").nth(1).unwrap_or_default();
-                        rest.split(|c: char| !c.is_ascii_digit())
-                            .next()
-                            .filter(|digits| !digits.is_empty())
-                            .map(|digits| format!("v{digits}"))
-                            .unwrap_or_else(|| "unknown".to_string())
-                    };
-                    println!(
-                        "incompatible: found {found}, expected v{}; run crossh daemon stop",
-                        crossh_session::handshake::PROTOCOL_VERSION
-                    );
-                    1
-                }
-            }
-        }),
-        DaemonAction::Start => block_on(async {
-            match crossh_session::ensure_daemon().await {
-                Ok(addr) => {
-                    println!("started (port {})", addr.port);
-                    0
-                }
-                Err(error) => {
-                    eprintln!("crossh daemon: {error}");
-                    1
-                }
-            }
-        }),
-        DaemonAction::Stop => block_on(async {
-            match crossh_session::daemon_stop().await {
-                Ok(()) => {
-                    println!("stopped");
-                    0
-                }
-                Err(error) => {
-                    eprintln!("crossh daemon: {error}");
-                    1
-                }
-            }
-        }),
+        DaemonAction::Status => block_on(daemon_status()),
+        DaemonAction::Start => block_on(daemon_start()),
+        DaemonAction::Stop => block_on(daemon_stop_cmd()),
+    }
+}
+
+async fn daemon_status() -> i32 {
+    use crossh_session::DaemonState;
+    match crossh_session::probe_daemon().await {
+        DaemonState::Ready(addr) => daemon_ready_status(addr).await,
+        DaemonState::Absent { stale } => daemon_absent_status(stale),
+        DaemonState::Incompatible { message } => daemon_incompatible_status(&message),
+    }
+}
+
+async fn daemon_ready_status(addr: crossh_session::instance::DaemonAddr) -> i32 {
+    let connected = async {
+        let mut client = crossh_session::Client::connect_to(&addr).await?;
+        let sessions = client.list().await?;
+        let workspace = client.workspace_get().await?;
+        Ok::<_, std::io::Error>((sessions, workspace))
+    }
+    .await;
+    match connected {
+        Ok((sessions, workspace)) => {
+            println!("running ({} sessions, port {})", sessions.len(), addr.port);
+            let tabs = workspace
+                .projects
+                .iter()
+                .map(|project| project.tabs.len())
+                .sum::<usize>();
+            let panes = workspace
+                .projects
+                .iter()
+                .flat_map(|project| &project.tabs)
+                .map(|tab| tab.layout.leaves().count())
+                .sum::<usize>();
+            println!(
+                "workspace: {} projects, {} tabs, {} panes",
+                workspace.projects.len(),
+                tabs,
+                panes
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!("crossh daemon: {error}");
+            1
+        }
+    }
+}
+
+fn daemon_absent_status(stale: bool) -> i32 {
+    let base = if stale {
+        "not running (stale port file)"
+    } else {
+        "not running"
+    };
+    match crossh_session::workspace_store::read_daemon_error() {
+        Some(reason) => println!("{base}: {reason}"),
+        None => match crossh_session::workspace_store::workspace_format_too_new() {
+            Some(found) => println!(
+                "{base}: workspace format v{found} is newer than supported v{}; upgrade crossh",
+                crossh_session::workspace::WORKSPACE_FORMAT_VERSION
+            ),
+            None => println!("{base}"),
+        },
+    }
+    1
+}
+
+fn daemon_incompatible_status(message: &str) -> i32 {
+    let found = {
+        let rest = message.split("daemon ").nth(1).unwrap_or_default();
+        rest.split(|c: char| !c.is_ascii_digit())
+            .next()
+            .filter(|digits| !digits.is_empty())
+            .map(|digits| format!("v{digits}"))
+            .unwrap_or_else(|| "unknown".to_string())
+    };
+    println!(
+        "incompatible: found {found}, expected v{}; run crossh daemon stop",
+        crossh_session::handshake::PROTOCOL_VERSION
+    );
+    1
+}
+
+async fn daemon_start() -> i32 {
+    match crossh_session::ensure_daemon().await {
+        Ok(addr) => {
+            println!("started (port {})", addr.port);
+            0
+        }
+        Err(error) => {
+            eprintln!("crossh daemon: {error}");
+            1
+        }
+    }
+}
+
+async fn daemon_stop_cmd() -> i32 {
+    match crossh_session::daemon_stop().await {
+        Ok(()) => {
+            println!("stopped");
+            0
+        }
+        Err(error) => {
+            eprintln!("crossh daemon: {error}");
+            1
+        }
     }
 }
 
