@@ -68,7 +68,7 @@ pub use selectable_row::selectable_row;
 pub use split_resizer::{SplitAxis, SplitHandleSide, SplitResizer};
 pub use status_bar::StatusBar;
 pub use status_dot::StatusDot;
-pub use status_metric::{StatusMetric, git_status_metrics};
+pub use status_metric::{StatusMetric, git_line_metric, git_status_metrics};
 pub use stepper::Stepper;
 pub use tab::{DragLocalTab, TabItem, TabStrip};
 pub use text_input::{

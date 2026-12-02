@@ -56,10 +56,29 @@ pub fn scan_changes(cwd: &Path) -> Result<ChangeScan, GitError> {
     }
 
     changes.sort_by_key(|entry| (!entry.staged, entry.status.rank(), entry.path.clone()));
-    Ok(ChangeScan {
-        changes,
-        status: parse_status(&output),
-    })
+    let mut status = parse_status(&output);
+    // 行数摘要直接复用本轮已取到的两份 `numstat`，不另起 git 进程；
+    // 未追踪/冲突文件无行数（`push_plain_change` 为 0），与状态栏口径一致。
+    if let Some(status) = status.as_mut() {
+        let (insertions, deletions) = line_totals(&staged_counts, &working_counts);
+        status.insertions = insertions;
+        status.deletions = deletions;
+    }
+    Ok(ChangeScan { changes, status })
+}
+
+/// 两份 `numstat` 映射的行数求和（已暂存 + 未暂存）。
+fn line_totals(
+    staged: &HashMap<Vec<u8>, (usize, usize)>,
+    working: &HashMap<Vec<u8>, (usize, usize)>,
+) -> (usize, usize) {
+    let mut insertions = 0;
+    let mut deletions = 0;
+    for (_, (added, removed)) in staged.iter().chain(working.iter()) {
+        insertions += added;
+        deletions += removed;
+    }
+    (insertions, deletions)
 }
 
 /// 解析 porcelain v2 的 `1`/`2` 记录，并在需要时消费其后的 rename 源路径片段。

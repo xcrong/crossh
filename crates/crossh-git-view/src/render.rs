@@ -18,8 +18,8 @@ use crossh_ui::{icons, theme};
 use crossh_ui_component::context_menu::render_context_menu;
 use crossh_ui_component::{
     Badge, BadgeTone, Banner, BannerLayout, BannerTone, Button, ButtonSize, ButtonVariant, Hint,
-    ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, clamp_panel_width, git_status_metrics,
-    list_pane, list_state_body, pane_toolbar, selectable_row,
+    ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, clamp_panel_width, git_line_metric,
+    git_status_metrics, list_pane, list_state_body, pane_toolbar, selectable_row,
 };
 
 use super::session::{ChangeKey, DiffState, OperationState};
@@ -316,6 +316,11 @@ impl GitWindow {
                 clean_label,
             ) {
                 branch = branch.child(metric);
+            }
+            // 总变更行数摘要：随本轮 `scan_changes` 的 `numstat` 求和而来，不另起进程；
+            // 为 0 时隐藏，单标签不断行。
+            if let Some(lines) = git_line_metric(status.insertions, status.deletions) {
+                branch = branch.child(lines);
             }
         }
 

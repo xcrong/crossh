@@ -29,7 +29,7 @@ use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Button, ButtonSize, ButtonVariant, ModalDialog, ModalField, SharedTextState, StatusBar,
-    Tooltip, git_status_metrics,
+    Tooltip, git_line_metric, git_status_metrics,
 };
 
 const TERMINAL_SPLIT_MIN_PANE_WIDTH: f32 = 160.0;
@@ -991,6 +991,9 @@ fn render_git_status(
         .child(icons::icon(icons::IconName::GitBranch, 13.).text_color(theme::accent()))
         .child(
             div()
+                .min_w_0()
+                .max_w(px(240.))
+                .truncate()
                 .text_color(theme::text())
                 .child(SharedString::from(status.branch.clone())),
         )
@@ -1022,6 +1025,11 @@ fn render_git_status(
         clean_label,
     ) {
         git = git.child(metric);
+    }
+    // 总变更行数摘要：`GitStatus` 后台刷新时已随 `porcelain` 取好，此处只读渲染；
+    // 为 0（干净或仅未追踪文件）时隐藏，不断行、不挤占分支。
+    if let Some(lines) = git_line_metric(status.insertions, status.deletions) {
+        git = git.child(lines);
     }
     if status.behind > 0 || status.ahead > 0 || sync.is_some() {
         let mut actions = div().flex().items_center().gap_1();
