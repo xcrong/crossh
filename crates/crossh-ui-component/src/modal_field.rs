@@ -13,8 +13,8 @@ use std::rc::Rc;
 use crossh_ui::widgets::ime_input_canvas;
 use gpui::{
     App, ElementId, Entity, EntityInputHandler, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    KeyDownEvent, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 
 use crate::text_input::{
@@ -94,6 +94,83 @@ impl<V: EntityInputHandler + 'static> IntoElement for ModalField<V> {
     }
 }
 
+/// 空值态 children：与 `TextInput` 空分支同源，抽出以保持 `render` 不超 100 行。
+fn push_empty_text<E: ParentElement>(
+    input: E,
+    focused: bool,
+    caret_height: Pixels,
+    ime_marked_text: &str,
+    placeholder: &Option<SharedString>,
+) -> E {
+    let run = TextRun::new(
+        focused,
+        caret_height,
+        SharedString::from(ime_marked_text.to_owned()),
+    );
+    let mut input = input;
+    for child in empty_text_children(run, placeholder.clone()) {
+        input = input.child(child);
+    }
+    input
+}
+
+/// 选中态 children：与 `TextInput` 选中分支同源。
+fn push_selected_text<E: ParentElement>(
+    input: E,
+    focused: bool,
+    caret_height: Pixels,
+    value: &str,
+    ime_marked_text: &str,
+    selection_start: usize,
+    selection_end: usize,
+) -> E {
+    let run = TextRun::new(
+        focused,
+        caret_height,
+        SharedString::from(ime_marked_text.to_owned()),
+    );
+    let shared_value = SharedString::from(value.to_owned());
+    let mut input = input;
+    for child in selection_text_children(
+        &shared_value,
+        shared_value.clone(),
+        selection_start,
+        selection_end,
+        run,
+    ) {
+        input = input.child(child);
+    }
+    input
+}
+
+/// 光标态 children：与 `TextInput` 光标分支同源。
+fn push_cursor_text<E: ParentElement>(
+    input: E,
+    focused: bool,
+    caret_height: Pixels,
+    value: &str,
+    ime_marked_text: &str,
+    selection_end: usize,
+) -> E {
+    let run = TextRun::new(
+        focused,
+        caret_height,
+        SharedString::from(ime_marked_text.to_owned()),
+    );
+    let shared_value = SharedString::from(value.to_owned());
+    let mut input = input;
+    for child in cursor_text_children(
+        &shared_value,
+        shared_value.clone(),
+        Some(selection_end),
+        false,
+        run,
+    ) {
+        input = input.child(child);
+    }
+    input
+}
+
 impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         debug_assert!(
@@ -160,51 +237,31 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
             });
         }
 
-        if value.is_empty() {
+        let mut input = if value.is_empty() {
             // 空值态与 TextInput 同源：truncate+flex 防溢出，faint 占位，IME 同源。
-            let run = TextRun::new(
-                focused,
-                caret_height,
-                SharedString::from(ime_marked_text.clone()),
-            );
-            for child in empty_text_children(run, placeholder.clone()) {
-                input = input.child(child);
-            }
+            push_empty_text(input, focused, caret_height, &ime_marked_text, &placeholder)
         } else if selection.is_some() {
             // 选中高亮与 TextInput 同源：边界钳制、字符有效性回退、IME 保留都在一处。
-            let run = TextRun::new(
+            push_selected_text(
+                input,
                 focused,
                 caret_height,
-                SharedString::from(ime_marked_text.clone()),
-            );
-            let shared_value = SharedString::from(value.clone());
-            for child in selection_text_children(
-                &shared_value,
-                shared_value.clone(),
+                &value,
+                &ime_marked_text,
                 selection_start,
                 selection_end,
-                run,
-            ) {
-                input = input.child(child);
-            }
+            )
         } else {
             // 无选区光标态与 TextInput 同源：字符边界钳制、空片跳过都在一处。
-            let run = TextRun::new(
+            push_cursor_text(
+                input,
                 focused,
                 caret_height,
-                SharedString::from(ime_marked_text.clone()),
-            );
-            let shared_value = SharedString::from(value.clone());
-            for child in cursor_text_children(
-                &shared_value,
-                shared_value.clone(),
-                Some(selection_end),
-                false,
-                run,
-            ) {
-                input = input.child(child);
-            }
-        }
+                &value,
+                &ime_marked_text,
+                selection_end,
+            )
+        };
 
         input = input.child(ime_input_canvas(
             focus,
