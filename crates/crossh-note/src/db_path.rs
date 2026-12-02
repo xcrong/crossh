@@ -16,17 +16,18 @@ pub fn note_db_path() -> PathBuf {
         return root.join("note.db");
     }
     let new_path = default_note_path();
-    if let Some(old) = legacy_note_db_path() {
-        if should_migrate(&new_path, &old) && migrate_legacy_db(&new_path, &old) {
-            log::info!("note.db migrated, old kept");
-        }
+    if let Some(old) = legacy_note_db_path()
+        && should_migrate(&new_path, &old)
+        && migrate_legacy_db(&new_path, &old)
+    {
+        log::info!("note.db migrated, old kept");
     }
-    if !new_path.exists() {
-        if let Some(old) = legacy_note_db_path() {
-            if old.is_file() && !paths_equal(&new_path, &old) {
-                return old;
-            }
-        }
+    if !new_path.exists()
+        && let Some(old) = legacy_note_db_path()
+        && old.is_file()
+        && !paths_equal(&new_path, &old)
+    {
+        return old;
     }
     new_path
 }
@@ -75,10 +76,10 @@ fn migrate_legacy_db(new_path: &Path, old: &Path) -> bool {
     if !old.is_file() {
         return false;
     }
-    if let Some(parent) = new_path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return false;
-        }
+    if let Some(parent) = new_path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return false;
     }
     let suffixes = ["", "-wal", "-shm"];
     let mut i = 0;
