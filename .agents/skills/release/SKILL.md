@@ -12,7 +12,7 @@ description: Use when releasing a new crossh version (0.x.0), writing hand-writt
 - 分支：`main`，`git remote get-url origin` 存在。
 - 工作区：`git status --porcelain` 干净；若已准备好手写日志与脚本改动，则用 `--allow-dirty`（见下）。
 - 版本一致性：`bash scripts/package-version.sh Cargo.toml` 与 `crates/*/Cargo.toml` 全部一致（`scripts/release.sh:67` 的 `ensure_versions_match` 会校验）。
-- 质量门禁（必须先绿，不依赖 git hooks）：`scripts/release.sh` 用 `--no-verify` 提交，会绕过 pre-commit，所以打版前必须手动跑：`scripts/check-architecture.sh`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings --force-warn clippy::too_many_lines`。
+- 质量门禁（必须先绿，不依赖 git hooks）：`scripts/release.sh` 用 `--no-verify` 提交，会绕过 pre-commit，所以打版前必须手动跑：`scripts/check-architecture.sh`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings --force-warn clippy::too_many_lines`、`cargo test -p crossh-editor --lib`（秒级定向回归；动了别的 crate 就加跑该 crate 的 `--lib`）。
 - 远程 tag 不存在：`git ls-remote --tags origin refs/tags/vX.Y.Z` 为空。
 
 ## 标准流程（6 步）
@@ -78,6 +78,7 @@ bash scripts/package-version.sh             # 当前 Cargo 版本
 scripts/check-architecture.sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings --force-warn clippy::too_many_lines
+cargo test -p crossh-editor --lib
 ```
 
 再打版：
@@ -93,7 +94,7 @@ bash scripts/release.sh 0.25.0
 `scripts/release.sh` 的关键行为（`scripts/release.sh:80`）：
 
 - `is_allowed_path` 白名单：`Cargo.lock` / `Cargo.toml` / `README.md` / `scripts/*` / `crates/*/Cargo.toml` / `docs/release-notes/v*.md` / `.github/workflows/release.yml`。白名单外的未提交文件会触发 `die "unexpected worktree change"`。
-- 批量改写 `Cargo.toml`/`crates/*/Cargo.toml` 的 `version`，`cargo check --workspace` 同步 `Cargo.lock`，随后强制跑质量门禁（`check-architecture.sh` + `cargo fmt --check` + `clippy -D warnings`，失败即停，不依赖 git hooks）。
+- 批量改写 `Cargo.toml`/`crates/*/Cargo.toml` 的 `version`，`cargo check --workspace` 同步 `Cargo.lock`，随后强制跑质量门禁（`check-architecture.sh` + `cargo fmt --check` + `clippy -D warnings` + `cargo test -p crossh-editor --lib`，失败即停，不依赖 git hooks）。
 - `git add` 阶段：`Cargo.lock` + `README.md` + `scripts/*` + `crates/*/Cargo.toml` + `docs/release-notes/vX.Y.Z.md` + `.github/workflows/release.yml`（后两者无改动时为 no-op）。
 - `git commit --no-verify -m "chore: release vX.Y.Z"`。
 - `git tag -a vX.Y.Z -F <tmp> --cleanup=verbatim`：`tmp` 为 `Release vX.Y.Z\n\n` + 手写日志全文。**必须 `--cleanup=verbatim`**，否则以 `#` 开头的 Markdown 标题会被 `strip` 丢弃（`v0.25.0` 已踩坑并修复）。
@@ -164,7 +165,7 @@ gh run view <run-id> --json jobs,conclusion,status
 
 ## 最小验证清单
 
-- [ ] 质量门禁已绿：`check-architecture.sh` + `cargo fmt --check` + `clippy -D warnings`
+- [ ] 质量门禁已绿：`check-architecture.sh` + `cargo fmt --check` + `clippy -D warnings` + `cargo test -p crossh-editor --lib`
 - [ ] `docs/release-notes/vX.Y.Z.md` 已手写并提交
 - [ ] `git cat-file -p vX.Y.Z` 含完整 Markdown 标题
 - [ ] `bash scripts/package-version.sh` 为新版本

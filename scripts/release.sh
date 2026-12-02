@@ -127,6 +127,9 @@ scripts/check-architecture.sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings --force-warn clippy::too_many_lines
 
+echo "==> targeted tests (fast regression gate)"
+cargo test -p crossh-editor --lib
+
 check_worktree_paths
 git diff --check
 
