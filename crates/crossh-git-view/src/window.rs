@@ -82,6 +82,82 @@ fn run_worktree_blocking(
     }
 }
 
+/// `run_operation` 的事后刷新开关：按操作类型决定刷哪些列表，抽出以保持本体不超 100 行。
+struct OperationRefresh {
+    branches: bool,
+    remotes: bool,
+    stashes: bool,
+    worktrees: bool,
+}
+
+fn operation_refresh(operation: &GitOperation) -> OperationRefresh {
+    OperationRefresh {
+        branches: matches!(
+            &operation,
+            GitOperation::SwitchBranch(_)
+                | GitOperation::FetchRemote(_)
+                | GitOperation::FetchAllRemotes
+                | GitOperation::RemoveRemote(_)
+                | GitOperation::WorktreeAdd { .. }
+                | GitOperation::WorktreeRemove { .. }
+        ),
+        remotes: matches!(
+            &operation,
+            GitOperation::AddRemote { .. } | GitOperation::RemoveRemote(_)
+        ),
+        stashes: matches!(
+            &operation,
+            GitOperation::StashPush
+                | GitOperation::StashApply(_)
+                | GitOperation::StashPop(_)
+                | GitOperation::StashDrop(_)
+        ),
+        worktrees: matches!(
+            &operation,
+            GitOperation::WorktreeAdd { .. }
+                | GitOperation::WorktreeRemove { .. }
+                | GitOperation::WorktreeLock(_)
+                | GitOperation::WorktreeUnlock(_)
+                | GitOperation::WorktreePrune
+        ),
+    }
+}
+
+/// 后台阻塞执行体：把 `match operation` 分支移出 `run_operation`，保持本体不超 100 行。
+/// Worktree 系直接复用 `run_worktree_blocking`。
+fn run_git_blocking(
+    cwd: &std::path::Path,
+    operation: &GitOperation,
+) -> Result<(), crossh_core::git::GitError> {
+    match operation {
+        GitOperation::Stage(paths) => stage(cwd, paths),
+        GitOperation::Unstage(paths) => unstage(cwd, paths),
+        GitOperation::Discard(paths) => discard_worktree(cwd, paths),
+        GitOperation::StageHunk { entry, hunk_index } => stage_hunk(cwd, entry, *hunk_index),
+        GitOperation::UnstageHunk { entry, hunk_index } => unstage_hunk(cwd, entry, *hunk_index),
+        GitOperation::Commit(message) => commit(cwd, message),
+        GitOperation::Push => push(cwd),
+        GitOperation::Pull => pull(cwd),
+        GitOperation::SwitchBranch(name) => checkout_branch(cwd, name),
+        GitOperation::StashPush => push_git_stash(cwd),
+        GitOperation::StashApply(selector) => apply_git_stash(cwd, selector),
+        GitOperation::StashPop(selector) => pop_git_stash(cwd, selector),
+        GitOperation::StashDrop(selector) => drop_git_stash(cwd, selector),
+        GitOperation::FetchRemote(name) => fetch_git_remote(cwd, name),
+        GitOperation::FetchAllRemotes => fetch_all_git_remotes(cwd),
+        GitOperation::AddRemote { name, url } => add_git_remote(cwd, name, url),
+        GitOperation::RemoveRemote(name) => remove_git_remote(cwd, name),
+        GitOperation::ResolveConflict { path, resolution } => {
+            resolve_conflict(cwd, path, *resolution)
+        }
+        GitOperation::WorktreeAdd { .. }
+        | GitOperation::WorktreeRemove { .. }
+        | GitOperation::WorktreeLock(_)
+        | GitOperation::WorktreeUnlock(_)
+        | GitOperation::WorktreePrune => run_worktree_blocking(cwd, operation),
+    }
+}
+
 pub(super) struct CommitEditor {
     pub(super) state: TextEditingState,
     pub(super) focus: FocusHandle,
@@ -1570,83 +1646,13 @@ impl GitWindow {
         };
         let cwd = request.cwd.clone();
         let operation = request.operation.clone();
-        let refresh_branches = matches!(
-            &operation,
-            GitOperation::SwitchBranch(_)
-                | GitOperation::FetchRemote(_)
-                | GitOperation::FetchAllRemotes
-                | GitOperation::RemoveRemote(_)
-                | GitOperation::WorktreeAdd { .. }
-                | GitOperation::WorktreeRemove { .. }
-        );
-        let refresh_remotes = matches!(
-            &operation,
-            GitOperation::AddRemote { .. } | GitOperation::RemoveRemote(_)
-        );
-        let refresh_stashes = matches!(
-            &operation,
-            GitOperation::StashPush
-                | GitOperation::StashApply(_)
-                | GitOperation::StashPop(_)
-                | GitOperation::StashDrop(_)
-        );
-        let refresh_worktrees = matches!(
-            &operation,
-            GitOperation::WorktreeAdd { .. }
-                | GitOperation::WorktreeRemove { .. }
-                | GitOperation::WorktreeLock(_)
-                | GitOperation::WorktreeUnlock(_)
-                | GitOperation::WorktreePrune
-        );
+        let refresh = operation_refresh(&operation);
         cx.notify();
 
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    match operation {
-                        GitOperation::Stage(paths) => stage(&cwd, &paths),
-                        GitOperation::Unstage(paths) => unstage(&cwd, &paths),
-                        GitOperation::Discard(paths) => discard_worktree(&cwd, &paths),
-                        GitOperation::StageHunk { entry, hunk_index } => {
-                            stage_hunk(&cwd, &entry, hunk_index)
-                        }
-                        GitOperation::UnstageHunk { entry, hunk_index } => {
-                            unstage_hunk(&cwd, &entry, hunk_index)
-                        }
-                        GitOperation::Commit(message) => commit(&cwd, &message),
-                        GitOperation::Push => push(&cwd),
-                        GitOperation::Pull => pull(&cwd),
-                        GitOperation::SwitchBranch(name) => checkout_branch(&cwd, &name),
-                        GitOperation::StashPush => push_git_stash(&cwd),
-                        GitOperation::StashApply(selector) => apply_git_stash(&cwd, &selector),
-                        GitOperation::StashPop(selector) => pop_git_stash(&cwd, &selector),
-                        GitOperation::StashDrop(selector) => drop_git_stash(&cwd, &selector),
-                        GitOperation::FetchRemote(name) => fetch_git_remote(&cwd, &name),
-                        GitOperation::FetchAllRemotes => fetch_all_git_remotes(&cwd),
-                        GitOperation::AddRemote { name, url } => add_git_remote(&cwd, &name, &url),
-                        GitOperation::RemoveRemote(name) => remove_git_remote(&cwd, &name),
-                        GitOperation::WorktreeAdd { path, branch } => {
-                            run_worktree_blocking(&cwd, &GitOperation::WorktreeAdd { path, branch })
-                        }
-                        GitOperation::WorktreeRemove { path, force } => run_worktree_blocking(
-                            &cwd,
-                            &GitOperation::WorktreeRemove { path, force },
-                        ),
-                        GitOperation::WorktreeLock(path) => {
-                            run_worktree_blocking(&cwd, &GitOperation::WorktreeLock(path))
-                        }
-                        GitOperation::WorktreeUnlock(path) => {
-                            run_worktree_blocking(&cwd, &GitOperation::WorktreeUnlock(path))
-                        }
-                        GitOperation::WorktreePrune => {
-                            run_worktree_blocking(&cwd, &GitOperation::WorktreePrune)
-                        }
-                        GitOperation::ResolveConflict { path, resolution } => {
-                            resolve_conflict(&cwd, &path, resolution)
-                        }
-                    }
-                })
+                .spawn(async move { run_git_blocking(&cwd, &operation) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 let is_remote_add = matches!(request.operation, GitOperation::AddRemote { .. });
@@ -1665,16 +1671,16 @@ impl GitWindow {
                     this.close_worktree_add(cx);
                 }
                 this.refresh_list(cx);
-                if refresh_branches {
+                if refresh.branches {
                     this.refresh_branches(true, cx);
                 }
-                if refresh_stashes {
+                if refresh.stashes {
                     this.refresh_stashes(true, cx);
                 }
-                if refresh_remotes {
+                if refresh.remotes {
                     this.refresh_remotes(true, cx);
                 }
-                if refresh_worktrees {
+                if refresh.worktrees {
                     this.refresh_worktrees(true, cx);
                 }
                 cx.notify();
