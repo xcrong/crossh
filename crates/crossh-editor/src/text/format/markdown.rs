@@ -258,7 +258,10 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
                 .push(InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default())]));
         }
         Node::Html(val) => {
+            // HTML 解析已删：标签不再产出图片/样式节点，原样保留为字面文本，
+            // 避免预览里静默丢字（`parse_html_inline` 只返回值不 push）。
             text = parse_html_inline(val, paragraph, cx);
+            paragraph.push_str(&text);
         }
         Node::FootnoteReference(foot) => parse_footnote_reference_inline(foot, paragraph),
         Node::LinkReference(link) => {
@@ -524,7 +527,8 @@ mod tests {
     }
 
     #[test]
-    fn test_inline_html_image_stays_in_markdown_paragraph() {
+    fn test_inline_html_image_stays_as_literal_text() {
+        // HTML 解析已删：行内 <img> 不再产出图片节点，标签原样保留为字面文本。
         let mut cx = NodeContext::default();
         let document = parse(
             r#"Before <img src="https://example.com/avatar.png" alt="Avatar" width="32" height="32" /> after."#,
@@ -536,21 +540,24 @@ mod tests {
             panic!("expected paragraph");
         };
 
-        assert_eq!(paragraph.children.len(), 3);
-        assert_eq!(paragraph.children[0].text.as_ref(), "Before ");
-        assert_eq!(paragraph.children[2].text.as_ref(), " after.");
-
-        let image = paragraph.children[1]
-            .image
-            .as_ref()
-            .expect("expected inline html image");
-        assert_eq!(image.url.as_ref(), "https://example.com/avatar.png");
-        assert_eq!(image.width, Some(gpui::px(32.).into()));
-        assert_eq!(image.height, Some(gpui::px(32.).into()));
+        assert!(
+            paragraph.children.iter().all(|c| c.image.is_none()),
+            "inline html must not produce an image node"
+        );
+        let text: String = paragraph
+            .children
+            .iter()
+            .map(|c| c.text.as_ref())
+            .collect();
+        assert!(
+            text.contains("<img"),
+            "raw html tag must stay as literal text, got: {text:?}"
+        );
     }
 
     #[test]
-    fn test_inline_html_image_without_size_stays_in_markdown_paragraph() {
+    fn test_inline_html_image_without_size_stays_as_literal_text() {
+        // HTML 解析已删：无尺寸的 <img> 同样只留字面文本。
         let mut cx = NodeContext::default();
         let document = parse(
             r#"Before <img src="https://avatars.githubusercontent.com/u/5518"> after."#,
@@ -562,20 +569,19 @@ mod tests {
             panic!("expected paragraph");
         };
 
-        assert_eq!(paragraph.children.len(), 3);
-        assert_eq!(paragraph.children[0].text.as_ref(), "Before ");
-        assert_eq!(paragraph.children[2].text.as_ref(), " after.");
-
-        let image = paragraph.children[1]
-            .image
-            .as_ref()
-            .expect("expected inline html image");
-        assert_eq!(
-            image.url.as_ref(),
-            "https://avatars.githubusercontent.com/u/5518"
+        assert!(
+            paragraph.children.iter().all(|c| c.image.is_none()),
+            "inline html must not produce an image node"
         );
-        assert_eq!(image.width, None);
-        assert_eq!(image.height, None);
+        let text: String = paragraph
+            .children
+            .iter()
+            .map(|c| c.text.as_ref())
+            .collect();
+        assert!(
+            text.contains("https://avatars.githubusercontent.com/u/5518"),
+            "raw html tag must stay as literal text, got: {text:?}"
+        );
     }
 
     #[derive(Debug, Clone, PartialEq)]
