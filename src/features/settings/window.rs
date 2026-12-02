@@ -18,7 +18,6 @@ use crate::features::updates::{UpdateController, UpdateStatus};
 use crate::features::workspace::AppShell;
 use crossh_core::editor_launcher;
 use crossh_core::i18n::{self, LanguagePreference};
-use crossh_editor::{Progress, ProgressIndicator, ProgressTrack};
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Button, ButtonSize, ButtonVariant, Select, SelectOption, Stepper, ToggleSwitch, scroll_y,
@@ -655,24 +654,21 @@ fn render_update_downloading_row(
         version = candidate.version.to_string()
     )
     .to_string();
-    let bar = Progress::new("settings-updates-progress")
-        .value(fraction * 100.)
-        .accessibility_label(title.clone())
-        .w_full()
-        .child(
-            ProgressTrack::new()
-                .w_full()
-                .h(px(6.))
-                .rounded_full()
-                .bg(theme::border())
-                .child(
-                    ProgressIndicator::new()
-                        .h_full()
-                        .w(relative(fraction))
-                        .rounded_full()
-                        .bg(theme::accent()),
-                ),
-        );
+    // ponytail:普通 div 进度条即可,无需 Progress widget。
+    let bar = div().w_full().child(
+        div()
+            .w_full()
+            .h(px(6.))
+            .rounded_full()
+            .bg(theme::border())
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(fraction))
+                    .rounded_full()
+                    .bg(theme::accent()),
+            ),
+    );
     let numbers = format!(
         "{} / {} · {:.0}%",
         format_update_bytes(downloaded),
