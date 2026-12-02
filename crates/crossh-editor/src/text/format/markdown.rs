@@ -544,11 +544,10 @@ mod tests {
             paragraph.children.iter().all(|c| c.image.is_none()),
             "inline html must not produce an image node"
         );
-        let text: String = paragraph
-            .children
-            .iter()
-            .map(|c| c.text.as_ref())
-            .collect();
+        let mut text = String::new();
+        for c in paragraph.children.iter() {
+            text.push_str(c.text.as_ref());
+        }
         assert!(
             text.contains("<img"),
             "raw html tag must stay as literal text, got: {text:?}"
@@ -573,11 +572,10 @@ mod tests {
             paragraph.children.iter().all(|c| c.image.is_none()),
             "inline html must not produce an image node"
         );
-        let text: String = paragraph
-            .children
-            .iter()
-            .map(|c| c.text.as_ref())
-            .collect();
+        let mut text = String::new();
+        for c in paragraph.children.iter() {
+            text.push_str(c.text.as_ref());
+        }
         assert!(
             text.contains("https://avatars.githubusercontent.com/u/5518"),
             "raw html tag must stay as literal text, got: {text:?}"
