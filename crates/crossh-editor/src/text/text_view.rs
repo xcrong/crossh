@@ -1,16 +1,13 @@
 use std::{ops::Range, sync::Arc};
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ContentMask, Element, ElementId, Entity, Global,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, MouseButton, ParentElement, Pixels, Refineable as _, SharedString, StyleRefinement,
-    Styled, Window, div, point, px,
+    AnyElement, App, Bounds, ClickEvent, ContentMask, Element, ElementId, Entity, GlobalElementId,
+    Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    MouseButton, ParentElement, Pixels, SharedString, StyleRefinement, Styled, Window, div, point,
+    px,
 };
 
 use crate::StyledExt;
-use crate::text::TextViewFormat;
-use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
 use crate::text::node::{CodeBlock, TableData};
 use crate::text::state::{LineSpan, SelectionFormat, TextViewState};
 use crate::{GlobalState, TextSelection, text::TextViewStyle};
@@ -21,53 +18,6 @@ pub(crate) type CodeBlockActionsFn =
 
 pub(crate) type CodeBlockHighlighterFn =
     dyn Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync;
-
-/// Application-wide defaults for TextViews that do not provide explicit
-/// presentation or syntax-highlighting overrides.
-#[derive(Clone, Default)]
-pub struct TextViewDefaults {
-    style: Option<TextViewStyle>,
-    code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
-}
-
-impl Global for TextViewDefaults {}
-
-impl TextViewDefaults {
-    /// Creates defaults that leave every text view as Base renders it.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets the style every text view starts from.
-    pub fn with_style(mut self, style: TextViewStyle) -> Self {
-        self.style = Some(style);
-        self
-    }
-
-    /// Sets the syntax highlighter used for fenced code blocks.
-    pub fn with_code_block_highlighter<F>(mut self, highlighter: F) -> Self
-    where
-        F: Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync + 'static,
-    {
-        self.code_block_highlighter = Some(Arc::new(highlighter));
-        self
-    }
-
-    /// Installs these defaults for the whole application.
-    pub fn install(self, cx: &mut App) {
-        cx.set_global(self);
-    }
-
-    /// Returns the installed defaults, or the Base ones when none were.
-    pub fn global(cx: &App) -> Self {
-        cx.try_global::<Self>().cloned().unwrap_or_default()
-    }
-
-    /// Whether a syntax highlighter was installed.
-    pub fn has_code_block_highlighter(&self) -> bool {
-        self.code_block_highlighter.is_some()
-    }
-}
 
 /// Type for the table actions generator function.
 pub(crate) type TableActionsFn =
@@ -115,37 +65,12 @@ pub(crate) fn handle_link_click(
 #[derive(Clone)]
 pub struct TextView {
     id: ElementId,
-    format: Option<TextViewFormat>,
     text: Option<SharedString>,
     pub(crate) state: Option<Entity<TextViewState>>,
     text_view_style: Option<TextViewStyle>,
     style: StyleRefinement,
     selectable: bool,
     selection_format: SelectionFormat,
-    scrollable: bool,
-    max_lines: Option<usize>,
-    code_block_actions: Option<Arc<CodeBlockActionsFn>>,
-    code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
-    table_actions: Option<Arc<TableActionsFn>>,
-    link_click_handler: Option<Arc<LinkClickHandlerFn>>,
-    markdown_extensions: Arc<MarkdownExtensions>,
-}
-
-/// A plugin that can configure a [`TextView`].
-pub trait TextViewPlugin {
-    fn setup(self, text_view: TextView) -> TextView;
-}
-
-impl<P> TextViewPlugin for P
-where
-    P: MarkdownPlugin,
-{
-    fn setup(self, mut text_view: TextView) -> TextView {
-        let extensions = Arc::make_mut(&mut text_view.markdown_extensions);
-        let current = std::mem::take(extensions);
-        *extensions = current.plugin(self);
-        text_view
-    }
 }
 
 impl Styled for TextView {
@@ -160,19 +85,11 @@ impl TextView {
         Self {
             id: ElementId::Name(state.entity_id().to_string().into()),
             state: Some(state.clone()),
-            format: None,
             text: None,
             text_view_style: None,
             style: StyleRefinement::default(),
             selectable: true,
             selection_format: SelectionFormat::default(),
-            scrollable: false,
-            max_lines: None,
-            code_block_actions: None,
-            code_block_highlighter: None,
-            table_actions: None,
-            link_click_handler: None,
-            markdown_extensions: Arc::default(),
         }
     }
 
@@ -180,41 +97,12 @@ impl TextView {
     pub fn markdown(id: impl Into<ElementId>, markdown: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            format: Some(TextViewFormat::Markdown),
             text: Some(markdown.into()),
             text_view_style: None,
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
             selection_format: SelectionFormat::default(),
-            scrollable: false,
-            max_lines: None,
-            code_block_actions: None,
-            code_block_highlighter: None,
-            table_actions: None,
-            link_click_handler: None,
-            markdown_extensions: Arc::default(),
-        }
-    }
-
-    /// Create a new html text view.
-    pub fn html(id: impl Into<ElementId>, html: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            format: Some(TextViewFormat::Html),
-            text: Some(html.into()),
-            text_view_style: None,
-            style: StyleRefinement::default(),
-            state: None,
-            selectable: true,
-            selection_format: SelectionFormat::default(),
-            scrollable: false,
-            max_lines: None,
-            code_block_actions: None,
-            code_block_highlighter: None,
-            table_actions: None,
-            link_click_handler: None,
-            markdown_extensions: Arc::default(),
         }
     }
 
@@ -237,157 +125,6 @@ impl TextView {
     pub fn selection_format(mut self, selection_format: SelectionFormat) -> Self {
         self.selection_format = selection_format;
         self
-    }
-
-    /// Set the text view to be scrollable, default is false.
-    ///
-    /// ## If true for `scrollable`
-    ///
-    /// The `scrollable` mode used for large content,
-    /// will show scrollbar, but requires the parent to have a fixed height,
-    /// and use [`gpui::list`] to render the content in a virtualized way.
-    ///
-    /// ## If false to fit content
-    ///
-    /// The TextView will expand to fit all content, no scrollbar.
-    /// This mode is suitable for small content, such as a few lines of text, a label, etc.
-    pub fn scrollable(mut self, scrollable: bool) -> Self {
-        self.scrollable = scrollable;
-        self
-    }
-
-    /// Clamp the rendered content to at most `n` lines of body text.
-    ///
-    /// The view's height is capped at `n` × the base line height, and a line
-    /// of glyphs is never cut in half: a line that would straddle the bottom
-    /// of the box is left out whole, across paragraphs, lists, headings, code
-    /// blocks and tables. Nothing is shown with less than a line of itself to
-    /// show, so the border and padding a table row leads with never strands at
-    /// the bottom; whatever has more than that is cut on the box edge and keeps
-    /// the part that fits, rather than disappearing and leaving blank space
-    /// behind.
-    ///
-    /// Check [`TextViewState::is_clamped`] (which answers for the frame that
-    /// was last painted) to decide whether to show an "expand" affordance.
-    ///
-    /// `n` counts lines of body text, so paragraph spacing and taller lines
-    /// mean fewer of them fit inside the capped height. A line taller than the
-    /// whole budget keeps the part that fits rather than emptying the box.
-    /// Ignored when [`Self::scrollable`] is set.
-    pub fn max_lines(mut self, max_lines: usize) -> Self {
-        self.max_lines = Some(max_lines);
-        self
-    }
-
-    /// Set custom block actions for code blocks.
-    ///
-    /// The closure receives the [`CodeBlock`],
-    /// and returns an element to display.
-    pub fn code_block_actions<F, E>(mut self, f: F) -> Self
-    where
-        F: Fn(&CodeBlock, &mut Window, &mut App) -> E + Send + Sync + 'static,
-        E: IntoElement,
-    {
-        self.code_block_actions = Some(Arc::new(move |code_block, window, cx| {
-            f(code_block, window, cx).into_any_element()
-        }));
-        self
-    }
-
-    /// Adds opt-in syntax highlighting for fenced code blocks.
-    ///
-    /// Returned byte ranges are relative to [`CodeBlock::code`]. Invalid
-    /// ranges are discarded. Without this callback, code is unhighlighted.
-    pub fn code_block_highlighter<F>(mut self, highlighter: F) -> Self
-    where
-        F: Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync + 'static,
-    {
-        self.code_block_highlighter = Some(Arc::new(highlighter));
-        self
-    }
-
-    /// Set custom actions to be rendered below each Markdown table.
-    ///
-    /// The closure receives the [`TableData`],
-    /// and returns an element to display.
-    pub fn table_actions<F, E>(mut self, f: F) -> Self
-    where
-        F: Fn(&TableData, &mut Window, &mut App) -> E + Send + Sync + 'static,
-        E: IntoElement,
-    {
-        self.table_actions = Some(Arc::new(move |table, window, cx| {
-            f(table, window, cx).into_any_element()
-        }));
-        self
-    }
-
-    /// Handle pointer events on rendered links.
-    ///
-    /// The handler receives the resolved URL and the original GPUI click event.
-    /// Without a handler, links open through App::open_url.
-    pub fn on_link_click<F>(mut self, handler: F) -> Self
-    where
-        F: Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static,
-    {
-        self.link_click_handler = Some(Arc::new(handler));
-        self
-    }
-
-    /// Replace the Markdown extension registry.
-    pub fn markdown_extensions(mut self, extensions: MarkdownExtensions) -> Self {
-        self.markdown_extensions = Arc::new(extensions);
-        self
-    }
-
-    /// Enable MDX JSX/expression parsing.
-    ///
-    /// This disables raw HTML parsing because `markdown-rs` gives HTML
-    /// priority over MDX when both are enabled.
-    pub fn markdown_mdx(mut self) -> Self {
-        let extensions = Arc::make_mut(&mut self.markdown_extensions);
-        *extensions = extensions.clone().mdx();
-        self
-    }
-
-    /// Register a custom block-level Markdown parser.
-    ///
-    /// The parser runs during Markdown AST conversion and must be independent
-    /// of [`Window`] / [`App`]. Store any parsed data in [`MarkdownNode`] and
-    /// render it later with [`Self::markdown_block_renderer`].
-    pub fn markdown_block_parser<F>(mut self, parser: F) -> Self
-    where
-        F: for<'a> Fn(
-                &markdown::mdast::Node,
-                &crate::text::MarkdownParseContext<'a>,
-            ) -> Option<MarkdownNode>
-            + Send
-            + Sync
-            + 'static,
-    {
-        Arc::make_mut(&mut self.markdown_extensions).push_block_parser(parser);
-        self
-    }
-
-    /// Register a renderer for a custom block-level Markdown node name.
-    pub fn markdown_block_renderer<F, E>(
-        mut self,
-        name: impl Into<SharedString>,
-        renderer: F,
-    ) -> Self
-    where
-        F: Fn(&MarkdownNode, &mut Window, &mut App) -> E + Send + Sync + 'static,
-        E: IntoElement,
-    {
-        Arc::make_mut(&mut self.markdown_extensions).push_block_renderer(name, renderer);
-        self
-    }
-
-    /// Apply a reusable text view plugin.
-    pub fn plugin<P>(self, plugin: P) -> Self
-    where
-        P: TextViewPlugin,
-    {
-        plugin.setup(self)
     }
 }
 
@@ -508,49 +245,32 @@ impl Element for TextView {
         let state = if let Some(state) = self.state.clone() {
             state
         } else {
-            let default_format = self.format.unwrap_or(TextViewFormat::Markdown);
             let default_text = self.text.clone().unwrap_or_default();
 
             let state = window.use_keyed_state(
                 SharedString::from(format!("{}/state", self.id)),
                 cx,
-                move |_, cx| {
-                    if default_format == TextViewFormat::Markdown {
-                        TextViewState::markdown(default_text.as_str(), cx)
-                    } else {
-                        TextViewState::html(default_text.as_str(), cx)
-                    }
-                },
+                move |_, cx| TextViewState::markdown(default_text.as_str(), cx),
             );
             self.state = Some(state.clone());
             state
         };
 
-        // `max_lines` needs the whole document laid out to snap the clip to a
-        // whole line, so it only applies to the fit-content mode.
-        let max_lines = self.max_lines.filter(|_| !self.scrollable);
-
-        let defaults = TextViewDefaults::global(cx);
         let text_view_style = self
             .text_view_style
             .clone()
-            .or(defaults.style)
             .unwrap_or_else(|| TextViewStyle::from_theme(&crate::Theme::global(cx)));
-        let code_block_highlighter = self
-            .code_block_highlighter
-            .clone()
-            .or(defaults.code_block_highlighter);
 
         state.update(cx, |state, cx| {
-            state.code_block_actions = self.code_block_actions.clone();
-            state.code_block_highlighter = code_block_highlighter.clone();
-            state.table_actions = self.table_actions.clone();
-            state.link_click_handler = self.link_click_handler.clone();
-            state.set_markdown_extensions(self.markdown_extensions.clone(), cx);
+            state.code_block_actions = None;
+            state.code_block_highlighter = None;
+            state.table_actions = None;
+            state.link_click_handler = None;
+            state.set_markdown_extensions(Arc::default(), cx);
             state.selectable = self.selectable;
             state.selection_format = self.selection_format;
-            state.scrollable = self.scrollable;
-            state.max_lines = max_lines;
+            state.scrollable = false;
+            state.max_lines = None;
             if state.text_view_style != text_view_style {
                 state.selection_revision = state.selection_revision.wrapping_add(1);
             }
@@ -562,22 +282,10 @@ impl Element for TextView {
         });
 
         let focus_handle = state.read(cx).focus_handle.clone();
-        let list_state = state.read(cx).list_state.clone();
-        // Cap the box at `n` body-text lines (the effective text style may be
-        // refined by this view's own style, e.g. `.text_sm()`); hidden
-        // overflow also clips descendant hitboxes to the box during prepaint.
-        let max_lines_cap = max_lines.map(|max_lines| {
-            let mut text_style = window.text_style();
-            text_style.refine(&self.style.text);
-            text_style.line_height_in_pixels(window.rem_size()) * max_lines as f32
-        });
-
         let mut el = div()
             .id(("text-view-scroll", state.entity_id()))
             .key_context("TextView")
             .track_focus(&focus_handle)
-            .when(self.scrollable, |this| this.size_full())
-            .when_some(max_lines_cap, |this, cap| this.max_h(cap).overflow_hidden())
             .relative()
             .text_color(text_view_style.foreground())
             .on_action(move |_: &crate::input::Copy, window, cx| {
@@ -590,17 +298,6 @@ impl Element for TextView {
             })
             .on_action(window.listener_for(&state, TextViewState::on_action_select_all))
             .child(state.clone())
-            // Overlay controls must paint after the document, otherwise rich
-            // content and selection backgrounds cover the thumb and hitbox.
-            .when(self.scrollable, |this| {
-                this.child(
-                    div().absolute().inset_0().child(
-                        crate::Scrollbar::vertical(&list_state)
-                            .id(("text-view-scrollbar", state.entity_id()))
-                            .viewport_from_layout(),
-                    ),
-                )
-            })
             .refine_style(&self.style)
             .into_any_element();
         let layout_id = el.request_layout(window, cx);
@@ -730,12 +427,11 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use super::{TextView, TextViewPlugin};
-    use crate::text::{TableData, TextViewState, TextViewStyle};
+    use super::TextView;
+    use crate::text::TextViewState;
     use gpui::{
-        AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
-        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Overflow, ParentElement as _, Pixels,
-        Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+        AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers,
+        MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Render, Styled as _,
         TestAppContext, VisualTestContext, Window, div, point, px,
     };
 
@@ -750,19 +446,10 @@ mod tests {
     impl Render for StatelessMarkdownRoot {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.renders.fetch_add(1, Ordering::Relaxed);
-            div().child(
-                TextView::markdown("stateless-markdown", include_str!("../../../../README.md"))
-                    .markdown_block_parser(|_, _| None),
-            )
-        }
-    }
-
-    struct DummyTextViewPlugin;
-
-    impl TextViewPlugin for DummyTextViewPlugin {
-        fn setup(self, mut text_view: TextView) -> TextView {
-            text_view.selectable = true;
-            text_view
+            div().child(TextView::markdown(
+                "stateless-markdown",
+                include_str!("../../../../README.md"),
+            ))
         }
     }
 
@@ -773,7 +460,6 @@ mod tests {
 
         assert!(TextView::new(&state).selectable);
         assert!(TextView::markdown("markdown", "text").selectable);
-        assert!(TextView::html("html", "<p>text</p>").selectable);
     }
 
     #[gpui::test]
@@ -953,172 +639,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn list_item_renders_fenced_code_block_at_document_width(cx: &mut TestAppContext) {
-        struct ListItemBlockRoot;
-
-        impl Render for ListItemBlockRoot {
-            fn render(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut Context<Self>,
-            ) -> impl IntoElement {
-                div().w(px(840.)).h(px(400.)).child(
-                    crate::h_resizable("markdown-width-test")
-                        .child(crate::resizable_panel().child(div()))
-                        .child(crate::resizable_panel().child(
-                            TextView::markdown(
-                                "list-with-code",
-                                "1. List item\n   ```rust\n   nested code\n   ```\n\n```rust\ntop-level code\n```",
-                            )
-                            .code_block_actions(|code_block, _, _| {
-                                let selector = if code_block.code().contains("nested") {
-                                    "nested-code-action"
-                                } else {
-                                    "top-level-code-action"
-                                };
-                                div()
-                                    .debug_selector(move || selector.into())
-                                    .child("Copy")
-                            })
-                            .scrollable(true)
-                            .p_5()
-                            .flex_none(),
-                        )),
-                )
-            }
-        }
-
-        cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, _| ListItemBlockRoot);
-        let cx: &mut VisualTestContext = cx;
-
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            let _ = window.draw(cx);
-        });
-
-        let nested_action = cx.debug_bounds("nested-code-action").unwrap();
-        let top_level_action = cx.debug_bounds("top-level-code-action").unwrap();
-        assert!(
-            top_level_action.right() - nested_action.right() < px(32.),
-            "nested code block should fill the list item's available width"
-        );
-    }
-
-    /// Draw a Markdown table with a `table_actions` hook installed, and return
-    /// the painted bounds of the actions element plus the data it received.
-    /// `scroll` opts into the horizontally scrollable table layout.
-    fn draw_table_with_actions(
-        cx: &mut TestAppContext,
-        scroll: bool,
-    ) -> (Bounds<Pixels>, TableData) {
-        use std::sync::{Arc, Mutex};
-
-        struct TableRoot {
-            scroll: bool,
-            captured: Arc<Mutex<Vec<TableData>>>,
-        }
-
-        impl Render for TableRoot {
-            fn render(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut Context<Self>,
-            ) -> impl IntoElement {
-                let captured = self.captured.clone();
-                let mut table_style = StyleRefinement::default();
-                if self.scroll {
-                    table_style.overflow.x = Some(Overflow::Scroll);
-                }
-
-                div().w(px(320.)).child(
-                    TextView::markdown(
-                        "table-actions",
-                        "| Name | Age |\n|:--|--:|\n| Alice | 30 |\n| Bob | 41 |",
-                    )
-                    .style(TextViewStyle::default().with_table(table_style))
-                    .table_actions(move |table, _, _| {
-                        if let Ok(mut captured) = captured.lock() {
-                            captured.push(table.clone());
-                        }
-                        div().debug_selector(|| "table-action".into()).child("Copy")
-                    }),
-                )
-            }
-        }
-
-        cx.update(crate::init);
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
-            let captured = captured.clone();
-            move |_, _| TableRoot { scroll, captured }
-        });
-        let cx: &mut VisualTestContext = cx;
-
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            let _ = window.draw(cx);
-        });
-
-        let bounds = cx
-            .debug_bounds("table-action")
-            .expect("table actions should be painted");
-        let data = captured
-            .lock()
-            .expect("captured table data")
-            .last()
-            .cloned()
-            .expect("table actions hook should receive the table");
-
-        (bounds, data)
-    }
-
-    #[gpui::test]
-    fn table_actions_render_below_the_table(cx: &mut TestAppContext) {
-        for scroll in [false, true] {
-            let (bounds, data) = draw_table_with_actions(cx, scroll);
-
-            // Header plus two data rows are painted above the actions row.
-            assert!(
-                bounds.top() > px(40.),
-                "actions should sit below the table (scroll: {scroll}), got {:?}",
-                bounds.top()
-            );
-            assert_eq!(data.headers, vec!["Name", "Age"]);
-            assert_eq!(data.rows, vec![vec!["Alice", "30"], vec!["Bob", "41"]]);
-            assert_eq!(
-                data.markdown,
-                "| Name | Age |\n| :-- | --: |\n| Alice | 30 |\n| Bob | 41 |"
-            );
-            assert_eq!(data.span, Some(0..52));
-        }
-    }
-
-    #[test]
-    fn plugin_accepts_text_view_plugins_beyond_markdown() {
-        let view = TextView::markdown("plugin-test", "").plugin(DummyTextViewPlugin);
-
-        assert!(view.selectable);
-    }
-
-    #[test]
-    fn syntax_highlighting_is_opt_in() {
-        let default_view = TextView::markdown("default-code", "```rust\nfn main() {}\n```");
-        assert!(default_view.code_block_highlighter.is_none());
-
-        let view = default_view.code_block_highlighter(|block| {
-            vec![(
-                0..block.code().len(),
-                gpui::HighlightStyle {
-                    color: Some(gpui::rgb(0x3366ff).into()),
-                    ..Default::default()
-                },
-            )]
-        });
-        assert!(view.code_block_highlighter.is_some());
-    }
-
-    #[gpui::test]
     fn clipped_markdown_link_does_not_open(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let (_, cx) = cx.add_window_view(|_, cx| {
@@ -1127,221 +647,6 @@ mod tests {
         let cx: &mut VisualTestContext = cx;
 
         cx.simulate_click(point(px(10.), px(34.)), Modifiers::default());
-
-        assert_eq!(cx.opened_url(), None);
-    }
-
-    struct MaxLinesTestRoot {
-        text_view: Entity<TextViewState>,
-        max_lines: usize,
-    }
-
-    impl MaxLinesTestRoot {
-        fn new(text: &str, max_lines: usize, cx: &mut Context<Self>) -> Self {
-            let text_view = cx.new(|cx| TextViewState::markdown(text, cx));
-            Self {
-                text_view,
-                max_lines,
-            }
-        }
-    }
-
-    impl Render for MaxLinesTestRoot {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(200.))
-                .child(TextView::new(&self.text_view).max_lines(self.max_lines))
-        }
-    }
-
-    #[test]
-    fn the_clip_only_moves_for_a_straddling_glyph_line() {
-        use super::line_safe_clip_bottom;
-        use crate::text::state::LineSpan;
-
-        let spans = [
-            // Lines end at 20 / 40 / 60.
-            LineSpan {
-                top: px(0.),
-                bottom: px(60.),
-                line_height: px(20.),
-            },
-            // A second block after an 8px gap; lines end at 88 / 108 / 128.
-            LineSpan {
-                top: px(68.),
-                bottom: px(128.),
-                line_height: px(20.),
-            },
-        ];
-
-        // Content continues well past the box in every case but the last.
-        let below = px(400.);
-
-        // A box ending inside the line 88..108 leaves that line out whole.
-        assert_eq!(
-            line_safe_clip_bottom(&spans, px(100.), below),
-            Some(px(88.))
-        );
-
-        // A box ending on a line boundary has nothing to pull the clip up for.
-        assert_eq!(line_safe_clip_bottom(&spans, px(88.), below), None);
-
-        // A strip below the last line shorter than a line — the border and
-        // padding a block leads with — is not worth showing.
-        assert_eq!(line_safe_clip_bottom(&spans, px(64.), below), Some(px(60.)));
-
-        // One taller than a line is: whatever crosses the edge keeps the part
-        // that fits rather than leaving the box half empty.
-        let one_block = [LineSpan {
-            top: px(0.),
-            bottom: px(60.),
-            line_height: px(20.),
-        }];
-        assert_eq!(line_safe_clip_bottom(&one_block, px(200.), below), None);
-
-        // Nothing crosses the edge at all: the space under the last line is
-        // the box's own, not a scrap of something below.
-        assert_eq!(line_safe_clip_bottom(&spans, px(130.), px(128.)), None);
-    }
-
-    #[test]
-    fn a_line_taller_than_the_budget_keeps_the_part_that_fits() {
-        use super::line_safe_clip_bottom;
-        use crate::text::state::LineSpan;
-
-        // A heading line of 28px, in a box capped at one 26px body line.
-        let heading = [LineSpan {
-            top: px(70.),
-            bottom: px(98.),
-            line_height: px(28.),
-        }];
-
-        assert_eq!(line_safe_clip_bottom(&heading, px(96.), px(400.)), None);
-    }
-
-    #[test]
-    fn the_clip_does_not_stop_on_a_row_of_border_and_padding() {
-        use super::line_safe_clip_bottom;
-        use crate::text::state::LineSpan;
-
-        // Two table rows, each one line of text, 9px of border and padding
-        // between them.
-        let rows = [
-            LineSpan {
-                top: px(100.),
-                bottom: px(126.),
-                line_height: px(26.),
-            },
-            LineSpan {
-                top: px(135.),
-                bottom: px(161.),
-                line_height: px(26.),
-            },
-        ];
-
-        // Leaving out the second row's text would strand the 9px it leads
-        // with, so the clip goes back to the row above it.
-        assert_eq!(
-            line_safe_clip_bottom(&rows, px(148.), px(400.)),
-            Some(px(126.))
-        );
-    }
-
-    /// A clamped view nested the way an application nests one: inside a card,
-    /// inside a region that fills a window of a known height. The height an
-    /// ancestor hands down must not reach the clamped content and hide the
-    /// overflow the clamp measures — with the content stretched to the capped
-    /// box, nothing looks clipped and lines get cut in half.
-    struct ClampedPageRoot {
-        text_view: Entity<TextViewState>,
-        max_lines: usize,
-    }
-
-    impl Render for ClampedPageRoot {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            use crate::{h_flex, v_flex};
-
-            v_flex()
-                .size_full()
-                .p_4()
-                .gap_4()
-                .child(h_flex().max_w(px(480.)).gap_3().child("header"))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .gap_4()
-                        .id("clamped-page-scroll")
-                        .child(
-                            v_flex()
-                                .max_w(px(480.))
-                                .p_3()
-                                .gap_2()
-                                .child(TextView::new(&self.text_view).max_lines(self.max_lines)),
-                        )
-                        .overflow_y_scroll(),
-                )
-        }
-    }
-
-    #[gpui::test]
-    fn max_lines_measures_overflow_inside_a_sized_page(cx: &mut TestAppContext) {
-        cx.update(crate::init);
-        let (root, cx) = cx.add_window_view(|_, cx| {
-            let text_view = cx.new(|cx| {
-                TextViewState::markdown(
-                    "first\n\nsecond\n\nthird\n\nfourth\n\nfifth\n\nsixth\n\nseventh",
-                    cx,
-                )
-            });
-            ClampedPageRoot {
-                text_view,
-                max_lines: 3,
-            }
-        });
-        let cx: &mut VisualTestContext = cx;
-
-        assert!(root.read_with(cx, |root, cx| root.text_view.read(cx).is_clamped()));
-    }
-
-    #[gpui::test]
-    fn max_lines_clamps_overflowing_content(cx: &mut TestAppContext) {
-        cx.update(crate::init);
-        let (root, cx) = cx.add_window_view(|_, cx| {
-            MaxLinesTestRoot::new(
-                "first\n\nsecond\n\nthird\n\nfourth\n\nfifth\n\nsixth",
-                2,
-                cx,
-            )
-        });
-        let cx: &mut VisualTestContext = cx;
-
-        assert!(root.read_with(cx, |root, cx| root.text_view.read(cx).is_clamped()));
-    }
-
-    #[gpui::test]
-    fn max_lines_leaves_short_content_unclamped(cx: &mut TestAppContext) {
-        cx.update(crate::init);
-        let (root, cx) = cx.add_window_view(|_, cx| MaxLinesTestRoot::new("only line", 3, cx));
-        let cx: &mut VisualTestContext = cx;
-
-        assert!(!root.read_with(cx, |root, cx| root.text_view.read(cx).is_clamped()));
-    }
-
-    #[gpui::test]
-    fn max_lines_disables_links_hidden_by_the_clamp(cx: &mut TestAppContext) {
-        cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(|_, cx| {
-            MaxLinesTestRoot::new(
-                "first\n\nsecond\n\nthird\n\n[hidden](https://example.com)",
-                2,
-                cx,
-            )
-        });
-        let cx: &mut VisualTestContext = cx;
-
-        // Click far below the clamped box, where the link would sit unclamped.
-        cx.simulate_click(point(px(10.), px(150.)), Modifiers::default());
 
         assert_eq!(cx.opened_url(), None);
     }
@@ -1376,155 +681,6 @@ mod tests {
             Modifiers::default(),
         );
 
-        assert_eq!(cx.opened_url(), None);
-    }
-
-    #[gpui::test]
-    fn link_handler_receives_button_and_modifiers(cx: &mut TestAppContext) {
-        use std::sync::{Arc, Mutex};
-
-        struct LinkRoot {
-            text_view: Entity<TextViewState>,
-            clicks: Arc<Mutex<Vec<(SharedString, ClickEvent)>>>,
-        }
-
-        impl Render for LinkRoot {
-            fn render(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut Context<Self>,
-            ) -> impl IntoElement {
-                let clicks = self.clicks.clone();
-                div()
-                    .w(px(240.))
-                    .child(
-                        TextView::new(&self.text_view).on_link_click(move |url, event, _, _| {
-                            clicks.lock().unwrap().push((url.clone(), event.clone()));
-                        }),
-                    )
-            }
-        }
-
-        cx.update(crate::init);
-        let clicks = Arc::new(Mutex::new(Vec::new()));
-        let captured = clicks.clone();
-        let (_, cx) = cx.add_window_view(move |_, cx| LinkRoot {
-            text_view: cx.new(|cx| TextViewState::markdown("[example](https://example.com)", cx)),
-            clicks,
-        });
-        let cx: &mut VisualTestContext = cx;
-
-        let modifiers = Modifiers {
-            control: true,
-            ..Default::default()
-        };
-        cx.simulate_click(point(px(10.), px(10.)), modifiers);
-        cx.simulate_mouse_down(
-            point(px(10.), px(10.)),
-            MouseButton::Middle,
-            Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            point(px(10.), px(10.)),
-            MouseButton::Middle,
-            Modifiers::default(),
-        );
-        cx.simulate_mouse_down(
-            point(px(10.), px(10.)),
-            MouseButton::Right,
-            Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            point(px(10.), px(10.)),
-            MouseButton::Right,
-            Modifiers::default(),
-        );
-
-        let clicks = captured.lock().unwrap();
-        assert_eq!(clicks.len(), 3);
-        assert_eq!(clicks[0].0, "https://example.com");
-        assert!(!clicks[0].1.is_right_click() && !clicks[0].1.is_middle_click());
-        assert!(clicks[0].1.modifiers().control);
-        assert!(clicks[1].1.is_middle_click());
-        assert!(clicks[2].1.is_right_click());
-        assert_eq!(cx.opened_url(), None);
-    }
-
-    #[gpui::test]
-    fn linked_image_handler_receives_left_middle_and_right_clicks(cx: &mut TestAppContext) {
-        use std::sync::{Arc, Mutex};
-
-        struct LinkedImageRoot {
-            text_view: Entity<TextViewState>,
-            clicks: Arc<Mutex<Vec<(SharedString, ClickEvent)>>>,
-        }
-
-        impl Render for LinkedImageRoot {
-            fn render(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut Context<Self>,
-            ) -> impl IntoElement {
-                let clicks = self.clicks.clone();
-                div().w(px(160.)).child(
-                    TextView::new(&self.text_view)
-                        .selectable(true)
-                        .on_link_click(move |url, event, _, _| {
-                            clicks.lock().unwrap().push((url.clone(), event.clone()));
-                        }),
-                )
-            }
-        }
-
-        cx.update(crate::init);
-        let clicks = Arc::new(Mutex::new(Vec::new()));
-        let captured = clicks.clone();
-        let (content, cx) = cx.add_window_view(move |_, cx| LinkedImageRoot {
-                text_view: cx.new(|cx| {
-                    TextViewState::markdown(
-                        r#"Before [<img src="https://example.com/image.svg" width="32" height="32">](https://example.com/image-link) after."#,
-                        cx,
-                    )
-                }),
-                clicks,
-            }
-        );
-        let cx: &mut VisualTestContext = cx;
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            let _ = window.draw(cx);
-        });
-
-        let inline_bounds = content.read_with(cx, |content, cx| {
-            content.text_view.read(cx).selection_adapter.text_bounds()
-        });
-        assert!(
-            inline_bounds.len() >= 2,
-            "linked image needs text bounds on both sides: {inline_bounds:?}"
-        );
-        assert!(
-            inline_bounds[1].left() - inline_bounds[0].right() >= px(24.),
-            "linked image did not reserve the expected click target: {inline_bounds:?}"
-        );
-        let position = point(
-            inline_bounds[0].right() + (inline_bounds[1].left() - inline_bounds[0].right()) * 0.5,
-            inline_bounds[0].top() + px(8.),
-        );
-        for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
-            cx.simulate_mouse_down(position, button, Modifiers::default());
-            cx.simulate_mouse_up(position, button, Modifiers::default());
-        }
-
-        let clicks = captured.lock().unwrap();
-        assert_eq!(clicks.len(), 3);
-        assert!(
-            clicks
-                .iter()
-                .all(|(url, _)| url == "https://example.com/image-link")
-        );
-        assert!(!clicks[0].1.is_right_click() && !clicks[0].1.is_middle_click());
-        assert!(clicks[1].1.is_middle_click());
-        assert!(clicks[2].1.is_right_click());
         assert_eq!(cx.opened_url(), None);
     }
 

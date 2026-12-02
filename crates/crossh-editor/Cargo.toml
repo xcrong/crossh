@@ -21,27 +21,21 @@ doctest = false
 inspector = ["gpui_macros/inspector", "gpui/inspector"]
 
 [dependencies]
-anyhow = "1"
 aho-corasick = "1.1.3"
-chrono = "0.4.38"
 futures = "0.3"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc" }
 gpui_macros = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc" }
 instant = { version = "0.1", features = ["wasm-bindgen"] }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 markdown = { version = "1.0.0", features = ["serde"] }
-html5ever = "0.27"
-markup5ever_rcdom = "0.3.0"
 ropey = { version = "=2.0.0-beta.1", features = ["metric_chars", "metric_lines_lf", "metric_utf16"] }
 regex = "1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 smallvec = "1"
 sum-tree = { version = "0.2.0", package = "zed-sum-tree" }
 tracing = "0.1"
 unicode-segmentation = "1.12.0"
-web-time = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 smol = "2"

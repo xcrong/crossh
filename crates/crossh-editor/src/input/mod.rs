@@ -20,26 +20,16 @@ pub(crate) mod blink_cursor;
 mod change;
 #[path = "base/cursor.rs"]
 mod cursor;
-#[path = "editor/decorations.rs"]
-mod decorations;
-#[path = "editor/diagnostics.rs"]
-mod diagnostics;
 #[path = "editor/display_map/mod.rs"]
 mod display_map;
-mod editor;
 #[path = "base/element.rs"]
 mod element;
-#[path = "editor/highlighting.rs"]
-mod highlighting;
 #[path = "editor/indent.rs"]
 mod indent;
-mod input;
 #[path = "base/kind.rs"]
 mod kind;
 #[path = "base/layout.rs"]
 mod layout;
-#[path = "editor/lsp/mod.rs"]
-mod lsp;
 #[path = "base/mask_pattern.rs"]
 mod mask_pattern;
 #[path = "base/mode.rs"]
@@ -64,32 +54,12 @@ pub(crate) fn init(cx: &mut App) {
     state::init(cx);
 }
 
-pub use crate::number_input::{NumberInputEvent, NumberStep};
+pub use crate::number_input::NumberStep;
 pub use base::{InputBase, InputContextMenuCapabilities, InputStyles};
 pub use cursor::Selection;
-pub use decorations::{TextDecoration, TextDecorationCollection};
-pub use diagnostics::{
-    Diagnostic, DiagnosticEntry, DiagnosticRelatedInformation, DiagnosticSet, DiagnosticSeverity,
-    DiagnosticSummary, DiagnosticTag, RelatedInformation,
-};
-pub use display_map::{BufferPoint, DisplayMap, DisplayPoint, FoldRange, WrappingIndent};
-pub use editor::{Editor, EditorState};
-pub use highlighting::{
-    DiagnosticColors, FoldIconRenderer, HighlightStyleResolver, InputEditorStyle, InputHighlighter,
-    InputHighlighterFactory, SharedHighlightStyleResolver,
-};
+pub use display_map::{BufferPoint, DisplayMap, DisplayPoint, WrappingIndent};
 pub use indent::TabSize;
-pub use input::{Input, InputState};
-pub use kind::{
-    EditorExtras, EditorMode, InputExtras, InputMode, InputModeKind, MultiLineMode, TextareaMode,
-};
-pub use lsp::{
-    CodeActionItem, CodeActionMenuState, CodeActionProvider, CompletionMenuOptions,
-    CompletionMenuState, CompletionProvider, DefinitionProvider, DocumentColorProvider,
-    DocumentRangeSemanticTokensProvider, HoverPopoverState, HoverProvider, InputOverlayKind, Lsp,
-    ShowDocumentHandler,
-};
-pub use lsp_types::Position;
+pub use kind::{InputMode, InputModeKind, MultiLineMode, TextareaMode};
 pub use mask_pattern::MaskPattern;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]

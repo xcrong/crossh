@@ -1,27 +1,17 @@
 // `mod display_map` 与父模块同名是刻意的分层门面布局（mod.rs 聚合子模块），
 // 改名会破坏既有路径；仅豁免本文件的模块同名 lint。
 #![allow(clippy::module_inception)]
-/// Display mapping system for Editor/Input.
+/// Display mapping system for Input.
 ///
-/// This module implements a layered display mapping architecture:
-/// - **WrapMap**: Handles soft-wrapping (buffer → wrap rows)
-/// - **FoldMap**: Handles folding (wrap rows → display rows)
-/// - **DisplayMap**: Public facade for Editor/Input
-///
-/// The goal is to provide a clean, unified API where Editor only needs to know
-/// about `BufferPoint ↔ DisplayPoint` mapping, without worrying about internal wrap/fold complexity.
+/// This module implements soft-wrapping (buffer → wrap rows) with a
+/// public facade for Input.
 mod display_map;
-mod fold_map;
-mod folding;
 mod text_wrapper;
 mod wrap_map;
 
 // Re-export public API
 pub use self::display_map::{DisplayMap, WrappingIndent};
 pub(crate) use self::text_wrapper::LineLayout;
-
-// Re-export FoldRange and extract_fold_ranges
-pub use folding::FoldRange;
 
 /// Position in the buffer (logical text).
 ///

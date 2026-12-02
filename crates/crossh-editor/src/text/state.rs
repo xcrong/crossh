@@ -52,8 +52,6 @@ pub(crate) fn init(cx: &mut App) {
 pub(super) enum TextViewFormat {
     /// Markdown view
     Markdown,
-    /// HTML view
-    Html,
 }
 
 /// The format of the text returned by
@@ -131,11 +129,6 @@ impl TextViewState {
     /// Create a Markdown TextViewState.
     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
         Self::new(TextViewFormat::Markdown, text, cx)
-    }
-
-    /// Create a HTML TextViewState.
-    pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Html, text, cx)
     }
 
     /// Create a new TextViewState.
@@ -333,7 +326,6 @@ impl TextViewState {
     fn effective_format(&self) -> SelectionFormat {
         match self.format {
             TextViewFormat::Markdown => self.selection_format,
-            TextViewFormat::Html => SelectionFormat::Plain,
         }
     }
 
@@ -831,7 +823,6 @@ fn parse_content(
 
     let new_document = match format {
         TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
-        TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
     }?;
 
     if options.append {
@@ -870,24 +861,12 @@ mod tests {
     ) {
         cx.update(crate::init);
         let markdown = "# x\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
-        let html = format!("<p>{}</p>", "x".repeat(MAX_SYNC_FULL_REPLACE_BYTES + 1));
         assert!(markdown.len() > MAX_SYNC_FULL_REPLACE_BYTES);
-        assert!(html.len() > MAX_SYNC_FULL_REPLACE_BYTES);
 
-        let (markdown_state, html_state) = cx.update(|cx| {
-            (
-                cx.new(|cx| TextViewState::markdown(&markdown, cx)),
-                cx.new(|cx| TextViewState::html(&html, cx)),
-            )
-        });
+        let markdown_state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&markdown, cx)));
 
         markdown_state.read_with(cx, |state, _| {
             assert_eq!(state.text.as_str(), markdown.as_str());
-            assert!(state.source().as_str().is_empty());
-            assert!(state.parsed_content.document.blocks.is_empty());
-        });
-        html_state.read_with(cx, |state, _| {
-            assert_eq!(state.text.as_str(), html.as_str());
             assert!(state.source().as_str().is_empty());
             assert!(state.parsed_content.document.blocks.is_empty());
         });
@@ -896,10 +875,6 @@ mod tests {
 
         markdown_state.read_with(cx, |state, _| {
             assert_eq!(state.source().as_str(), markdown.as_str());
-            assert!(!state.parsed_content.document.blocks.is_empty());
-        });
-        html_state.read_with(cx, |state, _| {
-            assert_eq!(state.source().as_str(), html.as_str());
             assert!(!state.parsed_content.document.blocks.is_empty());
         });
     }
@@ -925,18 +900,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn html_push_str_keeps_earlier_blocks(cx: &mut TestAppContext) {
+    fn markdown_push_str_keeps_earlier_blocks(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let state = cx.update(|cx| cx.new(|cx| TextViewState::html("<p>first</p>", cx)));
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("first", cx)));
         cx.run_until_parked();
 
         state.update(cx, |state, cx| {
-            state.push_str("<p>second</p>", cx);
+            state.push_str("second", cx);
         });
         cx.run_until_parked();
 
         state.read_with(cx, |state, _| {
-            assert_eq!(state.source().as_str(), "<p>first</p><p>second</p>");
+            assert_eq!(state.source().as_str(), "firstsecond");
             let text = state
                 .parsed_content
                 .document

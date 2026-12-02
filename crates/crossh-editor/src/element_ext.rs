@@ -1,18 +1,8 @@
-use gpui::{App, Bounds, IntoElement, ParentElement, Pixels, Styled as _, Window, canvas};
+use gpui::{App, Bounds, ParentElement, Pixels, Styled as _, Window, canvas};
 
-use crate::TextSelectionScopeId;
-
-/// Extends a GPUI parent element with post-layout prepaint observation.
+/// 以预绘制回调扩展父元素。
 pub trait ElementExt: ParentElement + Sized {
-    /// Marks this element subtree as belonging to a text-selection scope.
-    fn text_selection_scope(self, scope: TextSelectionScopeId) -> impl IntoElement
-    where
-        Self: IntoElement,
-    {
-        crate::text_selection::text_selection_scope(scope, self)
-    }
-
-    /// Invokes `callback` during prepaint with this element's resolved bounds.
+    /// 在预绘制阶段以元素实际边框调用回调。
     fn on_prepaint<F>(self, callback: F) -> Self
     where
         F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static,

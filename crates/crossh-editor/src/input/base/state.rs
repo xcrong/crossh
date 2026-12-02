@@ -14,6 +14,7 @@ use gpui::{
     Styled as _, Subscription, UTF16Selection, Window, actions, div, point,
     prelude::FluentBuilder as _, px,
 };
+use lsp_types::Position;
 use ropey::{Rope, RopeSlice};
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -24,8 +25,7 @@ use sum_tree::Bias;
 use unicode_segmentation::*;
 
 use super::{
-    DiagnosticSet, DisplayMap, InputContextMenuCapabilities, InputEditorStyle,
-    InputHighlighterFactory, MASK_CHAR, MaskPattern, NativeMenu, NumberStep, WrappingIndent,
+    DisplayMap, InputContextMenuCapabilities, MASK_CHAR, MaskPattern, NativeMenu, WrappingIndent,
     blink_cursor::BlinkCursor,
     change::Change,
     element::{EditorScrollbar, EditorScrollbarSnapshot, TextElement},
@@ -34,13 +34,11 @@ use super::{
     mode::LayoutMode,
     undo_manager::{EditIntent, UndoManager},
 };
+use crate::AutoScroll;
 use crate::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use crate::input::blink_cursor::CURSOR_WIDTH;
 use crate::input::movement::MoveDirection;
-use crate::input::{
-    InputExtras as _, Position, RopeExt as _, Selection, element::RIGHT_MARGIN, layout::LastLayout,
-};
-use crate::{AutoScroll, StepAction};
+use crate::input::{RopeExt as _, Selection, element::RIGHT_MARGIN, layout::LastLayout};
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = input, no_json)]
@@ -74,10 +72,6 @@ actions!(
         DeleteToEndOfLine,
         DeleteToPreviousWordStart,
         DeleteToNextWordEnd,
-        Indent,
-        Outdent,
-        IndentInline,
-        OutdentInline,
         MoveUp,
         MoveDown,
         MoveLeft,
@@ -106,10 +100,6 @@ actions!(
         MoveToPreviousWord,
         MoveToNextWord,
         Escape,
-        ToggleCodeActions,
-        Search,
-        Replace,
-        GoToDefinition,
     ]
 );
 
@@ -130,10 +120,8 @@ pub(super) const CONTEXT: &str = "Input";
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(editing_bindings());
     cx.bind_keys(navigation_bindings());
-    cx.bind_keys(indent_bindings());
     cx.bind_keys(selection_bindings());
     cx.bind_keys(clipboard_bindings());
-    cx.bind_keys(misc_bindings());
 }
 
 /// Deletion and submit bindings.
@@ -204,22 +192,6 @@ fn navigation_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("right", MoveRight, Some(CONTEXT)),
         KeyBinding::new("pageup", MovePageUp, Some(CONTEXT)),
         KeyBinding::new("pagedown", MovePageDown, Some(CONTEXT)),
-    ]
-}
-
-/// Indentation bindings.
-fn indent_bindings() -> Vec<KeyBinding> {
-    vec![
-        KeyBinding::new("tab", IndentInline, Some(CONTEXT)),
-        KeyBinding::new("shift-tab", OutdentInline, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-]", Indent, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-]", Indent, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-[", Outdent, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-[", Outdent, Some(CONTEXT)),
     ]
 }
 
@@ -309,37 +281,11 @@ fn clipboard_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// Code-action, search, and replace bindings.
-fn misc_bindings() -> Vec<KeyBinding> {
-    vec![
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-.", ToggleCodeActions, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-.", ToggleCodeActions, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-f", Search, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-f", Search, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-f", Replace, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-h", Replace, Some(CONTEXT)),
-    ]
-}
-
-/// The shared text-editing engine behind [`crate::input::InputState`],
-/// [`crate::input::TextareaState`] and [`crate::input::EditorState`].
+/// 文本编辑共享引擎，支撑 [`crate::input::TextareaState`] 与单行输入。
 ///
-/// `M` is the mode marker: it carries no data and only decides which methods
-/// exist, so an ordinary input cannot reach the editor's language features.
-///
-/// The three states are type aliases of this one, which is why this name is
-/// public: an alias is only as usable as the type behind it, so hiding this
-/// would leave `InputState` unable to do anything. Prefer naming the aliases
-/// — write `InputState`, not `InputBaseState<InputMode>`.
+/// `M` 为模式标记：只决定哪些方法可达，不携带数据。
 pub struct InputBaseState<M: InputModeKind> {
-    /// State only this mode needs. See [`InputModeKind::Extras`].
-    pub(crate) extras: M::Extras,
+    marker: std::marker::PhantomData<M>,
     pub(super) focus_handle: FocusHandle,
     pub(super) mode: LayoutMode,
     pub(super) text: Rope,
@@ -383,10 +329,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) cursor_line_end_affinity: bool,
     pub(super) pattern: Option<regex::Regex>,
     pub(super) validate: Option<Box<dyn Fn(&str, &mut App) -> bool + 'static>>,
-    /// The step strategy for [`super::NumberInput`] to increment/decrement.
-    /// See [`Self::step`] and [`Self::step_by`].
-    pub(crate) number_step: Option<NumberStep>,
-    /// The minimum value for [`super::NumberInput`]. See [`Self::min`].
+    /// 最小值（数字输入钳制，见 [`Self::min`]）。
     pub(crate) number_min: Option<f64>,
     /// The maximum value for [`super::NumberInput`]. See [`Self::max`].
     pub(crate) number_max: Option<f64>,
@@ -397,16 +340,6 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) scroll_size: gpui::Size<Pixels>,
     pub(super) editor_scrollbar_snapshot: Cell<Option<EditorScrollbarSnapshot>>,
     pub(super) editor_paddings: Edges<Pixels>,
-    /// The style this state paints with: what was projected onto it, with
-    /// every colour left unset resolved from the palette that is current. It
-    /// is rebuilt at the top of every render, which is what keeps it current
-    /// when the palette changes after the state was built.
-    pub(super) editor_style: InputEditorStyle,
-    /// What a consumer projected, kept verbatim so that resolution never
-    /// consumes its own output: resolving in place would fill the unset
-    /// colours once and then never see them as unset again, which is the same
-    /// freeze in a different place.
-    projected_editor_style: InputEditorStyle,
 
     /// The mask pattern for formatting the input text
     pub(crate) mask_pattern: MaskPattern,
@@ -415,9 +348,6 @@ pub struct InputBaseState<M: InputModeKind> {
     /// its default mask when the user has not made an explicit choice.
     pub(super) mask_pattern_set: bool,
     pub(super) placeholder: SharedString,
-
-    /// Diagnostic currently requested by pointer hover; applications render it.
-    pub(super) diagnostic_popover: Option<Rc<crate::input::DiagnosticEntry>>,
 
     context_menu_handler: Option<
         Rc<dyn Fn(NativeMenu, InputContextMenuCapabilities, Point<Pixels>, &mut Window, &mut App)>,
@@ -428,22 +358,7 @@ pub struct InputBaseState<M: InputModeKind> {
     ///
     pub(super) enable_context_menu: bool,
 
-    /// A flag to indicate if we are currently inserting a completion item.
-    pub(super) completion_inserting: bool,
-    pub(super) overlay_action_handler: Option<
-        Rc<
-            dyn Fn(
-                super::InputOverlayKind,
-                Box<dyn Action>,
-                &mut Window,
-                &mut Context<InputBaseState<M>>,
-            ) -> bool,
-        >,
-    >,
-
-    /// A flag to indicate if we have a pending update to the text.
-    ///
-    /// If true, will call some update (for example LSP, Syntax Highlight) before render.
+    /// 文本替换前是否有待处理更新（预留标记）。
     _pending_update: bool,
     /// A flag to indicate if we should ignore the next completion event.
     pub(super) silent_replace_text: bool,
@@ -545,10 +460,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.last_bounds
     }
 
-    pub fn diagnostic_popover(&self) -> Option<Rc<crate::input::DiagnosticEntry>> {
-        self.diagnostic_popover.clone()
-    }
-
     pub fn presentation(&self) -> InputPresentation {
         InputPresentation {
             focus_handle: self.focus_handle.clone(),
@@ -604,15 +515,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub fn context_menu_capabilities(&self) -> InputContextMenuCapabilities {
-        let (go_to_definition, code_actions) = self.extras.context_menu_capabilities();
         InputContextMenuCapabilities::new()
             .disabled(self.disabled)
             .readonly(self.readonly)
-            .code_editor(self.is_code_editor())
             .selection(!self.selected_range.is_empty())
             .masked(self.masked)
-            .go_to_definition(go_to_definition)
-            .code_actions(code_actions)
     }
 
     pub fn set_text_align(&mut self, text_align: TextAlign, cx: &mut Context<Self>) {
@@ -670,7 +577,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let text_style = window.text_style();
 
         Self {
-            extras: M::Extras::default(),
+            marker: std::marker::PhantomData,
             focus_handle: focus_handle.clone(),
             text: "".into(),
             display_map: DisplayMap::new(text_style.font(), window.rem_size(), None),
@@ -699,7 +606,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             loading: false,
             pattern: None,
             validate: None,
-            number_step: Some(NumberStep::Fixed(1.)),
             number_min: None,
             number_max: None,
             mode: LayoutMode::default(),
@@ -716,14 +622,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             placeholder: SharedString::default(),
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
-            editor_style: InputEditorStyle::default(),
-            projected_editor_style: InputEditorStyle::default(),
-            diagnostic_popover: None,
             context_menu_handler: None,
             pending_context_menu: None,
             enable_context_menu: true,
-            completion_inserting: false,
-            overlay_action_handler: None,
             silent_replace_text: false,
             emit_events: true,
             _subscriptions,
@@ -746,7 +647,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.enable_context_menu = enabled;
     }
 
-    /// Set whether search UI allows replacement, default is true.
+    /// 是否允许替换（查找面板）。
     #[doc(hidden)]
     pub fn replaceable(mut self, allow: bool) -> Self {
         self.replaceable = allow;
@@ -757,52 +658,6 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
-    }
-
-    /// Set highlighter language for for [`LayoutMode::CodeEditor`] mode.
-    pub fn set_highlighter(
-        &mut self,
-        new_language: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        if let LayoutMode::CodeEditor {
-            language,
-            highlighter,
-            ..
-        } = &mut self.mode
-        {
-            *language = new_language.into();
-            *highlighter.borrow_mut() = None;
-        }
-        cx.notify();
-    }
-
-    fn reset_highlighter(&mut self, cx: &mut Context<Self>) {
-        if let LayoutMode::CodeEditor { highlighter, .. } = &mut self.mode {
-            *highlighter.borrow_mut() = None;
-        }
-        cx.notify();
-    }
-
-    /// Install the parser/highlighter adapter used by code-editor mode.
-    pub fn set_highlighter_factory(
-        &mut self,
-        factory: InputHighlighterFactory,
-        cx: &mut Context<Self>,
-    ) {
-        self.mode.set_highlighter_factory(factory);
-        self._pending_update = true;
-        cx.notify();
-    }
-
-    /// Install a default adapter without replacing an application-provided one.
-    pub fn ensure_highlighter_factory(&mut self, factory: InputHighlighterFactory) {
-        self.mode.ensure_highlighter_factory(factory);
-    }
-
-    pub fn set_editor_style(&mut self, style: InputEditorStyle) {
-        self.editor_style = style.clone();
-        self.projected_editor_style = style;
     }
 
     /// Set presentation padding for multi-line text and its scrollbar layout.
@@ -819,27 +674,6 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[doc(hidden)]
     pub fn editor_paddings(&self) -> Edges<Pixels> {
         self.editor_paddings
-    }
-
-    pub fn apply_highlighter_fold_candidates(
-        &mut self,
-        candidates: Vec<crate::input::FoldRange>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.mode.is_folding() {
-            self.display_map.set_fold_candidates(candidates);
-        }
-        cx.notify();
-    }
-
-    #[inline]
-    pub fn diagnostics(&self) -> Option<&DiagnosticSet> {
-        self.mode.diagnostics()
-    }
-
-    #[inline]
-    pub fn diagnostics_mut(&mut self) -> Option<&mut DiagnosticSet> {
-        self.mode.diagnostics_mut()
     }
 
     /// Set placeholder
@@ -1008,7 +842,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             this.undo_manager.pending_intent = Some(EditIntent::Atomic);
             let range = 0..this.text.chars().map(|c| c.len_utf16()).sum();
             this.replace_text_in_range_silent(Some(range), &text, window, cx);
-            this.reset_highlighter(cx);
         });
     }
 
@@ -1078,9 +911,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.readonly = readonly;
-        if readonly {
-            self.search_session.replace_mode = false;
-        }
         cx.notify();
     }
 
@@ -1191,9 +1021,6 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
         let text: SharedString = value.into();
         self.text = Rope::from(self.normalize_input(&text).as_ref());
-        if let Some(diagnostics) = self.mode.diagnostics_mut() {
-            diagnostics.reset(&self.text)
-        }
         // Note: We can't call display_map.set_text here because it needs cx.
         // The text will be set during prepare_if_need in element.rs
         self._pending_update = true;
@@ -1489,31 +1316,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         logical_end
-    }
-
-    /// Get start line of selection start or end (The min value).
-    ///
-    /// This is means is always get the first line of selection.
-    pub(super) fn start_of_line_of_selection(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> usize {
-        if self.is_single_line() {
-            return 0;
-        }
-
-        let mut offset =
-            self.previous_boundary(self.selected_range.start.min(self.selected_range.end));
-        if self.text.char_at(offset) == Some('\r') {
-            offset += 1;
-        }
-
-        self.text_for_range(self.range_to_utf16(&(0..offset + 1)), &mut None, window, cx)
-            .unwrap_or_default()
-            .rfind('\n')
-            .map(|i| i + 1)
-            .unwrap_or(0)
     }
 
     /// Get indent string of next line.
@@ -1873,19 +1675,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Show diagnostic popover on mouse move
         let (offset, _) = self.index_for_mouse_position(event.position);
         M::on_mouse_move(self, offset, event, window, cx);
-
-        if self.is_code_editor() {
-            if let Some(diagnostic) = self
-                .mode
-                .diagnostics()
-                .and_then(|set| set.for_offset(offset))
-            {
-                self.diagnostic_popover = Some(Rc::new(diagnostic.clone()));
-                cx.notify();
-            } else {
-                self.diagnostic_popover = None;
-            }
-        }
     }
 
     pub(super) fn on_scroll(
@@ -1908,8 +1697,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.scroll_handle.offset() != old_offset {
             cx.stop_propagation();
         }
-
-        self.diagnostic_popover = None;
     }
 
     pub(super) fn update_scroll_offset(
@@ -2385,31 +2172,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
     }
 
-    /// If offset falls on a hidden (folded) line, clamp backward to the end of
-    /// the fold header line (last visible position before the fold).
+    /// 无折叠：偏移恒可见，直接返回。
     fn clamp_offset_to_visible_backward(&self, offset: usize) -> usize {
-        let line = self.text.offset_to_point(offset).row;
-        if self.display_map.is_buffer_line_hidden(line) {
-            for fold in self.display_map.folded_ranges() {
-                if line > fold.start_line && line <= fold.end_line {
-                    return self.text.line_end_offset(fold.start_line);
-                }
-            }
-        }
         offset
     }
 
-    /// If offset falls on a hidden (folded) line, clamp forward to the start of
-    /// the fold end line (first visible position after the fold).
+    /// 无折叠：偏移恒可见，直接返回。
     fn clamp_offset_to_visible_forward(&self, offset: usize) -> usize {
-        let line = self.text.offset_to_point(offset).row;
-        if self.display_map.is_buffer_line_hidden(line) {
-            for fold in self.display_map.folded_ranges() {
-                if line > fold.start_line && line <= fold.end_line {
-                    return self.text.line_start_offset(fold.end_line);
-                }
-            }
-        }
         offset
     }
 
@@ -2461,7 +2230,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Because maybe user want to copy the selected text by AppMenuBar (will take focus handle).
 
         M::clear_hover_state(self, cx);
-        self.diagnostic_popover = None;
         M::clear_inline_completion(self, cx);
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.stop(cx);
@@ -2709,51 +2477,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.replace_text_in_range(range_utf16, new_text, window, cx);
         self.silent_replace_text = false;
     }
-
-    /// Update fold candidates from tree-sitter syntax tree (full extraction).
-    /// Used only on initial load or language changes.
-    fn update_fold_candidates(&mut self) {
-        if !self.mode.is_folding() {
-            return;
-        }
-
-        let Some(highlighter_rc) = self.mode.highlighter() else {
-            return;
-        };
-
-        let highlighter = highlighter_rc.borrow();
-        let Some(highlighter) = highlighter.as_ref() else {
-            return;
-        };
-
-        let fold_ranges = highlighter.fold_ranges(&self.text);
-        self.display_map.set_fold_candidates(fold_ranges);
-    }
-
-    /// Incrementally update fold candidates after a text edit.
-    /// Only traverses the edited region of the syntax tree instead of the full tree.
-    fn update_fold_candidates_incremental(&mut self, edit_range: &Range<usize>, new_text: &str) {
-        if !self.mode.is_folding() {
-            return;
-        }
-
-        let Some(highlighter_rc) = self.mode.highlighter() else {
-            return;
-        };
-
-        let highlighter = highlighter_rc.borrow();
-        let Some(highlighter) = highlighter.as_ref() else {
-            return;
-        };
-
-        // The new byte range in the updated text after the edit
-        let new_end = edit_range.start + new_text.len();
-        self.display_map.update_fold_candidates_for_edit(
-            |range, text| highlighter.fold_ranges_for_edit(range, text),
-            edit_range.start..new_end,
-            &self.text,
-        );
-    }
 }
 
 impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
@@ -2899,33 +2622,14 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         // edit into the same change, which then carries the text and selection
         // of the first composition.
         self.undo_manager.commit_transaction();
-        if let Some(diagnostics) = self.mode.diagnostics_mut() {
-            diagnostics.reset(&self.text)
-        }
-        // Adjust folds before updating wrap map: remove overlapping folds and shift others
-        self.display_map
-            .adjust_folds_for_edit(&old_text, &range, new_text);
         self.display_map
             .on_text_changed(&self.text, &range, &Rope::from(new_text), cx);
 
-        self.mode.update_highlighter::<M>(
-            super::mode::HighlighterUpdate {
-                selected_range: &range,
-                old_text: &old_text,
-                new_text: &self.text,
-                change_text: new_text,
-                force: true,
-            },
-            window,
-            cx,
-        );
-
-        self.update_fold_candidates_incremental(&range, new_text);
         M::refresh_language_features(self, window, cx);
+        self.update_search(cx);
         self.selected_range = (new_offset..new_offset).into();
         self.ime_marked_range.take();
         self.update_preferred_column();
-        self.update_search(cx);
         if self.is_multi_line() {
             self.mode.update_auto_grow(&self.display_map);
         }
@@ -2991,29 +2695,11 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
 
         M::adjust_annotations(self, &range, new_text.len());
-        if let Some(diagnostics) = self.mode.diagnostics_mut() {
-            diagnostics.reset(&self.text)
-        }
-        // Adjust folds before updating wrap map: remove overlapping folds and shift others
-        self.display_map
-            .adjust_folds_for_edit(&old_text, &range, new_text);
         self.display_map
             .on_text_changed(&self.text, &range, &Rope::from(new_text), cx);
 
-        self.mode.update_highlighter::<M>(
-            super::mode::HighlighterUpdate {
-                selected_range: &range,
-                old_text: &old_text,
-                new_text: &self.text,
-                change_text: new_text,
-                force: true,
-            },
-            window,
-            cx,
-        );
-
-        self.update_fold_candidates_incremental(&range, new_text);
         M::refresh_language_features(self, window, cx);
+        self.update_search(cx);
         if new_text.is_empty() {
             // Cancel selection, when cancel IME input.
             self.selected_range = (range.start..range.start).into();
@@ -3155,12 +2841,6 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .on_action(window.listener_for(entity, InputBaseState::cut))
                     .on_action(window.listener_for(entity, InputBaseState::undo))
                     .on_action(window.listener_for(entity, InputBaseState::redo))
-                    .when(self.is_multi_line(), |this| {
-                        this.on_action(window.listener_for(entity, InputBaseState::indent_inline))
-                            .on_action(window.listener_for(entity, InputBaseState::outdent_inline))
-                            .on_action(window.listener_for(entity, InputBaseState::indent_block))
-                            .on_action(window.listener_for(entity, InputBaseState::outdent_block))
-                    })
             })
             .on_action(window.listener_for(entity, InputBaseState::left))
             .on_action(window.listener_for(entity, InputBaseState::right))
@@ -3189,8 +2869,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             .on_action(window.listener_for(entity, InputBaseState::select_to_end))
             .on_action(window.listener_for(entity, InputBaseState::show_character_palette))
             .on_action(window.listener_for(entity, InputBaseState::copy))
-            .on_action(window.listener_for(entity, InputBaseState::on_action_search))
-            .on_action(window.listener_for(entity, InputBaseState::on_action_replace))
             .on_key_down(window.listener_for(entity, InputBaseState::on_key_down))
             .on_mouse_down(
                 MouseButton::Left,
@@ -3230,26 +2908,8 @@ impl<M: InputModeKind> InputBaseState<M> {
 
 impl<M: InputModeKind> Render for InputBaseState<M> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Before anything reads it: the element resolves this style during
-        // layout and paint, and both happen after this call in the same frame.
-        self.editor_style = self
-            .projected_editor_style
-            .resolved(&crate::Theme::global(cx).tokens);
         let entity = cx.entity();
         if self._pending_update {
-            self.mode.update_highlighter::<M>(
-                super::mode::HighlighterUpdate {
-                    selected_range: &(0..0),
-                    old_text: &self.text,
-                    new_text: &self.text,
-                    change_text: "",
-                    force: false,
-                },
-                window,
-                cx,
-            );
-
-            self.update_fold_candidates();
             M::refresh_language_features(self, window, cx);
             self._pending_update = false;
         }
@@ -3267,25 +2927,6 @@ impl InputBaseState<crate::input::InputMode> {
     /// Create a single-line text input state.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new_in_mode(window, cx)
-    }
-
-    /// Set a custom step function of the [`super::NumberInput`].
-    ///
-    /// The `f` receives the current value and the [`StepAction`], and returns
-    /// the step to apply, so the step can vary with the value.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // At the boundary 1.0 the step is 0.1 going down and 0.5 going up.
-    /// InputState::new(window, cx).step_by(|value, action, _cx| match action {
-    ///     StepAction::Increment => if value < 1.0 { 0.1 } else { 0.5 },
-    ///     StepAction::Decrement => if value <= 1.0 { 0.1 } else { 0.5 },
-    /// })
-    /// ```
-    pub fn step_by(mut self, f: impl Fn(f64, StepAction, &mut App) -> f64 + 'static) -> Self {
-        self.number_step = Some(NumberStep::by_value(f));
-        self
     }
 
     /// Set with password masked state.
@@ -3330,51 +2971,16 @@ impl InputBaseState<crate::input::InputMode> {
         self.validate = Some(Box::new(validate));
     }
 
-    /// Set the step value of the [`super::NumberInput`] for increment/decrement.
-    ///
-    /// If any of `step`, `min`, `max` is set, the [`super::NumberInput`] will
-    /// update the value internally (step by `step`, default 1, clamp to the
-    /// `min`/`max` range and emit [`InputEvent::Change`]) instead of emitting
-    /// [`super::NumberInputEvent::Step`].
-    ///
-    /// See also [`Self::step_by`] to calculate the step value
-    /// based on the current value.
-    pub fn step(mut self, step: impl Into<NumberStep>) -> Self {
-        self.number_step = Some(step.into());
-        self
-    }
-
-    /// Set the minimum value of the [`super::NumberInput`].
-    ///
-    /// The value will be clamped to the minimum value on stepping and on
-    /// blur (only if the clamped value passes the `pattern`/`validate` check).
-    /// See also [`Self::step`].
+    /// 最小值：失焦时钳制（需通过 `pattern`/`validate` 校验）。
     pub fn min(mut self, min: f64) -> Self {
         self.number_min = Some(min);
         self
     }
 
-    /// Set the maximum value of the [`super::NumberInput`].
-    ///
-    /// The value will be clamped to the maximum value on stepping and on
-    /// blur (only if the clamped value passes the `pattern`/`validate` check).
-    /// See also [`Self::step`].
+    /// 最大值：失焦时钳制（需通过 `pattern`/`validate` 校验）。
     pub fn max(mut self, max: f64) -> Self {
         self.number_max = Some(max);
         self
-    }
-
-    /// Update the step value after construction, `None` to fall back to
-    /// emitting [`super::NumberInputEvent::Step`] (if `min`, `max` are unset).
-    ///
-    /// See [`Self::step`] and [`Self::step_by`].
-    pub fn set_step(
-        &mut self,
-        step: impl Into<Option<NumberStep>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        self.number_step = step.into();
     }
 
     /// Update the minimum value after construction. See [`Self::min`].
@@ -3394,10 +3000,9 @@ impl InputBaseState<crate::input::InputMode> {
     }
 }
 
-/// Methods shared by the two multi-line modes, and reachable on neither a
-/// single-line input nor anything else.
+/// 多行文本共有方法，单行输入不可用。
 impl<M: crate::input::MultiLineMode> InputBaseState<M> {
-    /// Set this input is searchable, default is false (Default true for Code Editor).
+    /// 是否可搜索（查找面板驱动）。
     #[doc(hidden)]
     pub fn searchable(mut self, searchable: bool) -> Self {
         self.searchable = searchable;
@@ -3498,9 +3103,7 @@ impl InputBaseState<crate::input::TextareaMode> {
     #[doc(hidden)]
     pub fn rows(mut self, rows: usize) -> Self {
         match &mut self.mode {
-            LayoutMode::PlainText { rows: r, .. } | LayoutMode::CodeEditor { rows: r, .. } => {
-                *r = rows
-            }
+            LayoutMode::PlainText { rows: r, .. } => *r = rows,
             LayoutMode::AutoGrow {
                 max_rows: max_r,
                 rows: r,
@@ -3515,8 +3118,7 @@ impl InputBaseState<crate::input::TextareaMode> {
 
     pub fn set_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
         match &mut self.mode {
-            LayoutMode::PlainText { rows: value, .. }
-            | LayoutMode::CodeEditor { rows: value, .. } => *value = rows,
+            LayoutMode::PlainText { rows: value, .. } => *value = rows,
             LayoutMode::AutoGrow {
                 rows: value,
                 max_rows,
@@ -3537,100 +3139,6 @@ impl InputBaseState<crate::input::TextareaMode> {
 }
 
 /// Methods that only a source-code editor offers.
-impl InputBaseState<crate::input::EditorMode> {
-    /// Create a source-code editor state.
-    ///
-    /// Default options: line numbers on, tab size 2 with soft tabs, indent
-    /// guides on, multi-line, and search enabled. Set the language for syntax
-    /// highlighting with [`Self::language`]; without one the text is shown
-    /// unhighlighted.
-    ///
-    /// The editor aims at simple code editing or display, not at being a
-    /// full-featured code editor. It offers syntax highlighting, auto indent,
-    /// line numbers, and handles large text up to about 50K lines.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut state = Self::new_in_mode(window, cx);
-        state.mode = LayoutMode::code_editor();
-        state.searchable = true;
-        state
-    }
-
-    /// Set the language to highlight, e.g. `"rust"`.
-    ///
-    /// See [`Self::set_highlighter`] to change it after construction.
-    pub fn language(mut self, language: impl Into<SharedString>) -> Self {
-        if let LayoutMode::CodeEditor {
-            language: l,
-            highlighter,
-            ..
-        } = &mut self.mode
-        {
-            *l = language.into();
-            *highlighter.borrow_mut() = None;
-        }
-        self
-    }
-
-    /// Set enable/disable code folding.
-    ///
-    /// Default: true
-    #[doc(hidden)]
-    pub fn folding(mut self, folding: bool) -> Self {
-        if let LayoutMode::CodeEditor { folding: f, .. } = &mut self.mode {
-            *f = folding;
-        }
-        self
-    }
-
-    /// Set code folding at runtime.
-    ///
-    /// When disabling, all existing folds are cleared.
-    pub fn set_folding(&mut self, folding: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if let LayoutMode::CodeEditor { folding: f, .. } = &mut self.mode {
-            *f = folding;
-        }
-        if !folding {
-            self.display_map.clear_folds();
-        }
-        cx.notify();
-    }
-
-    /// Unfold any folded ranges that hide the given position.
-    ///
-    /// Use this to reveal a position before acting on it (e.g. before
-    /// [`Self::set_cursor_position`], which stops at a fold boundary),
-    /// without touching folds elsewhere in the buffer. Fold candidates are
-    /// kept, so the opened ranges can be folded again from the gutter.
-    ///
-    /// A fold keeps its own first and last line visible, so a position on
-    /// either of them opens nothing. Nested folds all open, since opening
-    /// only the outermost would leave the position hidden.
-    ///
-    /// Returns whether any fold was opened.
-    pub fn unfold_at(&mut self, position: impl Into<Position>, cx: &mut Context<Self>) -> bool {
-        let offset = self.text.position_to_offset(&position.into());
-        let line = self.text.offset_to_point(offset).row;
-        // A fold hides start_line + 1 ..= end_line - 1, so a line is hidden
-        // exactly when some folded range strictly contains it.
-        let covering: Vec<usize> = self
-            .display_map
-            .folded_ranges()
-            .iter()
-            .filter(|fold| line > fold.start_line && line < fold.end_line)
-            .map(|fold| fold.start_line)
-            .collect();
-        if covering.is_empty() {
-            return false;
-        }
-
-        for start_line in covering {
-            self.display_map.set_folded(start_line, false);
-        }
-        cx.notify();
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3638,7 +3146,7 @@ mod tests {
     use crate::theme::Theme;
     use gpui::{TestAppContext, VisualTestContext};
 
-    use crate::input::{EditorMode, InputMode, TextareaMode};
+    use crate::input::{InputMode, TextareaMode};
 
     struct TestRoot<M: InputModeKind>(Entity<InputBaseState<M>>);
 
@@ -3683,22 +3191,6 @@ mod tests {
         }
     }
 
-    impl InputView<EditorMode> {
-        /// An editor state, for the tests that exercise code-editor behavior.
-        fn new(cx: &mut TestAppContext) -> Self {
-            Self::build_editor(cx, |state| state)
-        }
-
-        fn build_editor(
-            cx: &mut TestAppContext,
-            f: impl FnOnce(InputBaseState<EditorMode>) -> InputBaseState<EditorMode> + 'static,
-        ) -> Self {
-            Self::build_with(cx, move |window, cx| {
-                f(crate::input::EditorState::new(window, cx).language("sql"))
-            })
-        }
-    }
-
     impl InputView<TextareaMode> {
         fn build_textarea(
             cx: &mut TestAppContext,
@@ -3717,7 +3209,7 @@ mod tests {
             f: impl FnOnce(InputBaseState<InputMode>) -> InputBaseState<InputMode> + 'static,
         ) -> Self {
             Self::build_with(cx, move |window, cx| {
-                f(crate::input::InputState::new(window, cx))
+                f(InputBaseState::<InputMode>::new(window, cx))
             })
         }
     }
@@ -3744,7 +3236,7 @@ mod tests {
     fn context_menu_handler_is_deferred_and_respects_disabled(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
         cx.update(crate::init);
-        let input_view = InputView::new(cx);
+        let input_view = InputView::build(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
         let input = input_view.input;
         let calls = Rc::new(Cell::new(0usize));
@@ -3775,7 +3267,7 @@ mod tests {
 
     #[gpui::test]
     fn test_readonly_rejects_user_edits_only(cx: &mut TestAppContext) {
-        let input_view = InputView::new(cx);
+        let input_view = InputView::build(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
         let input = input_view.input;
 
@@ -3838,7 +3330,7 @@ mod tests {
     /// 3-line edge clearance in `scroll_to`, overshooting `safe_y_min`.
     #[gpui::test]
     fn test_scroll_to_eob_does_not_overshoot_safe_range(cx: &mut TestAppContext) {
-        let input_view = InputView::new(cx);
+        let input_view = InputView::build(cx, |state| state);
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
         let input = input_view.input;
 
@@ -3899,6 +3391,8 @@ mod tests {
 
     #[gpui::test]
     fn test_number_step(cx: &mut TestAppContext) {
+        use crate::number_input::{NumberStep, StepAction};
+
         let input = InputView::build(cx, |state| state).input;
 
         cx.update(|cx| {
@@ -4941,30 +4435,6 @@ mod tests {
         });
     }
 
-    /// `replace_all` on a code editor marks a pending update and resets LSP
-    /// state, so diagnostics/completions refresh against the new text.
-    #[gpui::test]
-    fn test_replace_all_code_editor(cx: &mut TestAppContext) {
-        let input_view = InputView::new(cx);
-        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
-        let input = input_view.input;
-
-        cx.update(|window, cx| {
-            input.update(cx, |state, cx| {
-                // Plant a pending-update flag and some LSP state to verify reset.
-                state.set_value("select 1", window, cx);
-                state._pending_update = false;
-
-                state.replace_all("select 2", window, cx);
-                assert_eq!(state.value(), "select 2");
-                assert!(
-                    state._pending_update,
-                    "replace_all on a code editor should request a pending update"
-                );
-            });
-        });
-    }
-
     #[gpui::test]
     fn test_set_selected_range(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state.default_value("hello world"));
@@ -5257,129 +4727,6 @@ mod tests {
         });
     }
 
-    /// Unfolding at a position opens exactly the folds hiding it.
-    ///
-    /// A fold keeps its own first and last line visible, so a position on
-    /// either of them opens nothing. Nested folds all open at once, sibling
-    /// folds stay closed, and the opened ranges stay fold candidates.
-    #[gpui::test]
-    fn test_unfold_at(cx: &mut TestAppContext) {
-        use crate::input::{FoldRange, Position};
-
-        let view = InputView::<EditorMode>::new(cx);
-        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
-        let input = view.input;
-
-        // An outer fold over lines 0..=5, a fold nested inside it, and a
-        // sibling fold that must never be touched.
-        cx.update(|window, cx| {
-            input.update(cx, |state, cx| {
-                state.set_value("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl", window, cx);
-                state.apply_highlighter_fold_candidates(
-                    vec![
-                        FoldRange::new(0, 5),
-                        FoldRange::new(2, 4),
-                        FoldRange::new(7, 10),
-                    ],
-                    cx,
-                );
-                state.display_map.set_folded(0, true);
-                state.display_map.set_folded(2, true);
-                state.display_map.set_folded(7, true);
-            });
-        });
-
-        // The outer fold's own first and last line stay visible, so neither
-        // position opens anything.
-        for line in [0, 5] {
-            cx.update(|_, cx| {
-                input.update(cx, |state, cx| {
-                    assert!(!state.display_map.is_buffer_line_hidden(line));
-                    assert!(!state.unfold_at(Position::new(line as u32, 0), cx));
-                });
-                input.read_with(cx, |state, _| {
-                    assert!(state.display_map.is_folded_at(0));
-                    assert!(state.display_map.is_folded_at(2));
-                    assert!(state.display_map.is_folded_at(7));
-                });
-            });
-        }
-
-        // Line 3 is hidden by both the outer and the nested fold, so both
-        // open; the sibling fold does not.
-        cx.update(|_, cx| {
-            input.update(cx, |state, cx| {
-                assert!(state.unfold_at(Position::new(3, 0), cx));
-            });
-            input.read_with(cx, |state, _| {
-                assert!(!state.display_map.is_buffer_line_hidden(3));
-                assert!(!state.display_map.is_folded_at(0));
-                assert!(!state.display_map.is_folded_at(2));
-                assert!(state.display_map.is_folded_at(7));
-                // The opened ranges are still candidates for refolding.
-                assert!(state.display_map.is_fold_candidate(0));
-                assert!(state.display_map.is_fold_candidate(2));
-            });
-        });
-
-        // Nothing is hidden there any more, so a second call is a no-op.
-        cx.update(|_, cx| {
-            input.update(cx, |state, cx| {
-                assert!(!state.unfold_at(Position::new(3, 0), cx));
-            });
-        });
-    }
-
-    /// Losing focus hides the hover popover but keeps the decorations.
-    ///
-    /// Both used to be dropped by one call, so clicking away threw away
-    /// decorations the application had installed and never asked to remove.
-    #[gpui::test]
-    fn test_blur_keeps_decorations(cx: &mut TestAppContext) {
-        let view = InputView::<EditorMode>::new(cx);
-        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
-        let input = view.input;
-
-        cx.update(|window, cx| {
-            input.update(cx, |state, cx| {
-                state.set_value("select 1", window, cx);
-                let _collection = state.create_decorations_collection(
-                    vec![crate::input::TextDecoration::new(
-                        0..6,
-                        gpui::HighlightStyle {
-                            font_weight: Some(gpui::FontWeight::BOLD),
-                            ..Default::default()
-                        },
-                    )],
-                    cx,
-                );
-                state.present_hover(
-                    0..6,
-                    lsp_types::Hover {
-                        contents: lsp_types::HoverContents::Scalar(
-                            lsp_types::MarkedString::String("docs".into()),
-                        ),
-                        range: None,
-                    },
-                    cx,
-                );
-                assert!(state.hover_popover().is_some());
-
-                state.on_blur(window, cx);
-
-                assert!(
-                    state.hover_popover().is_none(),
-                    "blur should hide the hover popover"
-                );
-                let decorations = state.extras.decoration_layers();
-                assert!(
-                    decorations.iter().any(|layer| !layer.is_empty()),
-                    "blur must not discard decorations"
-                );
-            });
-        });
-    }
-
     /// The mode marker is the only source of truth for the kind of input.
     ///
     /// An auto-growing textarea capped at one row used to report itself as
@@ -5406,11 +4753,5 @@ mod tests {
         textarea
             .input
             .read_with(&textarea_cx, |state, _| assert!(state.soft_wrap));
-
-        let editor = InputView::<EditorMode>::new(cx);
-        let editor_cx = VisualTestContext::from_window(editor.window_handle.into(), cx);
-        editor
-            .input
-            .read_with(&editor_cx, |state, _| assert!(state.soft_wrap));
     }
 }

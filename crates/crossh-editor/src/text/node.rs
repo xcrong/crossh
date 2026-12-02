@@ -53,11 +53,6 @@ const TABLE_BORDER_PX: f32 = 2.0; // the track's border_1, left + right
 /// The block-level nodes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum BlockNode {
-    /// Something like a Div container in HTML.
-    Root {
-        children: Vec<BlockNode>,
-        span: Option<Span>,
-    },
     Paragraph(Paragraph),
     Heading {
         level: u8,
@@ -116,18 +111,9 @@ impl BlockNode {
         matches!(self, Self::ListItem { .. })
     }
 
-    /// Combine all children, omitting the empt parent nodes.
-    pub(super) fn compact(self) -> BlockNode {
-        match self {
-            Self::Root { mut children, .. } if children.len() == 1 => children.remove(0).compact(),
-            _ => self,
-        }
-    }
-
     /// Get the span of the node.
     pub(crate) fn span(&self) -> Option<Span> {
         match self {
-            BlockNode::Root { span, .. } => *span,
             BlockNode::Paragraph(paragraph) => paragraph.span,
             BlockNode::Heading { span, .. } => *span,
             BlockNode::Blockquote { span, .. } => *span,
@@ -161,13 +147,6 @@ impl BlockNode {
     fn text_by_kind(&self, kind: BlockTextKind) -> String {
         let mut text = String::new();
         match self {
-            BlockNode::Root { children, .. } => {
-                let block_text = Self::children_text(children, kind);
-                if !block_text.is_empty() {
-                    text.push_str(&block_text);
-                    text.push('\n');
-                }
-            }
             BlockNode::Paragraph(paragraph) => {
                 let block_text = match kind {
                     BlockTextKind::All => paragraph.text(),
@@ -347,8 +326,7 @@ impl BlockNode {
     /// why it counts (see [`ParsedDocument::selected_text`]).
     pub(super) fn has_selection(&self) -> bool {
         match self {
-            BlockNode::Root { children, .. }
-            | BlockNode::Blockquote { children, .. }
+            BlockNode::Blockquote { children, .. }
             | BlockNode::List { children, .. }
             | BlockNode::ListItem { children, .. } => {
                 children.iter().any(|child| child.has_selection())
@@ -371,8 +349,7 @@ impl BlockNode {
 
     pub(super) fn clear_selection(&self) {
         match self {
-            BlockNode::Root { children, .. }
-            | BlockNode::Blockquote { children, .. }
+            BlockNode::Blockquote { children, .. }
             | BlockNode::List { children, .. }
             | BlockNode::ListItem { children, .. } => {
                 for child in children.iter() {
@@ -437,24 +414,8 @@ impl TextMark {
         self
     }
 
-    pub fn underline(mut self) -> Self {
-        self.underline = true;
-        self
-    }
-
     pub fn code(mut self) -> Self {
         self.code = true;
-        self
-    }
-
-    /// Mark the text as highlighted (`<mark>`) with the given background color.
-    pub fn highlight(mut self, color: Hsla) -> Self {
-        self.highlight = Some(color);
-        self
-    }
-
-    pub fn link(mut self, link: impl Into<LinkMark>) -> Self {
-        self.link = Some(link.into());
         self
     }
 
@@ -1118,22 +1079,6 @@ pub(crate) struct TableCell {
 }
 
 impl Paragraph {
-    pub(crate) fn take(&mut self) -> Paragraph {
-        std::mem::replace(
-            self,
-            Paragraph {
-                span: None,
-                children: vec![],
-                link_refs: Default::default(),
-                state: Arc::new(Mutex::new(InlineState::default())),
-            },
-        )
-    }
-
-    pub(crate) fn is_image(&self) -> bool {
-        false
-    }
-
     pub(crate) fn set_span(&mut self, span: Span) {
         self.span = Some(span);
     }
@@ -1152,24 +1097,12 @@ impl Paragraph {
         self.children.push(InlineNode::image(image));
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.children.is_empty()
-            || self
-                .children
-                .iter()
-                .all(|node| node.text.is_empty() && node.image.is_none())
-    }
-
     /// Return length of children text.
     pub(crate) fn text_len(&self) -> usize {
         self.children
             .iter()
             .map(|node| node.text.len())
             .sum::<usize>()
-    }
-
-    pub(crate) fn merge(&mut self, other: Self) {
-        self.children.extend(other.children);
     }
 }
 
@@ -1765,11 +1698,6 @@ impl BlockNode {
     #[allow(dead_code)]
     pub(crate) fn to_markdown(&self) -> String {
         match self {
-            BlockNode::Root { children, .. } => children
-                .iter()
-                .map(|child| child.to_markdown())
-                .collect::<Vec<_>>()
-                .join("\n\n"),
             BlockNode::Paragraph(paragraph) => paragraph.to_markdown(),
             BlockNode::Heading {
                 level, children, ..
@@ -2006,8 +1934,7 @@ impl BlockNode {
                         cx,
                     )));
                 }
-                BlockNode::Root { .. }
-                | BlockNode::Heading { .. }
+                BlockNode::Heading { .. }
                 | BlockNode::Blockquote { .. }
                 | BlockNode::CodeBlock(_)
                 | BlockNode::Custom(_)
@@ -2433,12 +2360,6 @@ impl BlockNode {
         };
 
         match self {
-            BlockNode::Root { children, .. } => div()
-                .id(("div", ix))
-                .children(children.iter().enumerate().map(move |(ix, node)| {
-                    node.render_block(NodeRenderOptions { ix, ..options }, node_cx, window, cx)
-                }))
-                .into_any_element(),
             BlockNode::Paragraph(paragraph) => div()
                 .id(("p", ix))
                 .pb(mb)
@@ -2685,10 +2606,13 @@ mod tests {
             reconstruct_markdown("x", &[(0..1, TextMark::default().strikethrough())], 0..1),
             "~~x~~"
         );
-        let link = TextMark::default().link(LinkMark {
-            url: "https://example.com".into(),
+        let link = TextMark {
+            link: Some(LinkMark {
+                url: "https://example.com".into(),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         assert_eq!(
             reconstruct_markdown("x", &[(0..1, link)], 0..1),
             "[x](https://example.com)"
@@ -3071,19 +2995,31 @@ mod tests {
         assert_eq!(wrap(TextMark::default().code()), "`x`");
         assert_eq!(wrap(TextMark::default().strikethrough()), "~~x~~");
         assert_eq!(
-            wrap(TextMark::default().highlight(gpui::rgb(0xfef08a).into())),
+            wrap(TextMark {
+                highlight: Some(gpui::rgb(0xfef08a).into()),
+                ..Default::default()
+            }),
             "==x=="
         );
         // No Markdown syntax for underline, so it keeps the tag it came from.
-        assert_eq!(wrap(TextMark::default().underline()), "<u>x</u>");
+        assert_eq!(
+            wrap(TextMark {
+                underline: true,
+                ..Default::default()
+            }),
+            "<u>x</u>"
+        );
 
         // A link keeps its title, which Markdown carries after the URL.
         assert_eq!(
-            wrap(TextMark::default().link(LinkMark {
-                url: "https://example.com".into(),
-                title: Some("Tip".into()),
+            wrap(TextMark {
+                link: Some(LinkMark {
+                    url: "https://example.com".into(),
+                    title: Some("Tip".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            })),
+            }),
             "[x](https://example.com \"Tip\")"
         );
     }

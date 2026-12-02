@@ -450,10 +450,11 @@ impl RopeExt for Rope {
 #[cfg(test)]
 mod tests {
     use super::Point;
+    use lsp_types::Position;
     use ropey::Rope;
     use sum_tree::Bias;
 
-    use crate::input::{Position, RopeExt};
+    use crate::input::RopeExt;
 
     #[test]
     fn test_slice_line() {

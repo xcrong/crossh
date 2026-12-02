@@ -4,7 +4,7 @@ use gpui::{Context, Window};
 use ropey::Rope;
 use std::{ops::Range, rc::Rc};
 
-use super::{InputBaseState, Replace, RopeExt as _, Search, movement::MoveDirection};
+use super::{InputBaseState, RopeExt as _, movement::MoveDirection};
 
 /// Stateful, presentation-independent search engine used by text inputs.
 #[derive(Debug, Clone)]
@@ -193,25 +193,6 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub(super) fn update_search(&mut self, _cx: &mut gpui::App) {
         self.search_session.matcher.update(&self.text);
-    }
-
-    pub(super) fn on_action_search(&mut self, _: &Search, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.searchable {
-            return;
-        }
-        self.open_search(false, cx);
-    }
-
-    pub(super) fn on_action_replace(
-        &mut self,
-        _: &Replace,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.searchable {
-            return;
-        }
-        self.open_search(true, cx);
     }
 }
 

@@ -126,58 +126,13 @@ fn merge_children_with_mark(
     text
 }
 
-fn append_inline_html_blocks(paragraph: &mut Paragraph, blocks: Vec<BlockNode>) -> Option<String> {
-    let mut text = String::new();
-
-    for block in blocks {
-        match block {
-            BlockNode::Root { children, .. } => {
-                text.push_str(&append_inline_html_blocks(paragraph, children)?);
-            }
-            BlockNode::Paragraph(html_paragraph) => {
-                text.push_str(&html_paragraph.text());
-                for child in html_paragraph.children {
-                    paragraph.push(child);
-                }
-            }
-            BlockNode::Break { .. } => {
-                text.push('\n');
-                paragraph.push(InlineNode::new("\n"));
-            }
-            _ => return None,
-        }
-    }
-
-    Some(text)
-}
-
-/// Parse inline HTML, appending its inline blocks to `paragraph`.
-///
-/// Returns the plain text contained in those blocks, an empty string when the
-/// element has no inline representation, or the raw source when parsing fails.
-fn parse_html_inline(val: &mdast::Html, paragraph: &mut Paragraph, cx: &mut NodeContext) -> String {
-    match super::html::parse(&val.value, cx) {
-        Ok(el) => {
-            if let Some(inline_text) =
-                append_inline_html_blocks(paragraph, Arc::unwrap_or_clone(el.blocks))
-            {
-                inline_text
-            } else {
-                if cfg!(debug_assertions) {
-                    tracing::warn!("unsupported inline html tag: {:#?}", val.value);
-                }
-
-                String::new()
-            }
-        }
-        Err(err) => {
-            if cfg!(debug_assertions) {
-                tracing::warn!("failed parsing html: {:#?}", err);
-            }
-
-            val.value.clone()
-        }
-    }
+/// 内联 HTML 已删：原样返回源码，由纯文本渲染。
+fn parse_html_inline(
+    val: &mdast::Html,
+    _paragraph: &mut Paragraph,
+    _cx: &mut NodeContext,
+) -> String {
+    val.value.clone()
 }
 
 fn parse_link_inline(val: &mdast::Link, paragraph: &mut Paragraph, cx: &mut NodeContext) -> String {
@@ -345,20 +300,9 @@ fn new_span(pos: Option<markdown::unist::Position>, cx: &NodeContext) -> Option<
     })
 }
 
-fn ast_html(val: mdast::Html, cx: &mut NodeContext) -> BlockNode {
-    match super::html::parse(&val.value, cx) {
-        Ok(el) => BlockNode::Root {
-            children: Arc::unwrap_or_clone(el.blocks),
-            span: new_span(val.position, cx),
-        },
-        Err(err) => {
-            if cfg!(debug_assertions) {
-                tracing::warn!("error parsing html: {:#?}", err);
-            }
-
-            BlockNode::Paragraph(Paragraph::new(val.value))
-        }
-    }
+fn ast_html(val: mdast::Html, _cx: &mut NodeContext) -> BlockNode {
+    // HTML 块已删：回退为纯文本段落。
+    BlockNode::Paragraph(Paragraph::new(val.value))
 }
 
 fn ast_list(list: mdast::List, source: &str, cx: &mut NodeContext) -> BlockNode {

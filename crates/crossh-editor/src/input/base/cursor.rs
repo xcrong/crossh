@@ -54,7 +54,7 @@ impl RangeBounds<usize> for Selection {
 
 #[cfg(test)]
 mod tests {
-    use crate::input::Position;
+    use lsp_types::Position;
 
     #[test]
     fn test_line_column_from_to() {

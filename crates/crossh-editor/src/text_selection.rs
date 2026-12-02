@@ -7,10 +7,9 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId, EventEmitter,
-    Global, GlobalElementId, Half, Hitbox, InputEvent as _, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, SharedString, Style, Subscription, TextLayout, WeakEntity, Window,
-    point, px,
+    Global, GlobalElementId, Half, Hitbox, InputEvent as _, InspectorElementId, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, SharedString, Style, Subscription, TextLayout, WeakEntity, Window, point, px,
 };
 
 use crate::text_boundary::{line_range_at, word_range_at};
@@ -698,13 +697,10 @@ impl TextSelectionHandle {
     /// Registers this participant and its geometry for the current frame.
     pub fn register(
         &self,
-        mut registration: TextSelectionRegistration,
+        registration: TextSelectionRegistration,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(scope) = current_text_selection_scope(window.window_handle().window_id(), cx) {
-            registration.scope = scope;
-        }
         let Some(state) = WindowSelectionState::existing(window, cx) else {
             return;
         };
@@ -1581,62 +1577,6 @@ struct PendingTextSelectionScopes(HashMap<gpui::WindowId, TextSelectionScopeId>)
 
 impl Global for PendingTextSelectionScopes {}
 
-#[derive(Default)]
-struct TextSelectionScopeStacks(HashMap<gpui::WindowId, Vec<TextSelectionScopeId>>);
-
-impl Global for TextSelectionScopeStacks {}
-
-fn push_text_selection_scope(window_id: gpui::WindowId, scope: TextSelectionScopeId, cx: &mut App) {
-    if !cx.has_global::<TextSelectionScopeStacks>() {
-        cx.set_global(TextSelectionScopeStacks::default());
-    }
-    cx.global_mut::<TextSelectionScopeStacks>()
-        .0
-        .entry(window_id)
-        .or_default()
-        .push(scope);
-}
-
-fn pop_text_selection_scope(window_id: gpui::WindowId, cx: &mut App) {
-    let stacks = &mut cx.global_mut::<TextSelectionScopeStacks>().0;
-    let remove_stack = stacks.get_mut(&window_id).is_some_and(|stack| {
-        stack.pop();
-        stack.is_empty()
-    });
-    if remove_stack {
-        stacks.remove(&window_id);
-    }
-}
-
-fn current_text_selection_scope(
-    window_id: gpui::WindowId,
-    cx: &App,
-) -> Option<TextSelectionScopeId> {
-    cx.has_global::<TextSelectionScopeStacks>()
-        .then(|| {
-            cx.global::<TextSelectionScopeStacks>()
-                .0
-                .get(&window_id)
-                .and_then(|stack| stack.last().copied())
-        })
-        .flatten()
-}
-
-fn with_text_selection_scope<T>(
-    window_id: gpui::WindowId,
-    scope: TextSelectionScopeId,
-    cx: &mut App,
-    callback: impl FnOnce(&mut App) -> T,
-) -> T {
-    push_text_selection_scope(window_id, scope, cx);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(cx)));
-    pop_text_selection_scope(window_id, cx);
-    match result {
-        Ok(result) => result,
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
-}
-
 /// Window-level operations for text selection.
 pub struct TextSelection;
 
@@ -1700,87 +1640,6 @@ impl TextSelection {
 /// Mount one as the root's first child. Its stable `"window-text-selection"`
 /// element identity retains the window-local selection entity across frames.
 pub struct TextSelectionLayer;
-
-pub(crate) fn text_selection_scope(
-    scope: TextSelectionScopeId,
-    element: impl IntoElement,
-) -> impl IntoElement {
-    TextSelectionScopeMarker {
-        scope,
-        element: element.into_element(),
-    }
-}
-
-struct TextSelectionScopeMarker<E> {
-    scope: TextSelectionScopeId,
-    element: E,
-}
-
-impl<E: Element> Element for TextSelectionScopeMarker<E> {
-    type RequestLayoutState = E::RequestLayoutState;
-    type PrepaintState = E::PrepaintState;
-
-    fn id(&self) -> Option<ElementId> {
-        self.element.id()
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        self.element.source_location()
-    }
-
-    fn request_layout(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let window_id = window.window_handle().window_id();
-        with_text_selection_scope(window_id, self.scope, cx, |cx| {
-            self.element.request_layout(id, inspector_id, window, cx)
-        })
-    }
-
-    fn prepaint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let window_id = window.window_handle().window_id();
-        with_text_selection_scope(window_id, self.scope, cx, |cx| {
-            self.element
-                .prepaint(id, inspector_id, bounds, request_layout, window, cx)
-        })
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        request_layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let window_id = window.window_handle().window_id();
-        with_text_selection_scope(window_id, self.scope, cx, |cx| {
-            self.element.paint(
-                id,
-                inspector_id,
-                bounds,
-                request_layout,
-                prepaint,
-                window,
-                cx,
-            );
-        });
-    }
-}
 
 #[doc(hidden)]
 pub struct TextSelectionLayerPrepaintState(Entity<WindowSelectionState>);
@@ -2101,20 +1960,17 @@ mod tests {
             TextSelection::activate_scope(scope, window, cx);
             let selection = self.selection.clone();
 
-            div().child(TextSelectionLayer).child(
-                div()
-                    .size_full()
-                    .on_prepaint(move |bounds, window, cx| {
-                        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                        selection.register(
-                            TextSelectionRegistration::new(hitbox, bounds)
-                                .with_text_bounds(vec![bounds]),
-                            window,
-                            cx,
-                        );
-                    })
-                    .text_selection_scope(scope),
-            )
+            div()
+                .child(TextSelectionLayer)
+                .child(div().size_full().on_prepaint(move |bounds, window, cx| {
+                    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                    selection.register(
+                        TextSelectionRegistration::new(hitbox, bounds)
+                            .with_text_bounds(vec![bounds]),
+                        window,
+                        cx,
+                    );
+                }))
         }
     }
 
@@ -2195,47 +2051,6 @@ mod tests {
             TextSelectionEndpoint::new(None, cursor),
         )
         .with_window_points(Some(TextSelectionWindowPoints { anchor, cursor }))
-    }
-
-    #[gpui::test]
-    fn scope_stack_is_cleaned_after_panicking_subtree(cx: &mut TestAppContext) {
-        let window_id = {
-            let (_, window_cx) = cx.add_window_view(|_, _| SelectionElementOnlyView);
-            window_cx.update(|window, _| window.window_handle().window_id())
-        };
-        let scope = TextSelectionScopeId::from_raw(41);
-
-        cx.update(|cx| {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                with_text_selection_scope(window_id, scope, cx, |_| panic!("subtree failed"));
-            }));
-
-            assert!(result.is_err());
-            assert_eq!(current_text_selection_scope(window_id, cx), None);
-        });
-    }
-
-    #[gpui::test]
-    fn reentrant_scope_from_one_window_does_not_pollute_another(cx: &mut TestAppContext) {
-        let first_window_id = {
-            let (_, window_cx) = cx.add_window_view(|_, _| SelectionElementOnlyView);
-            window_cx.update(|window, _| window.window_handle().window_id())
-        };
-        let second_window_id = {
-            let (_, window_cx) = cx.add_window_view(|_, _| SelectionElementOnlyView);
-            window_cx.update(|window, _| window.window_handle().window_id())
-        };
-        let scope = TextSelectionScopeId::from_raw(42);
-
-        cx.update(|cx| {
-            with_text_selection_scope(first_window_id, scope, cx, |cx| {
-                assert_eq!(current_text_selection_scope(second_window_id, cx), None);
-                assert_eq!(
-                    current_text_selection_scope(first_window_id, cx),
-                    Some(scope)
-                );
-            });
-        });
     }
 
     #[gpui::test]

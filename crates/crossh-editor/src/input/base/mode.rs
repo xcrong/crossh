@@ -1,61 +1,23 @@
-// 高亮器共享指针类型嵌套深（Rc<RefCell<Option<Box<dyn…>>>>），为上游派生结构；
-// 拆别名收益小，仅豁免本文件的复杂度 lint。
-#![allow(clippy::type_complexity)]
-use crate::input::InputModeKind;
-use std::rc::Rc;
-use std::{cell::RefCell, ops::Range};
-
-use gpui::{Context, SharedString, Window};
-use ropey::Rope;
+// 普通文本与自适应增长两种布局：代码编辑器变体已删。
+use crate::input::TabSize;
 
 use super::DisplayMap;
-use crate::input::{
-    DiagnosticSet, InputEdit, InputHighlighter, InputHighlighterFactory, RopeExt as _, TabSize,
-};
 
-/// What changed, handed to the syntax highlighter.
-pub(crate) struct HighlighterUpdate<'a> {
-    pub(super) selected_range: &'a Range<usize>,
-    pub(super) old_text: &'a Rope,
-    pub(super) new_text: &'a Rope,
-    pub(super) change_text: &'a str,
-    pub(super) force: bool,
-}
-
-/// How the input lays its text out: rows, growth, and the code-editor extras.
-///
-/// This does not say what *kind* of input this is — that is fixed at the type
-/// level by [`crate::input::InputModeKind`], and asking it here is what used to
-/// let the two disagree.
+/// 文本输入的布局方式：行数与增长策略。
 #[derive(Clone)]
 pub(crate) enum LayoutMode {
-    /// A plain text input mode.
+    /// 普通文本输入。
     PlainText {
         tab: TabSize,
         rows: usize,
-        /// Show a line-number gutter. Available to plain-text inputs too (not
-        /// just code editors) so `TextareaState` can render a gutter; see
-        /// [`InputBaseState::line_number`](crate::input::InputBaseState::line_number).
+        /// 是否显示行号栏。
         line_number: bool,
     },
-    /// An auto grow input mode.
+    /// 按内容自适应增长的输入。
     AutoGrow {
         rows: usize,
         min_rows: usize,
         max_rows: usize,
-    },
-    /// A code editor input mode.
-    CodeEditor {
-        tab: TabSize,
-        rows: usize,
-        /// Show line number
-        line_number: bool,
-        language: SharedString,
-        indent_guides: bool,
-        folding: bool,
-        highlighter: Rc<RefCell<Option<Box<dyn InputHighlighter>>>>,
-        highlighter_factory: Option<InputHighlighterFactory>,
-        diagnostics: DiagnosticSet,
     },
 }
 
@@ -67,7 +29,7 @@ impl Default for LayoutMode {
 
 #[allow(unused)]
 impl LayoutMode {
-    /// Create a plain input mode with default settings.
+    /// 创建默认单行纯文本布局。
     pub(super) fn plain_text() -> Self {
         LayoutMode::PlainText {
             tab: TabSize::default(),
@@ -76,40 +38,13 @@ impl LayoutMode {
         }
     }
 
-    /// Create a code editor input mode with default settings.
-    ///
-    /// Starts with no language; the state sets one through its own builder.
-    pub(super) fn code_editor() -> Self {
-        LayoutMode::CodeEditor {
-            rows: 2,
-            tab: TabSize::default(),
-            language: SharedString::default(),
-            highlighter: Rc::new(RefCell::new(None)),
-            highlighter_factory: None,
-            line_number: true,
-            indent_guides: true,
-            folding: true,
-            diagnostics: DiagnosticSet::new(&Rope::new()),
-        }
-    }
-
-    /// Create an auto grow input mode with given min and max rows.
+    /// 按最小/最大行创建自适应增长布局。
     pub(super) fn auto_grow(min_rows: usize, max_rows: usize) -> Self {
         LayoutMode::AutoGrow {
             rows: min_rows,
             min_rows,
             max_rows,
         }
-    }
-
-    /// Return true if this layout is a code editor with folding enabled.
-    #[inline]
-    pub(crate) fn is_folding(&self) -> bool {
-        if cfg!(target_family = "wasm") {
-            return false;
-        }
-
-        matches!(self, LayoutMode::CodeEditor { folding: true, .. })
     }
 
     #[inline]
@@ -122,9 +57,6 @@ impl LayoutMode {
             LayoutMode::PlainText { rows, .. } => {
                 *rows = new_rows;
             }
-            LayoutMode::CodeEditor { rows, .. } => {
-                *rows = new_rows;
-            }
             LayoutMode::AutoGrow {
                 rows,
                 min_rows,
@@ -135,26 +67,22 @@ impl LayoutMode {
         }
     }
 
-    /// Grow the row count to fit the content.
-    ///
-    /// Callers gate this on the input being multi-line; a single-line field
-    /// keeps its one row.
+    /// 按内容行数更新自适应增长的行数。
     pub(super) fn update_auto_grow(&mut self, display_map: &DisplayMap) {
         let wrapped_lines = display_map.wrap_row_count();
         self.set_rows(wrapped_lines);
     }
 
-    /// At least 1 row be return.
+    /// 至少返回 1 行。
     pub(super) fn rows(&self) -> usize {
         match self {
             LayoutMode::PlainText { rows, .. } => *rows,
-            LayoutMode::CodeEditor { rows, .. } => *rows,
             LayoutMode::AutoGrow { rows, .. } => *rows,
         }
         .max(1)
     }
 
-    /// At least 1 row be return.
+    /// 至少返回 1 行。
     #[allow(unused)]
     pub(super) fn min_rows(&self) -> usize {
         match self {
@@ -172,13 +100,10 @@ impl LayoutMode {
         }
     }
 
-    /// Whether to render a line-number gutter. Both `PlainText` and
-    /// `CodeEditor` can opt in; the gutter painting and the resulting content
-    /// offset are shared, so plain-text inputs get them for free.
+    /// 是否渲染行号栏。
     #[inline]
     pub(super) fn line_number(&self) -> bool {
         match self {
-            LayoutMode::CodeEditor { line_number, .. } => *line_number,
             LayoutMode::PlainText { line_number, .. } => *line_number,
             LayoutMode::AutoGrow { .. } => false,
         }
@@ -186,172 +111,23 @@ impl LayoutMode {
 
     pub(super) fn set_line_number(&mut self, on: bool) {
         match self {
-            LayoutMode::CodeEditor { line_number, .. } => *line_number = on,
             LayoutMode::PlainText { line_number, .. } => *line_number = on,
             LayoutMode::AutoGrow { .. } => {}
         }
     }
 
-    /// Update the syntax highlighter with new text.
-    ///
-    pub(crate) fn update_highlighter<M: InputModeKind>(
-        &mut self,
-        update: HighlighterUpdate<'_>,
-        window: &mut Window,
-        cx: &mut Context<crate::input::InputBaseState<M>>,
-    ) {
-        if let LayoutMode::CodeEditor {
-            language,
-            highlighter,
-            highlighter_factory,
-            folding,
-            ..
-        } = &self
-        {
-            if !update.force && highlighter.borrow().is_some() {
-                return;
-            }
-
-            let mut highlighter_ref = highlighter.borrow_mut();
-            if highlighter_ref.is_none() {
-                let Some(factory) = highlighter_factory else {
-                    return;
-                };
-                *highlighter_ref = factory(language);
-            }
-
-            if highlighter_ref.is_none() {
-                return;
-            }
-            drop(highlighter_ref);
-
-            let edit = replacement_input_edit(
-                update.old_text,
-                update.new_text,
-                update.selected_range,
-                update.change_text,
-            );
-            M::drive_highlighter(highlighter, edit, update.new_text, *folding, window, cx);
-        }
-    }
-
-    #[allow(unused)]
-    pub(super) fn diagnostics(&self) -> Option<&DiagnosticSet> {
+    /// 当前布局的制表符宽度。
+    pub(super) fn tab_size(&self) -> TabSize {
         match self {
-            LayoutMode::CodeEditor { diagnostics, .. } => Some(diagnostics),
-            _ => None,
+            LayoutMode::PlainText { tab, .. } => *tab,
+            LayoutMode::AutoGrow { .. } => TabSize::default(),
         }
-    }
-
-    pub(super) fn diagnostics_mut(&mut self) -> Option<&mut DiagnosticSet> {
-        match self {
-            LayoutMode::CodeEditor { diagnostics, .. } => Some(diagnostics),
-            _ => None,
-        }
-    }
-
-    /// Get a reference to the highlighter (if available)
-    pub(super) fn highlighter(&self) -> Option<&Rc<RefCell<Option<Box<dyn InputHighlighter>>>>> {
-        match self {
-            LayoutMode::CodeEditor { highlighter, .. } => Some(highlighter),
-            _ => None,
-        }
-    }
-
-    pub(super) fn set_highlighter_factory(&mut self, factory: InputHighlighterFactory) {
-        if let LayoutMode::CodeEditor {
-            highlighter_factory,
-            highlighter,
-            ..
-        } = self
-        {
-            *highlighter_factory = Some(factory);
-            *highlighter.borrow_mut() = None;
-        }
-    }
-
-    pub(super) fn ensure_highlighter_factory(&mut self, factory: InputHighlighterFactory) {
-        if let LayoutMode::CodeEditor {
-            highlighter_factory,
-            ..
-        } = self
-            && highlighter_factory.is_none()
-        {
-            *highlighter_factory = Some(factory);
-        }
-    }
-}
-
-/// Builds the tree-sitter edit for a text replacement.
-///
-/// Byte offsets and positions for `start`/`old_end` come from `old_text`;
-/// `new_end` byte/position come from the post-edit `text`.
-fn replacement_input_edit(
-    old_text: &Rope,
-    new_text: &Rope,
-    selected_range: &Range<usize>,
-    change_text: &str,
-) -> InputEdit {
-    let start_byte = selected_range.start.min(old_text.len());
-    let old_end_byte = selected_range.end.min(old_text.len()).max(start_byte);
-    let new_end_byte = (start_byte + change_text.len()).min(new_text.len());
-
-    InputEdit {
-        start_byte,
-        old_end_byte,
-        new_end_byte,
-        start_position: old_text.offset_to_point(start_byte),
-        old_end_position: old_text.offset_to_point(old_end_byte),
-        new_end_position: new_text.offset_to_point(new_end_byte),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use ropey::Rope;
-
-    use super::replacement_input_edit;
-    use crate::input::{DiagnosticSet, Point, TabSize, mode::LayoutMode};
-
-    #[test]
-    fn test_replacement_input_edit_backspace_at_end_uses_old_range() {
-        let old_text = Rope::from_str("-=");
-        let text = Rope::from_str("-");
-        let edit = replacement_input_edit(&old_text, &text, &(1..2), "");
-
-        assert_eq!(edit.start_byte, 1);
-        assert_eq!(edit.old_end_byte, 2);
-        assert_eq!(edit.new_end_byte, 1);
-        assert_eq!(edit.start_position, Point::new(0, 1));
-        assert_eq!(edit.old_end_position, Point::new(0, 2));
-        assert_eq!(edit.new_end_position, Point::new(0, 1));
-    }
-
-    #[test]
-    fn test_code_editor() {
-        let mode = LayoutMode::code_editor();
-        assert!(mode.line_number());
-        assert!(mode.has_indent_guides());
-        assert_eq!(mode.max_rows(), usize::MAX);
-        assert_eq!(mode.min_rows(), 1);
-        assert!(mode.is_folding());
-
-        let mode = LayoutMode::CodeEditor {
-            line_number: false,
-            indent_guides: false,
-            folding: false,
-            rows: 0,
-            tab: Default::default(),
-            language: "rust".into(),
-            highlighter: Default::default(),
-            highlighter_factory: None,
-            diagnostics: DiagnosticSet::new(&Rope::new()),
-        };
-        assert!(!mode.line_number());
-        assert!(!mode.has_indent_guides());
-        assert_eq!(mode.min_rows(), 1);
-        assert!(!mode.is_folding());
-    }
+    use crate::input::{TabSize, mode::LayoutMode};
 
     #[test]
     fn test_plain() {

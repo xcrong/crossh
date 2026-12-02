@@ -1,10 +1,7 @@
 // GPUI 高亮回调签名复杂（多层泛型+回调），拆别名会扩散到全部调用点；
 // 上游派生代码维持现状，仅豁免本文件的复杂度 lint。
 #![allow(clippy::type_complexity)]
-use crate::input::{
-    HighlightStyleResolver, InputEditorStyle, InputExtras as _, InputHighlighter, InputModeKind,
-    Selection,
-};
+use crate::input::{InputModeKind, Selection};
 use gpui::Corners;
 use gpui::Half;
 use gpui::{
@@ -12,10 +9,9 @@ use gpui::{
     GlobalElementId,
 };
 use gpui::{
-    HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, LayoutId,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Path, Pixels, Point, Position,
-    ShapedLine, SharedString, Size, Style, Styled as _, TextAlign, TextRun, TextStyle,
-    UnderlineStyle, Window, fill, point, px, relative, size,
+    HighlightStyle, Hitbox, Hsla, IntoElement, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent,
+    Path, Pixels, Point, Position, ShapedLine, SharedString, Size, Style, TextAlign, TextRun,
+    TextStyle, UnderlineStyle, Window, fill, point, px, relative, size,
 };
 use ropey::Rope;
 use smallvec::SmallVec;
@@ -27,161 +23,14 @@ use crate::{
 };
 
 use super::{
-    InputBaseState, TextDecoration, WrappingIndent,
+    InputBaseState, WrappingIndent,
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
 };
 
-fn diagnostic_highlight_style(
-    severity: crate::input::DiagnosticSeverity,
-    colors: crate::input::DiagnosticColors,
-) -> HighlightStyle {
-    let color = match severity {
-        crate::input::DiagnosticSeverity::Error => colors.error,
-        crate::input::DiagnosticSeverity::Warning => colors.warning,
-        crate::input::DiagnosticSeverity::Info => colors.info,
-        crate::input::DiagnosticSeverity::Hint => colors.hint,
-    };
-    HighlightStyle {
-        underline: Some(UnderlineStyle {
-            color: Some(color),
-            thickness: px(1.),
-            wavy: true,
-        }),
-        ..Default::default()
-    }
-}
-
 const BOTTOM_MARGIN_ROWS: usize = 3;
 pub(super) const RIGHT_MARGIN: Pixels = px(10.);
 pub(super) const LINE_NUMBER_RIGHT_MARGIN: Pixels = px(10.);
-const FOLD_ICON_WIDTH: Pixels = px(14.);
-const FOLD_ICON_HITBOX_WIDTH: Pixels = px(18.);
-const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
-const FOLD_CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
-const FOLD_CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
-
-fn compose_decorations(
-    mut styles: Vec<(Range<usize>, HighlightStyle)>,
-    decorations: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
-    visible_byte_range: Range<usize>,
-) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
-    let mut visible_decorations = decorations
-        .into_iter()
-        .filter_map(|(range, style)| {
-            let range =
-                range.start.max(visible_byte_range.start)..range.end.min(visible_byte_range.end);
-            (!range.is_empty()).then_some((range, style))
-        })
-        .peekable();
-
-    if visible_decorations.peek().is_none() {
-        return (!styles.is_empty()).then_some(styles);
-    }
-    if styles.is_empty() {
-        styles.push((visible_byte_range.clone(), HighlightStyle::default()));
-    }
-
-    // Decorations are application-authored overrides and must win over syntax
-    // and semantic highlighting when both set the same style property.
-    Some(gpui::combine_highlights(styles, visible_decorations).collect())
-}
-
-fn compose_decoration_collections<'a>(
-    mut styles: Vec<(Range<usize>, HighlightStyle)>,
-    collections: impl IntoIterator<Item = &'a [TextDecoration]>,
-    visible_byte_range: Range<usize>,
-) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
-    // Apply collections in reverse creation order so the first collection is
-    // composed last and retains its documented precedence.
-    let collections = collections.into_iter().collect::<Vec<_>>();
-    for decorations in collections.into_iter().rev() {
-        styles = compose_decorations(
-            styles,
-            decorations
-                .iter()
-                .map(|decoration| (decoration.range.clone(), decoration.style)),
-            visible_byte_range.clone(),
-        )
-        .unwrap_or_default();
-    }
-
-    (!styles.is_empty()).then_some(styles)
-}
-
-/// Highlights the visible buffer lines one contiguous group at a time.
-///
-/// Returns the grouped `styles` alongside the byte ranges of the flushed
-/// groups; callers clip the composed styles to these so the resulting runs
-/// cover exactly the visible (non-folded) lines' bytes.
-fn highlight_visible_ranges(
-    highlighter: &dyn InputHighlighter,
-    text: &Rope,
-    visible_buffer_lines: &[usize],
-    is_multi_line: bool,
-    resolver: &dyn HighlightStyleResolver,
-) -> (Vec<(Range<usize>, HighlightStyle)>, Vec<Range<usize>>) {
-    let mut styles = Vec::with_capacity(visible_buffer_lines.len());
-    // Byte ranges of the flushed line groups; the composed styles are
-    // clipped to these at the end so the resulting runs cover exactly the
-    // visible (non-folded) lines' bytes.
-    let mut group_ranges: Vec<Range<usize>> = Vec::new();
-
-    // Helper to flush a contiguous range of lines. These ranges are disjoint,
-    // so appending avoids repeatedly cloning and recombining prior styles.
-    let mut flush_range = |start_line: usize, end_line: usize, skip: bool, styles: &mut Vec<_>| {
-        let byte_start = text.line_start_offset(start_line);
-        let byte_end = if is_multi_line {
-            // +1 for `\n`
-            text.line_start_offset(end_line + 1)
-        } else {
-            text.line_end_offset(end_line)
-        };
-        let range_styles = if skip {
-            vec![(byte_start..byte_end, HighlightStyle::default())]
-        } else {
-            highlighter.styles(&(byte_start..byte_end), resolver)
-        };
-
-        group_ranges.push(byte_start..byte_end);
-        styles.extend(range_styles);
-    };
-
-    // Group contiguous visible lines into ranges and call styles() once per range
-    let mut visible_iter = visible_buffer_lines.iter().peekable();
-    let mut range_start: Option<usize> = None;
-
-    while let Some(&line) = visible_iter.next() {
-        // Check if this line is too long for highlighting
-        let line_len = text.slice_line(line).len();
-        if line_len > MAX_HIGHLIGHT_LINE_LENGTH {
-            // Flush any accumulated range first
-            if let Some(start) = range_start.take() {
-                flush_range(start, line - 1, false, &mut styles);
-            }
-
-            flush_range(line, line, true, &mut styles);
-            continue;
-        }
-
-        range_start.get_or_insert(line);
-
-        // Check if next line is contiguous, if so keep accumulating
-        if visible_iter
-            .peek()
-            .map(|&&next| next == line + 1)
-            .unwrap_or(false)
-        {
-            continue;
-        }
-
-        // Flush the contiguous range
-        let start_line = range_start.take().unwrap();
-        flush_range(start_line, line, false, &mut styles);
-    }
-
-    (styles, group_ranges)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EditorScrollbarLayout {
@@ -451,22 +300,6 @@ fn empty_bottom_height(
     }
 }
 
-/// Layout information for fold icons.
-struct FoldIconLayout {
-    /// Hitbox for the line number area (used for hover detection)
-    line_number_hitbox: Hitbox,
-    /// List of (display_row, is_folded, icon_element) pairs for each fold candidate
-    icons: Vec<(usize, bool, gpui::AnyElement)>,
-}
-
-/// A fold icon candidate collected from the visible lines during prepaint.
-struct FoldInfo {
-    buffer_line: usize,
-    is_folded: bool,
-    display_row: usize,
-    offset_y: Pixels,
-}
-
 pub(super) struct TextElement<M: InputModeKind> {
     pub(crate) state: Entity<InputBaseState<M>>,
     placeholder: SharedString,
@@ -580,7 +413,7 @@ impl<M: InputModeKind> TextElement<M> {
         let disabled = state.disabled;
         let dim = |color: Hsla| if disabled { color.opacity(0.5) } else { color };
         let text_color = dim(text_style.color);
-        let muted_color = dim(state.editor_style.muted_foreground);
+        let muted_color = dim(text_style.color.opacity(0.6));
         let masked = state.masked;
         let text_align = state.text_align;
         let marked_range = state.ime_marked_range.as_ref().map(|m| m.start..m.end);
@@ -1088,14 +921,12 @@ impl<M: InputModeKind> TextElement<M> {
 
     fn layout_hover_highlight(
         &self,
-        last_layout: &LastLayout,
-        bounds: &Bounds<Pixels>,
-        cx: &mut App,
+        _last_layout: &LastLayout,
+        _bounds: &Bounds<Pixels>,
+        _cx: &mut App,
     ) -> Option<Path> {
-        let state = self.state.read(cx);
-        let symbol_range = state.extras.hover_symbol_range()?;
-
-        Self::layout_match_range(symbol_range, last_layout, bounds)
+        // 悬停高亮已删。
+        None
     }
 
     fn layout_document_colors(
@@ -1372,7 +1203,7 @@ impl<M: InputModeKind> TextElement<M> {
         // numbers keep a gap from the left edge.
         let line_number_len = total_lines.max(1).ilog10() as usize + 2;
 
-        let mut line_number_width = if state.mode.line_number() {
+        let line_number_width = if state.mode.line_number() {
             let empty_line_number = window.text_system().shape_line(
                 "+".repeat(line_number_len).into(),
                 font_size,
@@ -1394,11 +1225,6 @@ impl<M: InputModeKind> TextElement<M> {
             px(0.)
         };
 
-        if state.mode.is_folding() {
-            // Add extra space for fold icons
-            line_number_width += FOLD_ICON_HITBOX_WIDTH
-        }
-
         (line_number_width, line_number_len)
     }
 
@@ -1418,7 +1244,7 @@ impl<M: InputModeKind> TextElement<M> {
         let other_line_runs = vec![TextRun {
             len: display.line_number_len,
             font: display.text_style.font(),
-            color: state.editor_style.muted_foreground,
+            color: display.muted_color,
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -1426,7 +1252,7 @@ impl<M: InputModeKind> TextElement<M> {
         let current_line_runs = vec![TextRun {
             len: display.line_number_len,
             font: display.text_style.font(),
-            color: state.editor_style.foreground,
+            color: display.text_color,
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -1479,10 +1305,7 @@ impl<M: InputModeKind> TextElement<M> {
             return None;
         }
 
-        let invisible_color = state
-            .editor_style
-            .editor_invisible
-            .unwrap_or(state.editor_style.muted_foreground);
+        let invisible_color = style.color.opacity(0.4);
 
         let space_font_size = text_size.half();
         let tab_font_size = text_size;
@@ -1522,267 +1345,15 @@ impl<M: InputModeKind> TextElement<M> {
 
     /// Compute inline completion ghost lines for rendering.
     ///
-    /// Returns (first_line, ghost_lines) where:
-    /// - first_line: Shaped text for the first line (goes after cursor on same line)
-    /// - ghost_lines: Shaped lines for subsequent lines (shift content down)
+    /// 内联补全已删：恒返回空。
     fn layout_inline_completion(
-        state: &InputBaseState<M>,
-        visible_range: &Range<usize>,
-        font_size: Pixels,
-        window: &mut Window,
+        _state: &InputBaseState<M>,
+        _visible_range: &Range<usize>,
+        _font_size: Pixels,
+        _window: &mut Window,
         _cx: &App,
     ) -> (Option<ShapedLine>, Vec<ShapedLine>) {
-        // Must be focused to show inline completion
-        if !state.focus_handle.is_focused(window) {
-            return (None, vec![]);
-        }
-
-        let Some(completion_item) = state.extras.inline_completion_item() else {
-            return (None, vec![]);
-        };
-
-        // Get cursor row from cursor position
-        let cursor_row = state.cursor_position().line as usize;
-
-        // Only show if cursor row is visible
-        if cursor_row < visible_range.start || cursor_row >= visible_range.end {
-            return (None, vec![]);
-        }
-
-        let completion_text = &completion_item.insert_text;
-        let completion_color = state.editor_style.muted_foreground.opacity(0.5);
-
-        let text_style = window.text_style();
-        let font = text_style.font();
-
-        let lines: Vec<&str> = completion_text.split('\n').collect();
-        if lines.is_empty() {
-            return (None, vec![]);
-        }
-
-        // Shape first line (goes after cursor)
-        let first_text: SharedString = lines[0].to_string().into();
-        let first_line = if !first_text.is_empty() {
-            let first_run = TextRun {
-                len: first_text.len(),
-                font: font.clone(),
-                color: completion_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            Some(
-                window
-                    .text_system()
-                    .shape_line(first_text, font_size, &[first_run], None),
-            )
-        } else {
-            None
-        };
-
-        // Shape ghost lines (lines 2+ that shift content down)
-        let ghost_lines: Vec<ShapedLine> = lines[1..]
-            .iter()
-            .map(|line_text| {
-                let text: SharedString = line_text.to_string().into();
-                let len = text.len().max(1); // Ensure at least 1 for empty lines
-                let run = TextRun {
-                    len,
-                    font: font.clone(),
-                    color: completion_color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                // Use space for empty lines so they take up height
-                let shaped_text = if text.is_empty() { " ".into() } else { text };
-                window
-                    .text_system()
-                    .shape_line(shaped_text, font_size, &[run], None)
-            })
-            .collect();
-
-        (first_line, ghost_lines)
-    }
-
-    /// Return (line_number_width, line_number_len)
-    /// Layout fold icon hitboxes during prepaint phase.
-    ///
-    /// This creates hitboxes for the fold icon area, positioned to the right of line numbers.
-    /// Icons are created and prepainted here to avoid panics.
-    fn layout_fold_icons(
-        &self,
-        origin_x: Pixels,
-        bounds: &Bounds<Pixels>,
-        last_layout: &LastLayout,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> FoldIconLayout {
-        let line_number_hitbox = window.insert_hitbox(
-            Bounds::new(
-                point(origin_x, bounds.origin.y + last_layout.visible_top),
-                size(last_layout.line_number_width, bounds.size.height),
-            ),
-            HitboxBehavior::Normal,
-        );
-
-        let mut icon_layout = FoldIconLayout {
-            line_number_hitbox,
-            icons: vec![],
-        };
-
-        let Some(fold_infos) = Self::collect_fold_infos(self.state.read(cx), last_layout) else {
-            return icon_layout;
-        };
-
-        let line_height = last_layout.line_height;
-        let line_number_width =
-            last_layout.line_number_width - LINE_NUMBER_RIGHT_MARGIN - FOLD_ICON_HITBOX_WIDTH;
-        let icon_relative_pos = point(
-            (FOLD_ICON_HITBOX_WIDTH - FOLD_ICON_WIDTH).half(),
-            (line_height - FOLD_ICON_WIDTH).half(),
-        );
-
-        for (ix, info) in fold_infos.iter().enumerate() {
-            // Position fold icon to the right of line numbers.
-            // Use origin_x (unscrolled) so icons stay fixed in the gutter during horizontal scroll.
-            let fold_icon_bounds = Bounds::new(
-                point(
-                    origin_x + icon_relative_pos.x + line_number_width,
-                    bounds.origin.y + icon_relative_pos.y + info.offset_y,
-                ),
-                size(FOLD_ICON_HITBOX_WIDTH, line_height),
-            );
-
-            let mut icon = self.fold_icon_element(ix, info, cx);
-            icon.prepaint_as_root(
-                fold_icon_bounds.origin,
-                fold_icon_bounds.size.into(),
-                window,
-                cx,
-            );
-
-            icon_layout
-                .icons
-                .push((info.display_row, info.is_folded, icon));
-        }
-
-        icon_layout
-    }
-
-    /// Collect fold icon candidates for the visible lines.
-    ///
-    /// Returns `None` when folding is disabled, so the caller can return an
-    /// icon layout containing only the gutter hitbox.
-    fn collect_fold_infos(
-        state: &InputBaseState<M>,
-        last_layout: &LastLayout,
-    ) -> Option<Vec<FoldInfo>> {
-        if !state.mode.is_folding() {
-            return None;
-        }
-
-        let mut infos = Vec::with_capacity(last_layout.visible_buffer_lines.len());
-        let mut offset_y = last_layout.visible_top;
-
-        for (line, &buffer_line) in last_layout
-            .lines
-            .iter()
-            .zip(last_layout.visible_buffer_lines.iter())
-        {
-            if state.display_map.is_fold_candidate(buffer_line) {
-                let is_folded = state.display_map.is_folded_at(buffer_line);
-                infos.push(FoldInfo {
-                    buffer_line,
-                    is_folded,
-                    display_row: buffer_line,
-                    offset_y,
-                });
-            }
-
-            offset_y += line.wrapped_lines.len() * last_layout.line_height;
-        }
-
-        Some(infos)
-    }
-
-    /// Build one fold icon: a custom renderer when configured, otherwise the
-    /// default chevron canvas, wrapped in a clickable fixed-size container.
-    fn fold_icon_element(&self, ix: usize, info: &FoldInfo, cx: &mut App) -> AnyElement {
-        let child = self
-            .state
-            .read(cx)
-            .editor_style
-            .fold_icon_renderer
-            .as_ref()
-            .map(|render| render(ix, info.is_folded))
-            .unwrap_or_else(|| {
-                let (path, svg) = if info.is_folded {
-                    ("input-fold-chevron-right", FOLD_CHEVRON_RIGHT_SVG)
-                } else {
-                    ("input-fold-chevron-down", FOLD_CHEVRON_DOWN_SVG)
-                };
-                gpui::canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, cx| {
-                        let color = window.text_style().color;
-                        let _ = window.paint_svg(
-                            bounds,
-                            path.into(),
-                            Some(svg),
-                            gpui::TransformationMatrix::default(),
-                            color,
-                            cx,
-                        );
-                    },
-                )
-                .size(FOLD_ICON_WIDTH)
-                .into_any_element()
-            });
-
-        gpui::div()
-            .id(("fold", ix))
-            .size(FOLD_ICON_WIDTH)
-            .child(child)
-            .on_mouse_down(MouseButton::Left, {
-                let state = self.state.clone();
-                let buffer_line = info.buffer_line;
-                move |_, _: &mut Window, cx: &mut App| {
-                    cx.stop_propagation();
-
-                    state.update(cx, |state, cx| {
-                        state.display_map.toggle_fold(buffer_line);
-                        cx.notify();
-                    });
-                }
-            })
-            .into_any_element()
-    }
-
-    /// Paint fold icons using prepaint hitboxes.
-    ///
-    /// This handles:
-    /// - Rendering fold icons (chevron-right for folded, chevron-down for expanded)
-    /// - Mouse click handling to toggle fold state
-    /// - Cursor style changes on hover
-    /// - Only show icon on hover or for current line
-    fn paint_fold_icons(
-        &mut self,
-        fold_icon_layout: &mut FoldIconLayout,
-        current_row: Option<usize>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let is_hovered = fold_icon_layout.line_number_hitbox.is_hovered(window);
-        for (display_row, is_folded, icon) in fold_icon_layout.icons.iter_mut() {
-            let is_current_line = current_row == Some(*display_row);
-
-            if !is_hovered && !is_current_line && !*is_folded {
-                continue;
-            }
-
-            icon.paint(window, cx);
-        }
+        (None, vec![])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1916,9 +1487,8 @@ impl<M: InputModeKind> TextElement<M> {
         window: &mut Window,
         cx: &App,
     ) -> (Vec<(Range<usize>, Hsla)>, Pixels) {
-        let document_colors = state
-            .extras
-            .document_color_swatches(&display.text, &last_layout.visible_range);
+        // 文档颜色已删：无色块。
+        let document_colors: Vec<(Range<usize>, Hsla)> = vec![];
 
         // Create shaped lines for whitespace indicators before layout
         let whitespace_indicators = Self::layout_whitespace_indicators(
@@ -2029,98 +1599,13 @@ impl<M: InputModeKind> TextElement<M> {
     /// First usize is the offset of skipped.
     fn highlight_lines(
         &mut self,
-        visible_buffer_lines: &[usize],
+        _visible_buffer_lines: &[usize],
         _visible_top: Pixels,
-        visible_byte_range: Range<usize>,
-        cx: &mut App,
+        _visible_byte_range: Range<usize>,
+        _cx: &mut App,
     ) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
-        let state = self.state.read(cx);
-        let text = &state.text;
-        let is_multi_line = state.is_multi_line();
-
-        let (mut highlighter, diagnostics) = match &state.mode {
-            LayoutMode::CodeEditor {
-                highlighter,
-                diagnostics,
-                ..
-            } => (highlighter.borrow_mut(), diagnostics),
-            _ => {
-                return (!state.masked)
-                    .then(|| {
-                        compose_decoration_collections(
-                            Vec::new(),
-                            state.extras.decoration_layers(),
-                            visible_byte_range,
-                        )
-                    })
-                    .flatten();
-            }
-        };
-        let Some(highlighter) = highlighter.as_mut() else {
-            return (!state.masked)
-                .then(|| {
-                    compose_decoration_collections(
-                        Vec::new(),
-                        state.extras.decoration_layers(),
-                        visible_byte_range,
-                    )
-                })
-                .flatten();
-        };
-
-        let (mut styles, group_ranges) = highlight_visible_ranges(
-            highlighter.as_ref(),
-            text,
-            visible_buffer_lines,
-            is_multi_line,
-            state.editor_style.highlight_styles.as_ref(),
-        );
-
-        let diagnostic_styles: Vec<_> = diagnostics
-            .range(visible_byte_range.clone())
-            .map(|entry| {
-                (
-                    entry.range.clone(),
-                    diagnostic_highlight_style(entry.severity, state.editor_style.diagnostics),
-                )
-            })
-            .collect();
-
-        // Range semantic tokens, resolved from the LSP provider's cached
-        // result through the active highlight theme so it shares the same
-        // colour vocabulary as the tree-sitter path. Empty Vec when no
-        // provider is set, so `combine_highlights` short-circuits.
-        let custom_styles = state.extras.semantic_token_styles(
-            text,
-            &visible_byte_range,
-            state.editor_style.highlight_styles.as_ref(),
-        );
-
-        // hover definition style
-        if let Some(hover_style) = M::hover_definition_style(self.state.read(cx), cx) {
-            styles.push(hover_style);
-        }
-
-        // Compose tree-sitter, semantic, application, then diagnostic styles.
-        styles = gpui::combine_highlights(custom_styles, styles).collect();
-        if !state.masked {
-            styles = compose_decoration_collections(
-                styles,
-                state.extras.decoration_layers(),
-                visible_byte_range.clone(),
-            )
-            .unwrap_or_default();
-        }
-        styles = gpui::combine_highlights(diagnostic_styles, styles).collect();
-
-        // Some sources reach outside the flushed groups — a diagnostic
-        // straddling the viewport edge, or any range inside a folded region —
-        // which would inject extra bytes into the runs coordinate space and
-        // shift every later run boundary (see `layout_lines`). Clip the
-        // composed styles back to the groups.
-        styles = clip_styles_to_ranges(styles, &group_ranges);
-
-        Some(styles)
+        // 高亮/诊断/装饰已删：纯文本无附加样式。
+        None
     }
 }
 
@@ -2144,8 +1629,6 @@ pub(super) struct PrepaintState {
     hover_definition_hitbox: Option<Hitbox>,
     indent_guides_path: Option<Path>,
     bounds: Bounds<Pixels>,
-    /// Fold icon layout data
-    fold_icon_layout: FoldIconLayout,
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
@@ -2298,7 +1781,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
         // Fold icons and their hitboxes must use this value so they stay fixed in the gutter
         // regardless of horizontal scroll position.
         let input_bounds = bounds;
-        let original_x = bounds.origin.x;
         let overlays = self.layout_overlays(
             &mut last_layout,
             &mut bounds,
@@ -2313,8 +1795,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             Self::shape_line_numbers(state, &last_layout, overlays.current_row, &display, window);
 
         let hover_definition_hitbox = M::hover_definition_hitbox(state, window, cx);
-        let indent_guides_path =
-            self.layout_indent_guides(state, &bounds, &last_layout, &display.text_style, window);
+        let indent_guides_path: Option<Path> = None;
         Self::publish_scrollbar_snapshot(
             state,
             input_bounds,
@@ -2322,8 +1803,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
             scroll_size,
             overlays.cursor_scroll_offset,
         );
-        let fold_icon_layout =
-            self.layout_fold_icons(original_x, &bounds, &last_layout, window, cx);
 
         PrepaintState {
             bounds,
@@ -2339,7 +1818,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
             hover_definition_hitbox,
             document_color_paths: overlays.document_color_paths,
             indent_guides_path,
-            fold_icon_layout,
             ghost_first_line,
             ghost_lines,
             ghost_lines_height,
@@ -2356,14 +1834,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, show_cursor, disabled, selected_range, editor_style, editor_paddings) = {
+        let (focus_handle, show_cursor, disabled, selected_range, editor_paddings) = {
             let state = self.state.read(cx);
             (
                 state.focus_handle.clone(),
                 state.show_cursor(window, cx),
                 state.disabled,
                 state.selected_range,
-                state.editor_style.clone(),
                 state.editor_paddings,
             )
         };
@@ -2378,7 +1855,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         // Paint multi line text
         let text_align = prepaint.last_layout.text_align;
-        let colors = PaintColors::new(&editor_style, disabled);
+        let colors = PaintColors::new(disabled);
         let geometry = PaintGeometry {
             input_bounds,
             bounds,
@@ -2401,11 +1878,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         // Paint indent guides
         if let Some(path) = prepaint.indent_guides_path.take() {
-            window.paint_path(path, editor_style.border.opacity(0.85));
+            window.paint_path(path, window.text_style().color.opacity(0.2));
         }
 
         // Paint selections
-        paint_selection_highlights(prepaint, &editor_style, window);
+        paint_selection_highlights(prepaint, window);
 
         // Paint document colors
         paint_document_colors(prepaint, disabled, window);
@@ -2414,18 +1891,10 @@ impl<M: InputModeKind> Element for TextElement<M> {
         let cursor_row_y = paint_text_and_ghost_lines(prepaint, &geometry, &colors, window, cx);
 
         // Paint blinking cursor
-        paint_cursor(prepaint, &editor_style, focused, show_cursor, window);
+        paint_cursor(prepaint, focused, show_cursor, window);
 
         // Paint line numbers
         paint_line_numbers(prepaint, &geometry, &colors, editor_paddings, window, cx);
-
-        // Paint fold icons (only visible on hover or for current line)
-        self.paint_fold_icons(
-            &mut prepaint.fold_icon_layout,
-            prepaint.current_row,
-            window,
-            cx,
-        );
 
         self.update_painted_state(prepaint, input_bounds, selected_range, cx);
 
@@ -2493,20 +1962,11 @@ struct PaintColors {
 }
 
 impl PaintColors {
-    fn new(editor_style: &InputEditorStyle, disabled: bool) -> Self {
-        let active_line_color = editor_style
-            .editor_active_line
-            .map(|color| if disabled { color.opacity(0.5) } else { color });
-        let editor_background = if disabled {
-            editor_style.background.opacity(0.5)
-        } else {
-            editor_style.background
-        };
-
+    fn new(_disabled: bool) -> Self {
         Self {
-            active_line_color,
-            editor_background,
-            gutter_background: editor_style.editor_gutter_background,
+            active_line_color: None,
+            editor_background: Hsla::transparent_black(),
+            gutter_background: None,
         }
     }
 }
@@ -2602,29 +2062,26 @@ fn paint_glyph_backgrounds(
 }
 
 /// Paint search matches, the selection, and the hover highlight.
-fn paint_selection_highlights(
-    prepaint: &mut PrepaintState,
-    editor_style: &InputEditorStyle,
-    window: &mut Window,
-) {
+fn paint_selection_highlights(prepaint: &mut PrepaintState, window: &mut Window) {
     if !window.is_window_active() {
         return;
     }
 
+    let selection = window.text_style().color.opacity(0.2);
     let secondary_selection = Hsla {
         s: 0.1,
-        ..editor_style.selection
+        ..selection
     };
     for (path, is_active) in prepaint.search_match_paths.iter() {
         window.paint_path(path.clone(), secondary_selection);
 
         if *is_active {
-            window.paint_path(path.clone(), editor_style.selection);
+            window.paint_path(path.clone(), selection);
         }
     }
 
     if let Some(path) = prepaint.selection_path.take() {
-        window.paint_path(path, editor_style.selection);
+        window.paint_path(path, selection);
     }
 
     // Paint hover highlight
@@ -2722,18 +2179,12 @@ fn paint_text_and_ghost_lines(
 }
 
 /// Paint the blinking cursor when the editor is focused.
-fn paint_cursor(
-    prepaint: &PrepaintState,
-    editor_style: &InputEditorStyle,
-    focused: bool,
-    show_cursor: bool,
-    window: &mut Window,
-) {
+fn paint_cursor(prepaint: &PrepaintState, focused: bool, show_cursor: bool, window: &mut Window) {
     if focused
         && show_cursor
         && let Some(cursor_bounds) = prepaint.cursor_bounds_with_scroll()
     {
-        window.paint_quad(fill(cursor_bounds, editor_style.caret));
+        window.paint_quad(fill(cursor_bounds, window.text_style().color));
     }
 }
 
@@ -2893,34 +2344,6 @@ pub(super) fn runs_for_range(
         }
 
         cursor = run_end;
-    }
-
-    result
-}
-
-/// Clip sorted `styles` to the sorted, disjoint `ranges`, splitting styles
-/// that span several ranges and dropping coverage in the gaps between them.
-fn clip_styles_to_ranges(
-    styles: Vec<(Range<usize>, HighlightStyle)>,
-    ranges: &[Range<usize>],
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut result = Vec::with_capacity(styles.len());
-    let mut range_ix = 0;
-
-    for (style_range, style) in styles {
-        while range_ix < ranges.len() && ranges[range_ix].end <= style_range.start {
-            range_ix += 1;
-        }
-
-        let mut ix = range_ix;
-        while ix < ranges.len() && ranges[ix].start < style_range.end {
-            let start = style_range.start.max(ranges[ix].start);
-            let end = style_range.end.min(ranges[ix].end);
-            if start < end {
-                result.push((start..end, style));
-            }
-            ix += 1;
-        }
     }
 
     result
@@ -3136,72 +2559,6 @@ fn split_runs_by_bg_segments(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_plain_text_decorations_include_unstyled_gaps() {
-        let decoration = HighlightStyle {
-            background_color: Some(gpui::red()),
-            ..Default::default()
-        };
-        let styles = compose_decorations(Vec::new(), [(2..5, decoration)], 0..10).unwrap();
-
-        assert_eq!(
-            styles
-                .iter()
-                .map(|(range, _)| range.clone())
-                .collect::<Vec<_>>(),
-            vec![0..2, 2..5, 5..10]
-        );
-        assert_eq!(styles[0].1, HighlightStyle::default());
-        assert_eq!(styles[1].1.background_color, Some(gpui::red()));
-        assert_eq!(styles[2].1, HighlightStyle::default());
-    }
-
-    #[test]
-    fn test_first_decoration_collection_has_precedence() {
-        let first = [TextDecoration::new(
-            0..4,
-            HighlightStyle {
-                background_color: Some(gpui::red()),
-                ..Default::default()
-            },
-        )];
-        let second = [TextDecoration::new(
-            0..4,
-            HighlightStyle {
-                background_color: Some(gpui::blue()),
-                ..Default::default()
-            },
-        )];
-
-        let styles =
-            compose_decoration_collections(Vec::new(), [&first[..], &second[..]], 0..4).unwrap();
-
-        assert_eq!(styles.len(), 1);
-        assert_eq!(styles[0].1.background_color, Some(gpui::red()));
-    }
-
-    #[test]
-    fn test_decorations_override_syntax_highlights() {
-        let syntax = vec![(
-            0..8,
-            HighlightStyle {
-                color: Some(gpui::blue()),
-                ..Default::default()
-            },
-        )];
-        let decoration = HighlightStyle {
-            color: Some(gpui::red()),
-            font_style: Some(gpui::FontStyle::Italic),
-            ..Default::default()
-        };
-
-        let styles = compose_decorations(syntax, [(2..6, decoration)], 0..8).unwrap();
-
-        assert_eq!(styles[1].0, 2..6);
-        assert_eq!(styles[1].1.color, Some(gpui::red()));
-        assert_eq!(styles[1].1.font_style, Some(gpui::FontStyle::Italic));
-    }
 
     #[test]
     fn test_editor_scrollbar_layout_uses_current_scroll_size() {
@@ -3501,47 +2858,6 @@ mod tests {
         // Undershooting runs keep the shortfall (the tail is left unshaped,
         // matching `runs_for_range` clipping).
         assert_eq!(align_runs_to_char_boundaries(text, &runs(&[3, 3])), None);
-    }
-
-    #[test]
-    fn test_clip_styles_to_ranges() {
-        let style = HighlightStyle::default();
-        let styles = vec![(0..4, style), (4..10, style), (12..20, style)];
-
-        // Ranges with a gap (a folded region) drop the gap coverage and split
-        // styles that span a range edge.
-        let clipped = clip_styles_to_ranges(styles.clone(), &[2..6, 14..18]);
-        assert_eq!(
-            clipped
-                .iter()
-                .map(|(range, _)| range.clone())
-                .collect::<Vec<_>>(),
-            vec![2..4, 4..6, 14..18]
-        );
-
-        // Styles fully inside the ranges are unchanged.
-        // 单区间切片是刻意构造的边界用例：验证单可见区直通不断裂。
-        #[allow(clippy::single_range_in_vec_init)]
-        let clipped = clip_styles_to_ranges(styles.clone(), &[0..20]);
-        assert_eq!(
-            clipped
-                .iter()
-                .map(|(range, _)| range.clone())
-                .collect::<Vec<_>>(),
-            vec![0..4, 4..10, 12..20]
-        );
-
-        // A single style spanning several ranges splits into one piece per range.
-        let clipped = clip_styles_to_ranges(vec![(0..30, style)], &[5..10, 20..25]);
-        assert_eq!(
-            clipped
-                .iter()
-                .map(|(range, _)| range.clone())
-                .collect::<Vec<_>>(),
-            vec![5..10, 20..25]
-        );
-
-        assert!(clip_styles_to_ranges(styles, &[]).is_empty());
     }
 
     #[test]
