@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// Parses `--numstat -z` output where each record is `added<TAB>deleted<TAB>path`
 /// and renames are encoded as an empty `path` followed by `old` and `new` NUL records.
@@ -71,6 +72,49 @@ pub fn parse_count(value: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
+/// 新增文件（未追踪）的行数统计：空文件为 0，非空按 `\n` 个数 +（末尾非 `\n` 则 +1）。
+/// 例：`a\n`→1，`a\nb\nc`→3，`a`→1。
+/// 前 8KB 含 NUL 按二进制计 0，与 `numstat` 的 `- -`→0 口径一致。
+pub fn count_new_file_lines(bytes: &[u8]) -> usize {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let head = &bytes[..bytes.len().min(8192)];
+    if head.contains(&0) {
+        return 0;
+    }
+    let mut lines = bytes.iter().filter(|&&byte| byte == b'\n').count();
+    if bytes[bytes.len() - 1] != b'\n' {
+        lines += 1;
+    }
+    lines
+}
+
+/// 读未追踪文件并计入新增行数：读失败、目录、坏 symlink 一律按 0 计，不抛错。
+/// ponytail: 一次 `fs::read` 后内存计数，不另起 git 进程；14 个小文件场景下最省，
+/// 大文件也不设上限，保持口径简单可预测。
+pub fn untracked_file_insertions(cwd: &Path, raw_path: &[u8]) -> usize {
+    let full = join_raw_path(cwd, raw_path);
+    let Ok(bytes) = std::fs::read(&full) else {
+        return 0;
+    };
+    count_new_file_lines(&bytes)
+}
+
+/// 原始字节 join `cwd`：展示才 lossy，不同非 UTF-8 文件名不合流，与 `scan.rs` 一致。
+fn join_raw_path(cwd: &Path, raw_path: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        cwd.join(OsStr::from_bytes(raw_path))
+    }
+    #[cfg(not(unix))]
+    {
+        cwd.join(String::from_utf8_lossy(raw_path).as_ref())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +142,44 @@ mod tests {
         assert_eq!(map.len(), 2);
         assert_eq!(map.get(b"a\xff".as_slice()), Some(&(2, 1)));
         assert_eq!(map.get(b"a\xfe".as_slice()), Some(&(3, 4)));
+    }
+
+    #[test]
+    fn counts_new_file_lines() {
+        assert_eq!(count_new_file_lines(b""), 0);
+        assert_eq!(count_new_file_lines(b"a\n"), 1);
+        assert_eq!(count_new_file_lines(b"a\nb\nc"), 3);
+        assert_eq!(count_new_file_lines(b"a"), 1);
+        assert_eq!(count_new_file_lines(b"x\ny\nz\n"), 3);
+    }
+
+    #[test]
+    fn binary_prefix_counts_as_zero() {
+        let mut bytes = vec![b'a', b'\n', 0, b'b', b'\n'];
+        assert_eq!(count_new_file_lines(&bytes), 0);
+        bytes = vec![0; 10];
+        assert_eq!(count_new_file_lines(&bytes), 0);
+    }
+
+    #[test]
+    fn missing_file_counts_as_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(untracked_file_insertions(dir.path(), b"nope.txt"), 0);
+    }
+
+    #[test]
+    fn directory_and_empty_file_count_as_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        assert_eq!(untracked_file_insertions(dir.path(), b"sub"), 0);
+        std::fs::write(dir.path().join("empty.txt"), b"").unwrap();
+        assert_eq!(untracked_file_insertions(dir.path(), b"empty.txt"), 0);
+    }
+
+    #[test]
+    fn file_without_trailing_newline_counts_last_line() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"a\nb\nc").unwrap();
+        assert_eq!(untracked_file_insertions(dir.path(), b"a.txt"), 3);
     }
 }

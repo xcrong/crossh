@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::git::command::git_output;
-use crate::git::numstat::numstat_map;
+use crate::git::numstat::{numstat_map, untracked_file_insertions};
 use crate::git::types::{ChangeScan, ChangeStatus, FileChange, GitError};
 use crate::git_status::parse_status;
 
@@ -23,6 +23,7 @@ pub fn scan_changes(cwd: &Path) -> Result<ChangeScan, GitError> {
     let working_counts = numstat_map(&git_output(cwd, &["diff", "--numstat", "-z"])?);
 
     let mut changes = Vec::new();
+    let mut untracked_insertions = 0;
     let records = output.split(|byte| *byte == 0).collect::<Vec<_>>();
     let mut index = 0;
     while index < records.len() {
@@ -43,12 +44,16 @@ pub fn scan_changes(cwd: &Path) -> Result<ChangeScan, GitError> {
             ),
             Some(b'u') => {
                 if let Some((_, path)) = split_after_spaces(record, 10) {
-                    push_plain_change(path, ChangeStatus::Conflict, &mut changes);
+                    push_plain_change(path, ChangeStatus::Conflict, 0, &mut changes);
                 }
             }
             Some(b'?') => {
                 if let Some(space) = record.iter().position(|byte| *byte == b' ') {
-                    push_plain_change(&record[space + 1..], ChangeStatus::Untracked, &mut changes);
+                    let raw_path = &record[space + 1..];
+                    // ponytail: 未追踪无 `numstat`，直接读文件计新增行，一次 `fs::read` 不另起进程。
+                    let lines = untracked_file_insertions(cwd, raw_path);
+                    untracked_insertions += lines;
+                    push_plain_change(raw_path, ChangeStatus::Untracked, lines, &mut changes);
                 }
             }
             _ => {}
@@ -57,22 +62,24 @@ pub fn scan_changes(cwd: &Path) -> Result<ChangeScan, GitError> {
 
     changes.sort_by_key(|entry| (!entry.staged, entry.status.rank(), entry.path.clone()));
     let mut status = parse_status(&output);
-    // 行数摘要直接复用本轮已取到的两份 `numstat`，不另起 git 进程；
-    // 未追踪/冲突文件无行数（`push_plain_change` 为 0），与状态栏口径一致。
+    // 行数摘要：已追踪 `numstat`（暂存 + 未暂存）+ 未追踪文件新增行数，不另起 git 进程；
+    // 冲突文件无行数（0），与状态栏口径一致。
     if let Some(status) = status.as_mut() {
-        let (insertions, deletions) = line_totals(&staged_counts, &working_counts);
+        let (insertions, deletions) =
+            line_totals(&staged_counts, &working_counts, untracked_insertions);
         status.insertions = insertions;
         status.deletions = deletions;
     }
     Ok(ChangeScan { changes, status })
 }
 
-/// 两份 `numstat` 映射的行数求和（已暂存 + 未暂存）。
+/// 已追踪 `numstat` 求和（已暂存 + 未暂存）再加未追踪文件新增行数。
 fn line_totals(
     staged: &HashMap<Vec<u8>, (usize, usize)>,
     working: &HashMap<Vec<u8>, (usize, usize)>,
+    untracked_insertions: usize,
 ) -> (usize, usize) {
-    let mut insertions = 0;
+    let mut insertions = untracked_insertions;
     let mut deletions = 0;
     for (_, (added, removed)) in staged.iter().chain(working.iter()) {
         insertions += added;
@@ -135,14 +142,19 @@ fn parse_change_record(
     }
 }
 
-/// 追加一条无 diff 统计的未暂存变更。
-fn push_plain_change(path: &[u8], status: ChangeStatus, changes: &mut Vec<FileChange>) {
+/// 追加一条无 diff 统计的变更：未追踪带实计新增行，冲突为 0。
+fn push_plain_change(
+    path: &[u8],
+    status: ChangeStatus,
+    insertions: usize,
+    changes: &mut Vec<FileChange>,
+) {
     changes.push(FileChange {
         path: String::from_utf8_lossy(path).into_owned(),
         orig_path: None,
         status,
         staged: false,
-        insertions: 0,
+        insertions,
         deletions: 0,
     });
 }
@@ -187,5 +199,52 @@ fn file_change(
         staged,
         insertions,
         deletions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_totals_include_untracked() {
+        let mut staged = HashMap::new();
+        staged.insert(b"a.txt".to_vec(), (2, 1));
+        let working = HashMap::new();
+        assert_eq!(line_totals(&staged, &working, 0), (2, 1));
+        assert_eq!(line_totals(&staged, &working, 3), (5, 1));
+    }
+
+    #[test]
+    fn scan_counts_untracked_lines_in_entries_and_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@t"]);
+        run(&["config", "user.name", "t"]);
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-qm", "init"]);
+        std::fs::write(dir.path().join("a.txt"), "one\nTWO\nfour\n").unwrap();
+        // 未追踪 3 行应计入每文件与总数。
+        std::fs::write(dir.path().join("new.txt"), "x\ny\nz\n").unwrap();
+
+        let scan = scan_changes(dir.path()).expect("scan");
+        let untracked = scan
+            .changes
+            .iter()
+            .find(|entry| entry.path == "new.txt")
+            .expect("untracked entry");
+        assert_eq!((untracked.insertions, untracked.deletions), (3, 0));
+        let status = scan.status.expect("status");
+        assert_eq!((status.insertions, status.deletions), (5, 1));
     }
 }

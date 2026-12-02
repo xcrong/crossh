@@ -317,7 +317,7 @@ impl GitWindow {
             ) {
                 branch = branch.child(metric);
             }
-            // 总变更行数摘要：随本轮 `scan_changes` 的 `numstat` 求和而来，不另起进程；
+            // 总变更行数摘要：随本轮 `scan_changes` 的已追踪 `numstat` + 未追踪行数而来，不另起进程；
             // 为 0 时隐藏，单标签不断行。
             if let Some(lines) = git_line_metric(status.insertions, status.deletions) {
                 branch = branch.child(lines);

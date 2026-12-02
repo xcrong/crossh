@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use crate::git::command::try_git_output;
-use crate::git::numstat::numstat_map;
+use crate::git::numstat::{numstat_map, untracked_file_insertions};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitStatus {
@@ -21,9 +21,9 @@ pub struct GitStatus {
     pub modified: usize,
     pub untracked: usize,
     pub conflicts: usize,
-    /// 已追踪文件的新增总行数（暂存 + 未暂存 `numstat` 求和）。
+    /// 已追踪文件的新增总行数（暂存 + 未暂存 `numstat` 求和 + 未追踪文件新增行）。
     pub insertions: usize,
-    /// 已追踪文件的删除总行数（暂存 + 未暂存 `numstat` 求和）。
+    /// 已追踪文件的删除总行数（暂存 + 未暂存 `numstat` 求和，未追踪无删除）。
     pub deletions: usize,
 }
 
@@ -45,19 +45,20 @@ pub fn inspect(cwd: &Path) -> Option<GitStatus> {
         ],
     )?;
     let mut status = parse_status(&output)?;
-    // 行数摘要复用 Git 窗口的 `numstat` 口径：已暂存 + 未暂存求和；
-    // 未追踪/冲突文件无 `numstat` 行（`scan.rs` 里为 0），此处同样不计。
+    // 行数摘要：已追踪 `numstat`（已暂存 + 未暂存）+ 未追踪文件新增行；
+    // 冲突文件无行数，与 Git 窗口口径一致。
     // 后台刷新节拍内与 `porcelain` 一起取，不在渲染时每帧跑。
-    let (insertions, deletions) = diff_line_totals(cwd);
+    let (insertions, deletions) = diff_line_totals(cwd, &output);
     status.insertions = insertions;
     status.deletions = deletions;
     Some(status)
 }
 
-/// 已暂存 `diff --cached --numstat` 与未暂存 `diff --numstat` 的行数求和。
+/// 已追踪 `diff --cached --numstat` 与 `diff --numstat` 求和，再加未追踪文件新增行。
 /// 任一失败按 0 计（`try_git_output` 返回 `None`），不让行数缺失拖累分支状态。
-fn diff_line_totals(cwd: &Path) -> (usize, usize) {
-    let mut insertions = 0;
+/// ponytail: 未追踪直接读文件计行，不另起 git 进程，一次 `fs::read` 后内存计数。
+fn diff_line_totals(cwd: &Path, status_output: &[u8]) -> (usize, usize) {
+    let mut insertions = untracked_insertions(cwd, status_output);
     let mut deletions = 0;
     for args in [
         &["diff", "--cached", "--numstat", "-z"][..],
@@ -74,6 +75,24 @@ fn diff_line_totals(cwd: &Path) -> (usize, usize) {
     (insertions, deletions)
 }
 
+/// 从 `porcelain -z` 输出里取 `?` 路径，逐文件读行数求和。
+fn untracked_insertions(cwd: &Path, status_output: &[u8]) -> usize {
+    status_output
+        .split(|byte| *byte == 0)
+        .filter_map(|record| {
+            if record.first() == Some(&b'?') {
+                record
+                    .iter()
+                    .position(|byte| *byte == b' ')
+                    .map(|space| &record[space + 1..])
+            } else {
+                None
+            }
+        })
+        .map(|raw_path| untracked_file_insertions(cwd, raw_path))
+        .sum()
+}
+
 /// 取短 hash：仅接受十六进制 oid，`(initial)` 等占位直接丢弃。
 fn short_oid(oid: &str) -> Option<&str> {
     (oid.len() >= 7 && oid.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| &oid[..7])
@@ -81,7 +100,7 @@ fn short_oid(oid: &str) -> Option<&str> {
 
 /// 解析 `git status --porcelain=v2 --branch -z` 输出。
 /// 只填文件计数与分支；行数摘要（`insertions`/`deletions`）由 `inspect`/`scan_changes`
-/// 从 `numstat` 另行补齐，此处保持 0。
+/// 从已追踪 `numstat` + 未追踪文件行数另行补齐，此处保持 0。
 pub fn parse_status(output: &[u8]) -> Option<GitStatus> {
     let mut status = GitStatus::default();
     let mut oid = None;
@@ -169,7 +188,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.txt\0\
         assert_eq!(status.untracked, 1);
         assert_eq!(status.conflicts, 1);
         assert!(!status.is_clean());
-        // 纯 `porcelain` 解析不行数：由 `inspect`/`scan_changes` 从 `numstat` 补齐。
+        // 纯 `porcelain` 解析不行数：由 `inspect`/`scan_changes` 从已追踪 `numstat` + 未追踪行数补齐。
         assert_eq!((status.insertions, status.deletions), (0, 0));
     }
 
@@ -220,7 +239,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.txt\0\
     }
 
     #[test]
-    fn inspect_sums_tracked_lines_and_skips_untracked() {
+    fn inspect_sums_tracked_lines_and_untracked() {
         let dir = tempfile::tempdir().unwrap();
         let run = |args: &[&str]| {
             let output = std::process::Command::new("git")
@@ -239,12 +258,12 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.txt\0\
         run(&["commit", "-qm", "init"]);
         // 已追踪文件改 1 删 1 加 1：deletions=1（two→TWO）、insertions=2（TWO、four）。
         std::fs::write(dir.path().join("a.txt"), "one\nTWO\nfour\n").unwrap();
-        // 未追踪文件不计行数（与 Git 窗口每文件口径一致）。
+        // 未追踪 3 行计入新增（与 Git 窗口每文件口径一致）。
         std::fs::write(dir.path().join("new.txt"), "x\ny\nz\n").unwrap();
 
         let status = inspect(dir.path()).expect("git status");
         assert_eq!(status.modified, 1);
         assert_eq!(status.untracked, 1);
-        assert_eq!((status.insertions, status.deletions), (2, 1));
+        assert_eq!((status.insertions, status.deletions), (5, 1));
     }
 }

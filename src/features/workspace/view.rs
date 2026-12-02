@@ -1027,7 +1027,7 @@ fn render_git_status(
         git = git.child(metric);
     }
     // 总变更行数摘要：`GitStatus` 后台刷新时已随 `porcelain` 取好，此处只读渲染；
-    // 为 0（干净或仅未追踪文件）时隐藏，不断行、不挤占分支。
+    // 为 0（干净）时隐藏，不断行、不挤占分支。
     if let Some(lines) = git_line_metric(status.insertions, status.deletions) {
         git = git.child(lines);
     }

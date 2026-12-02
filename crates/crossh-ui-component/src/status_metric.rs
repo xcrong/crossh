@@ -80,8 +80,8 @@ pub fn git_status_metrics(
 }
 
 /// 总变更行数摘要 `+N -M` 的唯一渲染入口，随 `git_status_metrics` 追加使用。
-/// 口径与 Git 窗口每文件 `insertions`/`deletions` 一致：只计已追踪文件的
-/// `numstat` 求和，未追踪/冲突文件为 0；均为 0 时返回 `None`（隐藏），
+/// 口径与 Git 窗口每文件 `insertions`/`deletions` 一致：已追踪 `numstat` 求和
+/// 加未追踪文件新增行，冲突文件为 0；均为 0 时返回 `None`（隐藏），
 /// 与其他计数为 0 时隐藏的风格一致。单标签不断行（`flex_shrink_0`），
 /// 窄窗口下不挤占分支名。
 pub fn git_line_metric(insertions: usize, deletions: usize) -> Option<StatusMetric> {
