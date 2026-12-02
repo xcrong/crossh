@@ -76,7 +76,7 @@
 - Documentation-only, formatting, or single-file mechanical refactors do not require a test run; rely on `cargo fmt --check` / `cargo clippy` / `scripts/check-architecture.sh` instead.
 - When a full green suite is required as a hard gate, treat that as an explicit exception and state the reason when running it.
 - For any Rust change, run `cargo fmt --all -- --check` before commit (same as the CI macos-quality Format check). Do not substitute `cargo fmt -p <crate>` — CI checks `--all`.
-- No `rust-toolchain.toml` is pinned; CI uses latest stable (`dtolnay/rust-toolchain@stable`). If local passes but CI fails, sync the toolchain then re-run `cargo fmt`.
+- `rust-toolchain.toml` pins the exact toolchain for the whole repo; rustup auto-redirects every local and CI `cargo`/`rustfmt`/`clippy` call to it, so fmt/clippy output cannot drift. (`dtolnay/rust-toolchain@stable` only pre-installs; the file is the source of truth.) Bump by editing `channel`, then re-run `cargo fmt --all` plus the full gates.
 
 ## Local Workspace and Platform Responsibility
 
