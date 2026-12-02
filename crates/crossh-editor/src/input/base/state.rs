@@ -3308,7 +3308,8 @@ mod tests {
         });
 
         // And the user can edit again after leaving the readonly mode.
-        // The caret is at the start, because `set_value` has reset the selection.
+        // Single-line `set_value` parks the caret at the end (HTML `<input>`
+        // behaviour, see `reset_selection`), so the edit lands after "changed".
         cx.update(|window, cx| {
             input.update(cx, |state, cx| {
                 state.set_readonly(false, cx);
@@ -3318,7 +3319,7 @@ mod tests {
         cx.update(|_, cx| {
             input.read_with(cx, |state, _| {
                 assert!(state.is_editable());
-                assert_eq!(state.value(), "!changed");
+                assert_eq!(state.value(), "changed!");
             });
         });
     }
