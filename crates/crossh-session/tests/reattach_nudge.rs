@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 
 use crossh_session::feed::FeedState;
 use crossh_session::protocol::{MessageKind, decode_frame, encode_frame};
-use crossh_session::session::{
-    REDRAW_NUDGE_COOLDOWN, REPLAY_LIMIT_BYTES, foreground_command_running,
-};
+use crossh_session::session::{REDRAW_NUDGE_COOLDOWN, REPLAY_LIMIT_BYTES};
 use crossh_session::workspace::TermSize;
 
 /// 首画已丢且带分段的 feed：默认尺寸段被挤掉首画后，又封一段新几何。
@@ -190,6 +188,7 @@ fn windows_never_nudges_only_replays() {
 #[cfg(not(windows))]
 #[test]
 fn non_windows_without_foreground_matches_windows_quiet() {
+    use crossh_session::session::foreground_command_running;
     // `None`/非法值一律按无前台处理（Windows 探针恒 `None` 走同一分支）。
     assert!(!foreground_command_running(None, Some(1234)));
     assert!(!foreground_command_running(Some(100), Some(100)));
