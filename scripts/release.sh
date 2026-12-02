@@ -122,6 +122,11 @@ ensure_versions_match
 echo "==> sync Cargo.lock"
 cargo check --workspace
 
+echo "==> quality gates (fmt / architecture / clippy)"
+scripts/check-architecture.sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings --force-warn clippy::too_many_lines
+
 check_worktree_paths
 git diff --check
 
