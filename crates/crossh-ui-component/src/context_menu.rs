@@ -18,12 +18,16 @@ use gpui::{
 pub const CONTEXT_MENU_WIDTH: f32 = 216.0;
 /// 单个菜单项高度。
 const ITEM_HEIGHT: f32 = 28.0;
-/// 分隔线行高。
-const SEPARATOR_HEIGHT: f32 = 8.0;
+/// 分隔线实际行高：1px 线 + my_1 上下各 4px。
+const SEPARATOR_HEIGHT: f32 = 9.0;
 /// 分组标题高度。
 const SECTION_HEADER_HEIGHT: f32 = 24.0;
-/// 菜单上下内边距。
+/// 菜单与屏幕边缘的最小距离。
 const MENU_PADDING: f32 = 8.0;
+/// 菜单内部上下内边距：对应渲染侧 `.p_1()`（上下各 4px）。
+const MENU_INNER_PADDING: f32 = 4.0;
+/// 菜单项之间的间隙：对应渲染侧 `.gap_1()`。
+const MENU_GAP: f32 = 4.0;
 
 /// 单个菜单项。
 #[derive(Clone)]
@@ -57,9 +61,14 @@ pub struct ContextMenuState<A> {
     pub entries: Vec<MenuEntry<A>>,
 }
 
-/// 按条目数量估算菜单高度（定位钳制用）。
+/// 按条目数量估算菜单高度（定位钳制用，需与渲染侧 `.p_1()` + `.gap_1()` 对齐，
+/// 否则估小会导致原点偏下、菜单底部溢出且不触发滚动）。
 pub fn estimate_menu_height<A>(entries: &[MenuEntry<A>]) -> f32 {
-    MENU_PADDING * 2.0
+    if entries.is_empty() {
+        return MENU_INNER_PADDING * 2.0;
+    }
+    MENU_INNER_PADDING * 2.0
+        + MENU_GAP * (entries.len() as f32 - 1.0)
         + entries
             .iter()
             .map(|entry| match entry {
@@ -212,7 +221,12 @@ pub fn render_context_menu<A: Clone + 'static, T: 'static>(
 ) -> AnyElement {
     let position = clamp_menu_position(state.position, window, &state.entries);
     let relative = Point::new(position.x - anchor.x, position.y - anchor.y);
-    let max_height = (window.viewport_size().height.as_f32() - MENU_PADDING * 2.0).max(ITEM_HEIGHT);
+    // 最大高度取“整屏留边”与“原点到视口底边留边”的较小值：估算再准也有像素级
+    // 误差，只用整屏高度会导致菜单底部溢出且高度未达上限、不触发滚动。
+    let viewport_height = window.viewport_size().height.as_f32();
+    let full_max = (viewport_height - MENU_PADDING * 2.0).max(ITEM_HEIGHT);
+    let below_space = (viewport_height - position.y.as_f32() - MENU_PADDING).max(ITEM_HEIGHT);
+    let max_height = full_max.min(below_space);
     let on_action = Rc::new(on_action);
     let on_dismiss = Rc::new(on_dismiss);
 
