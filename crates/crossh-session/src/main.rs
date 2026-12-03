@@ -80,6 +80,8 @@ fn new_token() -> String {
         .hash(&mut h);
     std::process::id().hash(&mut h);
     // 读一点系统随机性（失败则退化为哈希链）。
+    // `extra` 仅在 unix 上被写入；Windows 下保持不可变，`cfg_attr` 避免 `-D warnings` 误报。
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut extra = [0u8; 8];
     #[cfg(unix)]
     {
