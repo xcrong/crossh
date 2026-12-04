@@ -12,6 +12,10 @@ failure=0
 # terminal_element.rs is deliberately absent: it is no longer oversized because
 # it was split positionally only (see the split map in its header) into
 # terminal_element_{layout,paint,input}.rs.
+# Near-limit watch (measured 2026-12-04, update on split):
+# - crates/crossh-note/src/lib.rs ~1967 lines, split by schema/query/FTS next.
+# - crates/crossh-git-view/src/window.rs ~1889 lines, keep window to state+assembly.
+# - crates/crossh-note-view/src/window.rs ~1872 lines, push events to session/find_panel.
 size_whitelist='crates/terminal/src/terminal.rs
 crates/terminal/src/alacritty/hyperlinks.rs
 crates/crossh-editor/src/input/base/state.rs
