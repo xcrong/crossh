@@ -18,7 +18,7 @@ use crate::workspace::TermSize;
 pub struct FeedUpdate {
     /// 本批结束时是否有新的 cwd。
     pub cwd: Option<String>,
-    /// 本批结束时的程序状态（`None` 表示清除/未知）。
+    /// 本批程序状态有变化时的新值；无变化时为 `None`，读现值用 `FeedState::program`。
     pub program: Option<ProgramStatus>,
     /// 本批是否改变了任一字段。
     pub changed: bool,
@@ -58,19 +58,19 @@ impl FeedState {
         // 同批记提示符：`133` 残留后续以前台为准（`replayed_at_prompt`）。
         self.prompt.feed(bytes);
         self.seq += bytes.len() as u64;
-        let mut changed = false;
+        let mut program_changed = false;
         for update in self.scanner.feed(bytes) {
             match update {
                 StatusUpdate::Set(status) => {
                     if self.program.as_ref() != Some(&status) {
                         self.program = Some(status);
-                        changed = true;
+                        program_changed = true;
                     }
                 }
                 StatusUpdate::Clear => {
                     if self.program.is_some() {
                         self.program = None;
-                        changed = true;
+                        program_changed = true;
                     }
                 }
                 // 特性探测由客户端 VT 回答（D2 出向通道），服务端忽略。
@@ -79,9 +79,12 @@ impl FeedState {
         }
         let mut update = FeedUpdate {
             cwd: None,
-            program: self.program.clone(),
-            changed,
+            program: None,
+            changed: program_changed,
         };
+        if program_changed {
+            update.program = self.program.clone();
+        }
         if let Some(cwd) = self.osc7.feed(bytes)
             && self.cwd.as_ref() != Some(&cwd)
         {
