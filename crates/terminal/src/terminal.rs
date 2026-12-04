@@ -4112,7 +4112,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "windows"))]
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(crate::terminal_settings::TerminalSettings::default());
