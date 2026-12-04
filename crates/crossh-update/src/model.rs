@@ -187,12 +187,16 @@ pub(crate) fn validate_https_url(value: &str) -> Result<(), ManifestError> {
 }
 
 impl UpdateManifest {
+    fn parsed_version(&self) -> Result<Version, ManifestError> {
+        Version::parse(self.version.trim())
+            .map_err(|_| ManifestError::InvalidVersion(self.version.clone()))
+    }
+
     pub fn validate(&self) -> Result<(), ManifestError> {
         if self.schema != MANIFEST_SCHEMA {
             return Err(ManifestError::UnsupportedSchema(self.schema));
         }
-        Version::parse(self.version.trim())
-            .map_err(|_| ManifestError::InvalidVersion(self.version.clone()))?;
+        self.parsed_version()?;
         if self.notes.len() > MAX_MANIFEST_BYTES {
             return Err(ManifestError::NotesTooLarge);
         }
@@ -210,8 +214,7 @@ impl UpdateManifest {
         current: &Version,
         target: UpdateTarget,
     ) -> Result<Option<UpdateCandidate>, ManifestError> {
-        let version = Version::parse(self.version.trim())
-            .map_err(|_| ManifestError::InvalidVersion(self.version.clone()))?;
+        let version = self.parsed_version()?;
         if version <= *current {
             return Ok(None);
         }
