@@ -43,15 +43,6 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings --force-warn clippy::too_many_lines
 
-      - name: Session tests
-        run: cargo test -p crossh-session
-
-      - name: App tests
-        run: cargo test --bin crossh
-
-      - name: Terminal replay
-        run: cargo test --test terminal_replay
-
       - name: Workspace tests
         run: cargo test --workspace
 
