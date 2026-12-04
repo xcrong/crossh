@@ -105,9 +105,6 @@ incremental = true
 debug = 1
 split-debuginfo = "unpacked"
 
-[profile.dev.package."*"]
-opt-level = "z"
-
 # Keep the shipped binary close to the size profile used by Zed itself.
 # `strip` removes linker symbols from the distributable while LTO lets LLVM
 # discard code that is only reachable through the large Zed dependency graph.
