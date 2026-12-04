@@ -110,7 +110,7 @@ impl RenderOnce for GitLineMetric {
 }
 
 pub fn git_line_metric(insertions: usize, deletions: usize) -> Option<GitLineMetric> {
-    (insertions > 0 || deletions > 0).then(|| GitLineMetric {
+    (insertions > 0 || deletions > 0).then_some(GitLineMetric {
         insertions,
         deletions,
     })
