@@ -654,7 +654,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
-    /// Set placeholder
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
@@ -676,7 +675,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.editor_paddings
     }
 
-    /// Set placeholder
     pub fn set_placeholder(
         &mut self,
         placeholder: impl Into<SharedString>,
@@ -874,9 +872,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    /// Set with disabled mode.
-    ///
-    /// See also: [`Self::set_disabled`].
     #[allow(unused)]
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -947,14 +942,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Set whether to show whitespace characters.
     #[doc(hidden)]
     pub fn show_whitespaces(mut self, show: bool) -> Self {
         self.show_whitespaces = show;
         self
     }
 
-    /// Update whether to show whitespace characters.
     pub fn set_show_whitespaces(&mut self, show: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.show_whitespaces = show;
         cx.notify();
@@ -974,7 +967,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
-    /// Update [`Self::scroll_beyond_last_line`] after construction.
     pub fn set_scroll_beyond_last_line(
         &mut self,
         rows: Option<usize>,
@@ -1003,7 +995,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
-    /// Update [`Self::cursor_surrounding_lines`] after construction.
     pub fn set_cursor_surrounding_lines(
         &mut self,
         lines: Option<usize>,
@@ -1017,7 +1008,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Set the default value of the input field.
     pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
         let text: SharedString = value.into();
         self.text = Rope::from(self.normalize_input(&text).as_ref());
@@ -1027,52 +1017,33 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
-    /// Return the value of the input field as an owned string.
-    ///
     /// The string is materialized on each call. See [`Self::text`] for the
     /// [`Rope`] the state owns, which is borrowed and costs nothing to read.
     pub fn value(&self) -> SharedString {
         SharedString::new(self.text.to_string())
     }
 
-    /// Return the portion of the value within the input field that
-    /// is selected by the user, as an owned string.
-    ///
     /// The string is materialized on each call. See [`Self::selected_text`]
     /// for the same selection borrowed out of the [`Rope`] the state owns.
     pub fn selected_value(&self) -> SharedString {
         SharedString::new(self.selected_text().to_string())
     }
 
-    /// Return the value without mask.
     pub fn unmask_value(&self) -> SharedString {
         self.mask_pattern.unmask(&self.text.to_string()).into()
     }
 
-    /// Kept so existing render paths keep compiling.
-    ///
-    /// Configuration used to be collected by a facade and applied here; the
-    /// state now configures itself, so this does nothing and can be deleted at
-    /// the call site.
-    #[doc(hidden)]
-    pub fn prepare(&mut self, _: &mut Window, _: &mut Context<Self>) {}
-
-    /// Return the text [`Rope`] of the input field.
-    ///
     /// Borrowed from the state, so reading even a large document copies
     /// nothing. See [`Self::value`] when an owned string is wanted.
     pub fn text(&self) -> &Rope {
         &self.text
     }
 
-    /// Return the (0-based) [`Position`] of the cursor.
     pub fn cursor_position(&self) -> Position {
         let offset = self.cursor();
         self.text.offset_to_position(offset)
     }
 
-    /// Set (0-based) [`Position`] of the cursor.
-    ///
     /// This will move the cursor to the specified line and column, and update the selection range.
     pub fn set_cursor_position(
         &mut self,
@@ -1088,7 +1059,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.focus(window, cx);
     }
 
-    /// Focus the input field.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
         self.blink_cursor.update(cx, |cursor, cx| {
@@ -1217,7 +1187,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_to(offset, cx);
     }
 
-    /// Return the start offset of the previous word.
     pub(super) fn previous_start_of_word(&mut self) -> usize {
         if self.masked {
             // The mask replaces every character, so the displayed text has no
@@ -1237,7 +1206,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             .unwrap_or(0)
     }
 
-    /// Return the next end offset of the next word.
     pub(super) fn next_end_of_word(&mut self) -> usize {
         if self.masked {
             // See `previous_start_of_word`.
@@ -1254,8 +1222,6 @@ impl<M: InputModeKind> InputBaseState<M> {
             .unwrap_or(self.text.len())
     }
 
-    /// Get start of line byte offset of cursor.
-    ///
     /// When soft wrap is active, first press goes to visual line start,
     /// second press (already at visual start) goes to logical line start.
     pub(super) fn start_of_line(&self) -> usize {
@@ -1284,8 +1250,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         logical_start
     }
 
-    /// Get end of line byte offset of cursor.
-    ///
     /// When soft wrap is active, first press goes to visual line end,
     /// second press (already at visual end) goes to logical line end.
     pub(super) fn end_of_line(&self) -> usize {
@@ -1318,9 +1282,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         logical_end
     }
 
-    /// Get indent string of next line.
-    ///
-    /// To get current and next line indent, to return more depth one.
     pub(super) fn indent_of_next_line(&mut self) -> String {
         if self.is_single_line() {
             return "".into();
@@ -1934,8 +1895,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_ignoring(false);
     }
 
-    /// Get byte offset of the cursor.
-    ///
     /// The offset is the UTF-8 offset.
     pub fn cursor(&self) -> usize {
         if let Some(ime_marked_range) = &self.ime_marked_range {
@@ -1959,8 +1918,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.scroll_handle.offset()
     }
 
-    /// Set scroll offset of the editor viewport.
-    ///
     /// The offset will be clamped to the valid range, and applied after the next layout.
     pub fn set_scroll_offset(&mut self, offset: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         self.deferred_scroll_offset = Some(offset);
@@ -1972,8 +1929,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.last_layout.as_ref().map(|l| l.line_height)
     }
 
-    /// Returns the current selection as a byte range into the text.
-    ///
     /// The range is empty (`start == end`) when no text is selected; in
     /// that case the offset equals `cursor()`. Byte offsets are measured
     /// in the underlying rope's byte units.
@@ -1987,8 +1942,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Set the selected range using UTF-8 byte offsets.
-    ///
     /// Non-empty ranges expand to character boundaries. Empty ranges remain empty and are
     /// clipped to the preceding character boundary.
     pub fn set_selected_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
