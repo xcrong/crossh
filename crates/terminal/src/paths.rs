@@ -327,7 +327,14 @@ impl PathWithPosition {
                     .into_iter()
                     .rev()
                     .fuse();
-                let mut path_string = path_parts.next().expect("rsplitn should have the rest of the string as its last parameter that we reversed").to_owned();
+                let Some(first) = path_parts.next() else {
+                    return Self {
+                        path: Path::new(trimmed).to_path_buf(),
+                        row: None,
+                        column: None,
+                    };
+                };
+                let mut path_string = first.to_owned();
                 let mut row = None;
                 let mut column = None;
                 if let Some(maybe_row) = path_parts.next() {
