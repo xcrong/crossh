@@ -145,6 +145,16 @@ pub fn spawn_workspace_actor(
     }
 }
 
+struct SendReply {
+    reply: Option<oneshot::Sender<WorkspaceMutateReply>>,
+    request_id: u64,
+    outcome: MutateOutcome,
+    created: CreatedIds,
+    error: Option<OpError>,
+    durable: bool,
+    storage_error: Option<StorageErrorInfo>,
+}
+
 impl WorkspaceActor {
     async fn run(mut self) {
         loop {
@@ -306,21 +316,21 @@ impl WorkspaceActor {
         expected: u64,
         reply: Option<oneshot::Sender<WorkspaceMutateReply>>,
     ) {
-        self.send_reply(
+        self.send_reply(SendReply {
             reply,
             request_id,
-            MutateOutcome::Conflict,
-            CreatedIds::default(),
-            Some(OpError::new(
+            outcome: MutateOutcome::Conflict,
+            created: CreatedIds::default(),
+            error: Some(OpError::new(
                 crate::workspace::OpErrorKind::Conflict,
                 format!(
                     "expected revision {expected}, current {}",
                     self.workspace.revision
                 ),
             )),
-            false,
-            None,
-        );
+            durable: false,
+            storage_error: None,
+        });
     }
 
     fn reply_refresh_availability(
@@ -331,19 +341,19 @@ impl WorkspaceActor {
         let after = self.workspace.snapshot(&self.runtime);
         let changed = !runtime_fields_equal(&self.last_published, &after);
         self.publish_with(after);
-        self.send_reply(
+        self.send_reply(SendReply {
             reply,
             request_id,
-            if changed {
+            outcome: if changed {
                 MutateOutcome::Applied
             } else {
                 MutateOutcome::Unchanged
             },
-            CreatedIds::default(),
-            None,
-            false,
-            None,
-        );
+            created: CreatedIds::default(),
+            error: None,
+            durable: false,
+            storage_error: None,
+        });
     }
 
     /// 默认 apply 路径：先解绑受影响的会话，再应用 op，成功后就地落盘并回复。
@@ -360,15 +370,15 @@ impl WorkspaceActor {
         self.unbind_panes(&panes);
         let result = self.workspace.apply(&request.op);
         if result.outcome != MutateOutcome::Applied {
-            self.send_reply(
+            self.send_reply(SendReply {
                 reply,
-                request.request_id,
-                result.outcome,
-                result.created,
-                result.error,
-                false,
-                None,
-            );
+                request_id: request.request_id,
+                outcome: result.outcome,
+                created: result.created,
+                error: result.error,
+                durable: false,
+                storage_error: None,
+            });
             return;
         }
 
@@ -396,15 +406,15 @@ impl WorkspaceActor {
         if !structural {
             self.queue_metadata();
             self.publish();
-            self.send_reply(
+            self.send_reply(SendReply {
                 reply,
                 request_id,
-                MutateOutcome::Applied,
+                outcome: MutateOutcome::Applied,
                 created,
-                None,
-                false,
-                None,
-            );
+                error: None,
+                durable: false,
+                storage_error: None,
+            });
             return;
         }
 
@@ -420,15 +430,15 @@ impl WorkspaceActor {
             }
         };
         self.publish();
-        self.send_reply(
+        self.send_reply(SendReply {
             reply,
             request_id,
-            MutateOutcome::Applied,
+            outcome: MutateOutcome::Applied,
             created,
-            None,
+            error: None,
             durable,
             storage_error,
-        );
+        });
     }
 
     async fn finish_layout_result(
@@ -439,57 +449,57 @@ impl WorkspaceActor {
         reply: Option<oneshot::Sender<WorkspaceMutateReply>>,
     ) {
         if result.outcome != MutateOutcome::Applied {
-            self.send_reply(
+            self.send_reply(SendReply {
                 reply,
                 request_id,
-                result.outcome,
-                result.created,
-                result.error,
-                false,
-                None,
-            );
+                outcome: result.outcome,
+                created: result.created,
+                error: result.error,
+                durable: false,
+                storage_error: None,
+            });
             return;
         }
         if is_structural(&request.op) {
             match self.persist_structural().await {
                 Ok(()) => {
                     self.publish();
-                    self.send_reply(
+                    self.send_reply(SendReply {
                         reply,
                         request_id,
-                        MutateOutcome::Applied,
-                        result.created,
-                        None,
-                        true,
-                        None,
-                    );
+                        outcome: MutateOutcome::Applied,
+                        created: result.created,
+                        error: None,
+                        durable: true,
+                        storage_error: None,
+                    });
                 }
                 Err(error) => {
                     self.runtime.storage_error = Some(error.clone());
                     self.publish();
-                    self.send_reply(
+                    self.send_reply(SendReply {
                         reply,
                         request_id,
-                        MutateOutcome::Applied,
-                        result.created,
-                        None,
-                        false,
-                        Some(error),
-                    );
+                        outcome: MutateOutcome::Applied,
+                        created: result.created,
+                        error: None,
+                        durable: false,
+                        storage_error: Some(error),
+                    });
                 }
             }
         } else {
             self.queue_metadata();
             self.publish();
-            self.send_reply(
+            self.send_reply(SendReply {
                 reply,
                 request_id,
-                MutateOutcome::Applied,
-                result.created,
-                None,
-                false,
-                None,
-            );
+                outcome: MutateOutcome::Applied,
+                created: result.created,
+                error: None,
+                durable: false,
+                storage_error: None,
+            });
         }
     }
 
@@ -507,26 +517,26 @@ impl WorkspaceActor {
             PaneStatus::Dormant { .. } if self.runtime.attached_clients > 0 => {
                 self.start_pane(pane_id);
                 self.publish();
-                self.send_reply(
+                self.send_reply(SendReply {
                     reply,
                     request_id,
-                    MutateOutcome::Applied,
-                    CreatedIds::default(),
-                    None,
-                    false,
-                    None,
-                );
+                    outcome: MutateOutcome::Applied,
+                    created: CreatedIds::default(),
+                    error: None,
+                    durable: false,
+                    storage_error: None,
+                });
             }
             _ => {
-                self.send_reply(
+                self.send_reply(SendReply {
                     reply,
                     request_id,
-                    MutateOutcome::Unchanged,
-                    CreatedIds::default(),
-                    None,
-                    false,
-                    None,
-                );
+                    outcome: MutateOutcome::Unchanged,
+                    created: CreatedIds::default(),
+                    error: None,
+                    durable: false,
+                    storage_error: None,
+                });
             }
         }
     }
@@ -537,27 +547,27 @@ impl WorkspaceActor {
         request_id: u64,
         error: OpError,
     ) {
-        self.send_reply(
+        self.send_reply(SendReply {
             reply,
             request_id,
-            MutateOutcome::Rejected,
-            CreatedIds::default(),
-            Some(error),
-            false,
-            None,
-        );
+            outcome: MutateOutcome::Rejected,
+            created: CreatedIds::default(),
+            error: Some(error),
+            durable: false,
+            storage_error: None,
+        });
     }
 
-    fn send_reply(
-        &self,
-        reply: Option<oneshot::Sender<WorkspaceMutateReply>>,
-        request_id: u64,
-        outcome: MutateOutcome,
-        created: CreatedIds,
-        error: Option<OpError>,
-        durable: bool,
-        storage_error: Option<StorageErrorInfo>,
-    ) {
+    fn send_reply(&self, args: SendReply) {
+        let SendReply {
+            reply,
+            request_id,
+            outcome,
+            created,
+            error,
+            durable,
+            storage_error,
+        } = args;
         let Some(reply) = reply else {
             return;
         };
