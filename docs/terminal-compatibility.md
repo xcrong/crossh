@@ -5,42 +5,17 @@ The standards boundary and current claim are tracked in
 document describes the existing replay and manual smoke workflows.
 
 This project keeps protocol coverage deterministic and treats full-screen
-terminal applications as a separate interactive check. The local and SSH
-relays both feed the same terminal emulator, so the checks should be run on
-both paths when investigating a rendering or input issue.
+terminal applications as a separate interactive check. Only the local relay
+exists: the daemon spawns local PTYs through `portable-pty`, and there is no
+SSH transport (`russh`/`ssh2` are not dependencies). SSH relay is not
+implemented, so the checks below cover the local path only.
 
 ## Automated checks
 
-CI runs the following checks in the `terminal replay / platform smoke` job on
-Ubuntu and Windows：
+Truth lives in `.github/workflows/ci.yml` and `ls tests/fixtures/terminal*`. Do not duplicate the job list or fixture inventory here.
 
 ```bash
 cargo test --workspace
-cargo test --test terminal_replay -- --test-threads=1
-```
-
-> 历史曾用 `cargo test --release --workspace --lib`，因根 crate 无 lib target 会静默跳过 bin 测试（见 `docs/engineering-notes/cargo-test-workspace-selection.md`），已统一为 `cargo test --workspace`。
-
-The replay uses `tests/fixtures/terminal_compatibility.hex`. It is a small,
-reviewable list of hand-written ASCII hexadecimal bytes, not a captured user
-session. It contains no host names, paths, credentials, or environment data.
-The tests cover alternate-screen isolation, resize/reflow, styles, OSC 8,
-bracketed paste, focus reporting, mouse modes, and one-byte input replay.
-Real-program minimized samples live in `tests/fixtures/terminal/`; the Vim
-and tmux samples there contain control bytes only, with screen text and
-environment data removed. Keep all fixtures deterministic and update the
-assertions in the same change when adding a protocol case.
-
-`tests/terminal_replay.rs` is also the home of the Windows-only ConPTY smoke:
-under `cfg(windows)` it starts `cmd.exe` through the real ConPTY relay,
-verifies input/output round-trip, and runs as part of the same
-`--test terminal_replay` invocation on the Windows job. The macOS `check`
-job runs the full release test suite, which includes the replay. These jobs
-do not install or run vttest or other full-screen applications.
-
-To run the deterministic checks locally from the repository root:
-
-```bash
 cargo test --release --test terminal_replay -- --test-threads=1
 ```
 
@@ -58,8 +33,8 @@ the user's clipboard through OSC 52.
 
 Crossh adds the layer around that grid:
 
-- Shell bootstrap hooks for Bash, Zsh, and Fish, used by both local
-  terminals and SSH sessions. Temporary rc/env files (a `--rcfile` script for
+- Shell bootstrap hooks for Bash, Zsh, and Fish, used by local
+  terminals. Temporary rc/env files (a `--rcfile` script for
   Bash, a `ZDOTDIR` directory with `.zshenv` for Zsh, an
   `XDG_DATA_DIRS`/`vendor_conf.d` file for Fish) inject prompt, command
   start/end, and cwd reporting without modifying the user's shell
@@ -69,13 +44,10 @@ Crossh adds the layer around that grid:
   `crossh-core::terminal` title helpers decode it and the terminal view maps
   it to command-history, cwd, and tab-title events. PowerShell hooks are not
   implemented.
-- SSH sessions probe the remote user's shell through a short-lived
-  non-interactive channel (2 s timeout). Bash, Zsh, and Fish sessions start
-  through a bootstrap command that builds the same hooks in a temporary
-  directory and removes it when the session exits; unknown shells, probe
-  timeouts, and bootstrap failures fall back to a plain remote shell, so
-  terminal access remains available even when command history cannot be
-  collected.
+- SSH sessions are not implemented: there is no SSH transport in the
+  codebase, and `remote_shell_bootstrap_command` has no production caller
+  (it is only re-exported and unit-tested). The daemon spawns local PTYs
+  through `portable-pty` only, so terminal access is always local.
 - Bell completion notifications, gated by a setting and a focus policy
   (notifications are shown only while the terminal is unfocused).
 - OSC 8 hyperlink and URL navigation: hyperlink cells from the terminal core
@@ -93,8 +65,7 @@ Crossh adds the layer around that grid:
   prompt markers are not implemented.
 
 There is no second incremental parser for screen state: output bytes are
-consumed by the single Zed/alacritty emulator for both local and SSH
-sessions, and the title-channel markers hold up across PTY-read boundaries
+consumed by the single Zed/alacritty emulator for the local session, and the title-channel markers hold up across PTY-read boundaries
 because they travel through the emulator's normal OSC-title handling. The
 only exception is the observation-only OSC 7501 scanner described above,
 which watches the same byte stream, alters nothing, and produces no screen
@@ -144,19 +115,19 @@ them is a deliberate non-goal: terminal work is now bug-fix only.
 fully automated CI gate. Install it through the platform package manager when
 needed; no vttest dependency is added to this repository.
 
-1. Open a local Crossh terminal and an SSH terminal with the same dimensions.
-2. Run `vttest` separately in each terminal.
+1. Open a local Crossh terminal.
+2. Run `vttest` in the terminal.
 3. Follow the program's menu, use its `*` selection/continue entry, and follow
    the on-screen keyboard and mouse hints. Exercise cursor movement, colors,
    scrolling, alternate screen, resize, focus, and mouse reporting where the
    menu offers them.
-4. Compare local and SSH behavior. If `vttest` is not installed, skip this
+4. If `vttest` is not installed, skip this
    pass and record that fact in the issue report.
 
 ## Suggested real TUI smoke
 
-Run whichever applications are already available, separately in local and SSH
-terminals. Missing applications are skipped rather than installed by CI.
+Run whichever applications are already available, in a local terminal.
+Missing applications are skipped rather than installed by CI.
 
 - `tmux`: create a session, split panes and windows, scroll, and resize.
 - `nvim`: open a file, move/search, edit, use colors, and resize the window.
@@ -172,8 +143,8 @@ configuration, and available data, making a scripted CI transcript brittle.
 ## Issue report details
 
 Include the Crossh commit or version, OS/version, build mode, terminal size,
-font or scale settings when relevant, and whether the failure is local, SSH,
-or both. Record the remote OS and shell for SSH cases, the exact application
+font or scale settings when relevant, and whether the failure reproduces in a
+fresh local session. Record the exact application
 and command, minimal reproduction steps, expected versus actual behavior, and
 whether a resize or focus change is involved. Attach a screenshot and safe
 terminal output or escape-sequence sample when useful; redact paths, host

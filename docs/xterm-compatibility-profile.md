@@ -13,17 +13,18 @@ and were removed when Crossh adopted the Zed terminal core (2026-08-08).
 - [xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
 - [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
 
-The screen emulator is the Zed `terminal` crate at the revision pinned in
-`Cargo.toml` (`1478fb5e60f8b7852a2b0da32aa3da5cd9bb6954`). That crate uses
-`alacritty_terminal` and `vte` internally. Crossh must not duplicate that
-screen state.
+The screen emulator is the vendored Zed `terminal` crate
+(`crates/terminal`). The Zed revision it tracks is pinned by the `rev` key in
+`Cargo.toml`; always resolve it there instead of hardcoding a revision here.
+That crate uses `alacritty_terminal` and `vte` internally. Crossh must not
+duplicate that screen state.
 
 ## Coverage Matrix
 
 | Area | Owner | Status | Crossh responsibility or evidence |
 | --- | --- | --- | --- |
 | C0 controls, UTF-8 text, line editing, cursor movement | Zed terminal | Zed | Standard screen behavior is delegated to Zed. |
-| C1 7-bit/8-bit introducers and string terminators | Zed terminal | Partial | Zed consumes screen controls; Crossh has no OSC/DCS/APC observer of its own. |
+| C1 7-bit/8-bit introducers and string terminators | Zed terminal | Partial | Zed consumes screen controls; Crossh only scans the byte stream observation-only (`crates/terminal/src/pty_tap.rs`, `crates/crossh-session/src/feed.rs`, `crates/crossh-core/src/terminal/title.rs`), consuming or rewriting nothing. |
 | ESC screen controls and character-set controls | Zed terminal | Zed | No duplicate screen implementation. |
 | CSI public cursor, erase, insert/delete, scroll, tab, SGR | Zed terminal | Zed | No duplicate screen implementation. |
 | CSI queries (`DA`, `DSR`, `CPR`, size reports) | Zed terminal | Partial | Zed handles public DA/DSR and size responses; Crossh adds no query handling. |
@@ -52,7 +53,7 @@ screen state.
 | Kitty keyboard protocol | None | Out of scope | No progressive encoding, stacks, or query responses. |
 | Keyboard input and application modes | Zed terminal | Partial | Zed provides basic ESC-sequence encoding (cursor, function, modified keys); no Kitty/modifyOtherKeys paths. |
 | Fuzz/property safety for arbitrary bytes | None | Out of scope | Replay tests cover fixtures and one-byte chunk boundaries only; no fuzz/property harness exists. |
-| Real Vim/Neovim/tmux PTY captures | Crossh tests | Partial | Vim (`vim_modify_other_keys.hex`) and tmux (`tmux_pty.hex`) samples are covered; no Neovim capture is included, so no Neovim behavior is claimed. |
+| Real Vim/Neovim/tmux PTY captures | None | Out of scope | No PTY captures are checked in (`vim_modify_other_keys.hex` and `tmux_pty.hex` do not exist and have no references); no Neovim behavior is claimed. |
 | Kitty graphics animation, remote file/shared-memory transport | None | Out of scope | Requires a graphics implementation and a local-file access policy that do not exist. |
 | Printer control, VT52 personality, protected fields, DEC font loading | None | Out of scope | Not needed by the supported shell/TUI profile. |
 
@@ -68,16 +69,9 @@ named in their evidence.
 
 ## Evidence Commands
 
+Truth lives in `.github/workflows/ci.yml` and `ls tests/fixtures/terminal/`. Do not duplicate the job list or fixture inventory here. Fixtures record bytes only; never commit host names, paths, credentials, or environment values.
+
 ```sh
-cargo fmt --check
-scripts/check-architecture.sh
-cargo clippy --all-targets -- -D warnings
 cargo test --workspace
 cargo test --test terminal_replay -- --test-threads=1
 ```
-
-> 此处为最小证据集，不替代全量 `cargo test --workspace`。
-
-Real PTY captures are stored as minimized, redacted fixtures under
-`tests/fixtures/terminal/`. A fixture records bytes only; host names, paths,
-credentials, and environment values must not be committed.

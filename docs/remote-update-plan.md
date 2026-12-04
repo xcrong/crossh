@@ -9,7 +9,7 @@ macOS 暂时没有 Developer ID，因此当前发布未签名 `.app`。更新流
 ## 已实施的第一阶段
 
 - 发布 workflow 生成 `dist/stable.json`，包含版本、平台、产物格式、文件名、下载 URL、大小和 SHA-256，并用发布者私钥做 Ed25519 签名后发布；客户端用内置公钥验签，缺失或无效签名一律拒绝。
-- manifest 与 artifact 请求默认经加速前缀 `https://gh-proxy.com/` 转发（对国内用户更友好），加速通道不可达时自动回退 GitHub 原站；两条通道共享同一验签/校验路径，安全边界不降级（见 `docs/specs/20260818-update-gh-proxy-acceleration.md`）。
+- manifest 与 artifact 请求默认经加速前缀 `https://gh-proxy.com/` 转发（对国内用户更友好），加速通道不可达时自动回退 GitHub 原站；两条通道共享同一验签/校验路径，安全边界不降级。
 - 客户端只接受 HTTPS 清单和 HTTPS 产物 URL。
 - 版本比较使用 semver，忽略相同版本和降级版本。
 - 清单大小限制为 1 MiB，单个下载限制为 1 GiB。
@@ -41,18 +41,7 @@ Idle
 https://github.com/xcrong/crossh/releases/latest/download/stable.json
 ```
 
-当前支持的目标键：
-
-| Target | Preferred artifact |
-| --- | --- |
-| `macos-aarch64` | `.zip` containing `crossh.app` |
-| `macos-x86_64` | `.zip` containing `crossh.app` |
-| `linux-aarch64` | `.tar.gz` + `.AppImage`（AppImage 优先） |
-| `linux-x86_64` | `.tar.gz` + `.AppImage`（AppImage 优先） |
-| `windows-x86_64` | `.zip` containing `crossh.exe` |
-| `windows-aarch64` | optional experimental `.zip` |
-
-> Linux 两产物由 `scripts/package-linux.sh` 同时产出（`dist/*.tar.gz` 与同前缀 `*.AppImage`），manifest 校验两者；表格的“优先”指更新时 AppImage 为首选。
+当前支持的目标键以 `crates/crossh-update/src/model.rs` 的 `UpdateTarget::key()` 为准，不在此处重复表格；更新时按 `APPIMAGE` 环境变量选择 Linux 产物。
 
 `CROSSH_UPDATE_MANIFEST_URL` 是编译期覆盖点，便于测试环境或未来迁移到 CDN。
 
@@ -97,11 +86,11 @@ Inno Setup 安装程序（`scripts/crossh.iss`，见 `scripts/package-windows.ps
 4. 为 updater 增加安装失败日志和明确的回滚标记。
 5. 获得 Developer ID 后再启用 macOS notarization/Sparkle，不改变当前清单字段。
 
-> 已完成（v0.16.4）：manifest Ed25519 签名与 gh-proxy 加速前缀（`https://gh-proxy.com/` 优先 + GitHub 回退，见 `docs/specs/20260818-update-manifest-ed25519-signature.md` / `20260818-update-gh-proxy-acceleration.md`）已在“已实施的第一阶段”落地；本节剩余项为后续路线图。
+> 已完成（v0.16.4）：manifest Ed25519 签名与 gh-proxy 加速前缀（`https://gh-proxy.com/` 优先 + GitHub 回退）已在“已实施的第一阶段”落地；本节剩余项为后续路线图。
 
 ## 验收清单
 
-- [x] 打 tag 后所有必需产物和 `stable.json`（已签名）出现在同一个 GitHub Release。（v0.16.4 已验证：release workflow 签名后自验，见 `docs/specs/20260818-update-manifest-ed25519-signature.md`）
+- [x] 打 tag 后所有必需产物和 `stable.json`（已签名）出现在同一个 GitHub Release。（v0.16.4 已验证：release workflow 签名后自验）
 - [x] 清单中每个必需 target 的文件名、大小和 SHA-256 与 Release 文件一致。
 - [x] 当前版本检查到旧版本时不显示可更新状态。
 - [x] 篡改清单 JSON、URL、文件名、格式、大小或 SHA-256 时拒绝更新；篡改签名或缺失签名同样拒绝。
@@ -110,4 +99,4 @@ Inno Setup 安装程序（`scripts/crossh.iss`，见 `scripts/package-windows.ps
 - [ ] 更新后应用重新启动，设置不受影响。
 - [x] macOS 没有 Developer ID 时仍可完成下载、校验和 bundle 替换。
 
-> 已勾选项由 `cargo test -p crossh-update`（34 项，含签名/篡改/回退）与发布自验覆盖；未勾选项为手工发布验证项。
+> 已勾选项由 `cargo test -p crossh-update`（`src/` 下 client/installer/model 单测含签名/篡改/回退，加上 `tests/sign_manifest_cli.rs` 集成测试）与发布自验覆盖；未勾选项为手工发布验证项。

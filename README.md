@@ -10,7 +10,7 @@
 - **Note**：独立二进制 `crossh-note`，本地 SQLite（WAL + FTS5 + 触发器同步，见 `crates/crossh-note/src/lib.rs`）存储，全文检索把 FTS 与正文子串两条路径取并集（中文无需专用索引），再按置顶 → 命中次数 → 首次命中位置 → 更新时间排序；支持置顶，零 `gpui` 依赖的纯逻辑层。
 - **系统监视 / Scratch 终端**：系统指标常驻面板与随手 Scratch 终端，作为工作区内置视图，不阻塞主工作区。
 - **链接预览**：终端链接开在悬浮卡片里（macOS WKWebView / Windows WebView2 原生子视图，卡片外框、地址栏、`Esc` 与浮层避让由 GPUI 负责），创建失败或 Linux（为不引 GTK/WebKitGTK 而未接）回退系统浏览器。
-- **设置与常驻友好**：语言（zh/en）、Zed 终端字号、滚动回退行数、启动时检查更新，持久化到配置根的 `settings.toml`（默认 `~/.config/crossh[-dev]`，`CROSSH_CONFIG_DIR` 直接指定根目录，须为绝对路径，相对路径按 cwd 解析不稳定勿用；Windows 下配置目录/文件不设显式 ACL）；daemon 布局在 `<root>/daemon/workspace.json`；日志裁剪（`/tmp/crossh/run.log`）、panic 现场保留、空闲内存 ~70MB。
+- **设置与常驻友好**：语言（zh/en）、Zed 终端字号、滚动回退行数、启动时检查更新，持久化到配置根的 `settings.toml`（默认 `~/.config/crossh[-dev]`，`CROSSH_CONFIG_DIR` 直接指定根目录，须为绝对路径，相对路径按 cwd 解析不稳定勿用；Windows 下配置目录/文件不设显式 ACL）；daemon 布局在 `<root>/daemon/workspace.json`；日志裁剪（`/tmp/crossh/run.log`）、panic 现场保留、空闲内存 ~70MB（粗略估计，仓库内无实测依据）。
 - **远程更新**：设置页从 HTTPS release manifest 检查版本，按平台下载并校验 SHA-256 与 Ed25519 签名（缺失/无效签名一律拒绝，），再交给随应用分发的独立 updater 完成替换和重启。
 
 ## 构建与运行
@@ -36,7 +36,7 @@ crossh open git
 
 Git Viewer 提供变更列表、staging/unstage、commit、push/pull 与刷新，状态栏同步显示与远端的分歧；`cmd-r` 刷新。
 
-发布包会同时包含 `crossh`、`crossh-git`、`crossh-updater` 和共享的 `crossh-assets/` 资源目录（三平台一致，见 `scripts/package.sh` / `package-linux.sh` / `package-windows.ps1`）。`crossh git`
+发布包会同时包含 `crossh`、`crossh-git`、`crossh-note`、`crossh-daemon`、`crossh-updater` 和共享的 `crossh-assets/` 资源目录（三平台一致，见 `scripts/package.sh` / `package-linux.sh` / `package-windows.ps1`）。`crossh git`
 会优先启动安装目录旁边的 `crossh-git`，所有子程序共用同一份字体、图标和主题资源，
 因此 Git Viewer 不需要加载完整的终端和工作区功能。
 
@@ -60,25 +60,7 @@ open dist/crossh.app
 | `Cmd/Ctrl+1..9` | 跳到第 N 个标签 |
 | 侧栏搜索框回车 | 打开项目 |
 
-```
-crates/
-  crossh-core/                无 UI 的配置、终端契约、命令/Git 逻辑
-  crossh-terminal/            终端 settings/events 模型边界
-  crossh-session/             常驻 daemon：PTY、持久工作区、协议 v2
-  crossh-update/              manifest、下载校验、归档安装和 updater
-  crossh-assets/              无 UI 的图标资源、嵌入和资源完整性校验
-  crossh-ui/                  GPUI 主题、调色板、图标、菜单和通用控件
-  crossh-ui-component/        通用 GPUI 控件（按钮、徽章、头像、分隔线等）
-src/
-  main.rs                     入口编排：窗口、快捷键、启动顺序
-  crossh-core/src/logging.rs        日志、panic hook、日志裁剪
-  features/                   GPUI feature views 和跨 crate adapters
-    terminal/                 Zed terminal 的终端视图宿主
-    git/                      Git Viewer 窗口与变更操作
-    workspace/                外壳、侧栏、标签与 PaneId 终端视图（布局归 daemon）
-    settings/                 设置窗口与持久化编排
-    updates/                  更新状态机与设置页入口
-```
+目录真相以 `ls crates`、`ls src/bin`、`Cargo.toml [workspace] members` 为准，不在此处重复完整树；打包入口见 `scripts/package.sh` / `package-linux.sh` / `package-windows.ps1`。
 
 依赖方向保持单向：`crossh-core`、`crossh-assets`、`crossh-terminal`、`crossh-session` 和 `crossh-update` 不依赖 GPUI；`crossh-ui`（含调色板 `palette`）将 `crossh-assets` 适配为 GPUI 的资源源；根 package 的 GPUI feature adapter 依赖这些 crate；`workspace` 只把 daemon 快照投影为 `PaneId → TerminalView`，自身不持有布局。可重复执行的分层检查位于 `scripts/check-architecture.sh`。
 
@@ -86,7 +68,7 @@ UI 图标统一放在 `crates/crossh-assets/assets/icons/`，由 `crossh-assets`
 自动嵌入。图标引用必须通过 `crossh_ui::icons::IconName`，不要在业务视图中
 直接写 `icons/<name>.svg`；资源包的单个测试会校验所有声明图标和嵌入文件。
 
-技术栈：Zed `gpui`、`terminal`、`task`（UI、PTY、终端模拟和 shell 进程）；Crossh 本地裁剪的 `terminal_view` 基础（渲染和交互）以及薄宿主（生命周期、焦点和工作区边界）；`tokio`（2 worker 常驻）；`crossh-note`（`rusqlite` bundled + SQLite WAL + FTS5 + 触发器同步，见 `crates/crossh-note/src/lib.rs`）提供本地笔记持久化与全文检索，`crossh-git` / `crossh-note` / `crossh-updater` 均为独立二进制。`alacritty_terminal` / `vte` 由 Zed `terminal` 间接使用，Crossh 不再直接维护另一套生产终端实现。
+技术栈：Zed `gpui`、`terminal`、`task`（UI、PTY、终端模拟和 shell 进程）；Crossh 本地裁剪的 `terminal_view` 基础（渲染和交互）以及薄宿主（生命周期、焦点和工作区边界）；`tokio`（2 worker 常驻）；`crossh-note`（`rusqlite` bundled + SQLite WAL + FTS5 + 触发器同步，见 `crates/crossh-note/src/lib.rs`）提供本地笔记持久化与全文检索，`crossh-git` / `crossh-note` / `crossh-daemon` / `crossh-updater` 均为独立二进制（`crossh-daemon` 的入口在 `crates/crossh-session/src/main.rs`）。`alacritty_terminal` / `vte` 由 Zed `terminal` 间接使用，Crossh 不再直接维护另一套生产终端实现。
 ## 路线图
 
 终端能力已冻结：后续终端变更以 bug 修复驱动，不再规划新协议能力。已实现的规划外补强：设置面板、i18n。
