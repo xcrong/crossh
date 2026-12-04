@@ -746,11 +746,13 @@ impl Workspace {
             Ok(id) => id,
             Err(error) => return ApplyResult::rejected(error),
         };
-        let index = self
+        let Some(index) = self
             .projects
             .iter()
             .position(|project| project.id == project_id)
-            .expect("project checked above");
+        else {
+            return ApplyResult::rejected(OpError::not_found("project"));
+        };
         if self.projects[index].tabs.is_empty() {
             return ApplyResult::unchanged();
         }
@@ -827,12 +829,10 @@ impl Workspace {
             cwd.map(|cwd| normalize_pane_cwd(&cwd)),
             default_command,
         );
-        if let Some(title) = title.filter(|value| !value.trim().is_empty()) {
-            self.projects[index]
-                .tabs
-                .last_mut()
-                .expect("tab just created")
-                .title = Some(title.trim().to_string());
+        if let Some(title) = title.filter(|value| !value.trim().is_empty())
+            && let Some(tab) = self.projects[index].tabs.last_mut()
+        {
+            tab.title = Some(title.trim().to_string());
         }
         self.active_project = Some(project_id);
         self.bump();
@@ -1233,7 +1233,10 @@ impl PaneNode {
     ) -> (PaneNode, bool) {
         match self {
             PaneNode::Leaf(pane) if pane.id == pane_id => {
-                (make.take().expect("leaf visited once")(pane), true)
+                let Some(make) = make.take() else {
+                    return (PaneNode::Leaf(pane), false);
+                };
+                (make(pane), true)
             }
             PaneNode::Leaf(pane) => (PaneNode::Leaf(pane), false),
             PaneNode::Split {
