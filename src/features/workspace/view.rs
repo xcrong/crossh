@@ -1095,14 +1095,9 @@ fn git_sync_button(
         .into_any_element()
 }
 
-// 收敛点：3 个弹窗仅 6 参数不同（id / placeholder / title / icon / width / on_submit/on_cancel），
+// 收敛点：2 个弹窗仅规格不同（id / placeholder / title / icon / width / on_save/on_cancel），
 // 其余 div 样式/选中高亮/caret/marked/ime_input_canvas 均由 ModalField 统一。
-#[allow(clippy::too_many_arguments)]
-fn render_single_line_modal(
-    focus: gpui::FocusHandle,
-    state: SharedTextState,
-    scroll: Option<gpui::ScrollHandle>,
-    cx: &mut Context<AppShell>,
+struct ModalSpec {
     input_id: &'static str,
     placeholder: String,
     title: String,
@@ -1115,30 +1110,40 @@ fn render_single_line_modal(
     cancel_id: &'static str,
     on_save: fn(&mut AppShell, &mut Context<AppShell>),
     on_cancel: fn(&mut AppShell, &mut Context<AppShell>),
+}
+
+fn render_single_line_modal(
+    focus: gpui::FocusHandle,
+    state: SharedTextState,
+    scroll: Option<gpui::ScrollHandle>,
+    cx: &mut Context<AppShell>,
+    spec: ModalSpec,
 ) -> AnyElement {
-    let mut input = ModalField::new(input_id, focus, &state)
-        .placeholder(placeholder)
+    let mut input = ModalField::new(spec.input_id, focus, &state)
+        .placeholder(spec.placeholder)
         .entity(cx.entity())
         .on_key_down(cx.listener(|this, e, w, cx| this.handle_modal_editor_key(e, w, cx)));
     if let Some(handle) = scroll {
         input = input.scrollable(handle);
     }
+    let on_save = spec.on_save;
+    let on_cancel = spec.on_cancel;
     let buttons = div()
         .flex()
         .flex_row()
         .gap_2()
         .child(
-            Button::new(save_id)
+            Button::new(spec.save_id)
                 .size(ButtonSize::Medium)
                 .variant(ButtonVariant::Primary)
                 .icon(icons::icon(icons::IconName::Check, 13.).text_color(theme::canvas()))
-                .label(primary_label)
+                .label(spec.primary_label)
                 .on_click(cx.listener(move |this, _ev, _window, cx| {
                     on_save(this, cx);
                 })),
         )
         .child(
-            Button::new(cancel_id)
+            Button::new(spec.cancel_id)
                 .size(ButtonSize::Medium)
                 .variant(ButtonVariant::Secondary)
                 .icon(icons::icon(icons::IconName::X, 13.).text_color(theme::muted_text()))
@@ -1147,17 +1152,20 @@ fn render_single_line_modal(
                     on_cancel(this, cx);
                 })),
         );
-    ModalDialog::new(title, icons::icon(icon, 16.).text_color(theme::info()))
-        .width(width)
-        .scrim_id(scrim_id)
-        .card_id(card_id)
-        .blocks_card_clicks()
-        .on_backdrop_click(cx.listener(move |this, _ev, _window, cx| {
-            on_cancel(this, cx);
-        }))
-        .child(input)
-        .actions(buttons)
-        .into_any_element()
+    ModalDialog::new(
+        spec.title,
+        icons::icon(spec.icon, 16.).text_color(theme::info()),
+    )
+    .width(spec.width)
+    .scrim_id(spec.scrim_id)
+    .card_id(spec.card_id)
+    .blocks_card_clicks()
+    .on_backdrop_click(cx.listener(move |this, _ev, _window, cx| {
+        on_cancel(this, cx);
+    }))
+    .child(input)
+    .actions(buttons)
+    .into_any_element()
 }
 
 /// 固定标签重命名弹窗：ModalDialog + 自绘文本输入（IME 支持）。
@@ -1179,18 +1187,20 @@ pub fn render_rename_editor(
         state,
         None,
         cx,
-        "rename-editor-input",
-        i18n::text("rename_tab.name_placeholder"),
-        i18n::text("rename_tab.title"),
-        icons::IconName::Pencil,
-        px(420.),
-        "rename-editor-scrim",
-        "rename-editor-card",
-        i18n::text("rename_tab.save"),
-        "rename-editor-save",
-        "rename-editor-cancel",
-        AppShell::submit_rename_tab,
-        AppShell::cancel_rename_tab,
+        ModalSpec {
+            input_id: "rename-editor-input",
+            placeholder: i18n::text("rename_tab.name_placeholder"),
+            title: i18n::text("rename_tab.title"),
+            icon: icons::IconName::Pencil,
+            width: px(420.),
+            scrim_id: "rename-editor-scrim",
+            card_id: "rename-editor-card",
+            primary_label: i18n::text("rename_tab.save"),
+            save_id: "rename-editor-save",
+            cancel_id: "rename-editor-cancel",
+            on_save: AppShell::submit_rename_tab,
+            on_cancel: AppShell::cancel_rename_tab,
+        },
     )
 }
 
@@ -1212,18 +1222,20 @@ pub fn render_default_command_editor(
         state,
         None,
         cx,
-        "default-command-editor-input",
-        i18n::text("default_command.placeholder"),
-        i18n::text("default_command.title"),
-        icons::IconName::Terminal,
-        px(500.),
-        "default-command-editor-scrim",
-        "default-command-editor-card",
-        i18n::text("default_command.save"),
-        "default-command-editor-save",
-        "default-command-editor-cancel",
-        AppShell::submit_default_command,
-        AppShell::cancel_default_command,
+        ModalSpec {
+            input_id: "default-command-editor-input",
+            placeholder: i18n::text("default_command.placeholder"),
+            title: i18n::text("default_command.title"),
+            icon: icons::IconName::Terminal,
+            width: px(500.),
+            scrim_id: "default-command-editor-scrim",
+            card_id: "default-command-editor-card",
+            primary_label: i18n::text("default_command.save"),
+            save_id: "default-command-editor-save",
+            cancel_id: "default-command-editor-cancel",
+            on_save: AppShell::submit_default_command,
+            on_cancel: AppShell::cancel_default_command,
+        },
     )
 }
 
