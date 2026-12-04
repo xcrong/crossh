@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 #[cfg(feature = "network")]
+use std::sync::OnceLock;
+#[cfg(feature = "network")]
 use std::time::Duration;
 
 #[cfg(feature = "network")]
@@ -112,20 +114,35 @@ fn candidate_urls(url: &str) -> Vec<String> {
 }
 
 #[cfg(feature = "network")]
-fn manifest_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
+static MANIFEST_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+#[cfg(feature = "network")]
+static DOWNLOAD_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+#[cfg(feature = "network")]
+fn manifest_client() -> Result<&'static reqwest::Client, reqwest::Error> {
+    if let Some(client) = MANIFEST_CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
         .user_agent(concat!("crossh/", env!("CARGO_PKG_VERSION")))
         .timeout(MANIFEST_TIMEOUT)
-        .build()
+        .build()?;
+    let _ = MANIFEST_CLIENT.set(client);
+    Ok(MANIFEST_CLIENT.get().expect("client just set"))
 }
 
 #[cfg(feature = "network")]
-fn download_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
+fn download_client() -> Result<&'static reqwest::Client, reqwest::Error> {
+    if let Some(client) = DOWNLOAD_CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
         .user_agent(concat!("crossh/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(DOWNLOAD_READ_TIMEOUT)
-        .build()
+        .build()?;
+    let _ = DOWNLOAD_CLIENT.set(client);
+    Ok(DOWNLOAD_CLIENT.get().expect("client just set"))
 }
 
 #[cfg(feature = "network")]
