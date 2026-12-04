@@ -83,10 +83,37 @@ pub fn git_status_metrics(
 /// 口径与 Git 窗口每文件 `insertions`/`deletions` 一致：已追踪 `numstat` 求和
 /// 加未追踪文件新增行，冲突文件为 0；均为 0 时返回 `None`（隐藏），
 /// 与其他计数为 0 时隐藏的风格一致。单标签不断行（`flex_shrink_0`），
-/// 窄窗口下不挤占分支名。
-pub fn git_line_metric(insertions: usize, deletions: usize) -> Option<StatusMetric> {
-    (insertions > 0 || deletions > 0)
-        .then(|| StatusMetric::new(format!("+{insertions} -{deletions}")).tone(BadgeTone::Neutral))
+/// 窄窗口下不挤占分支名。`+N` 用新增绿，`-M` 用删除红。
+#[derive(IntoElement)]
+pub struct GitLineMetric {
+    insertions: usize,
+    deletions: usize,
+}
+
+impl RenderOnce for GitLineMetric {
+    fn render(self, _window: &mut gpui::Window, _cx: &mut App) -> impl IntoElement {
+        h_flex()
+            .flex_shrink_0()
+            .text_xs()
+            .gap_1()
+            .child(
+                gpui::div()
+                    .text_color(theme::diff_add_fg())
+                    .child(format!("+{}", self.insertions)),
+            )
+            .child(
+                gpui::div()
+                    .text_color(theme::diff_del_fg())
+                    .child(format!("-{}", self.deletions)),
+            )
+    }
+}
+
+pub fn git_line_metric(insertions: usize, deletions: usize) -> Option<GitLineMetric> {
+    (insertions > 0 || deletions > 0).then(|| GitLineMetric {
+        insertions,
+        deletions,
+    })
 }
 
 #[cfg(test)]
