@@ -254,7 +254,7 @@ mod tests {
             let data = load(&path).expect("icon should be embedded");
             assert!(data.starts_with(b"<svg"), "{path} is not an SVG asset");
         }
-        assert!(count > 0);
+        assert_eq!(count, IconName::ALL.len(), "orphan SVG or missing mapping");
     }
 
     #[test]
