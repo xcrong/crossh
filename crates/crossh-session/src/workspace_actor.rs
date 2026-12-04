@@ -290,7 +290,7 @@ impl WorkspaceActor {
                     return;
                 };
                 let result = self.workspace.set_pane_cwd_checked(*pane_id, cwd, &status);
-                self.finish_layout_result(request.request_id, request, result, reply, false)
+                self.finish_layout_result(request.request_id, request, result, reply)
                     .await;
                 return;
             }
@@ -320,7 +320,6 @@ impl WorkspaceActor {
             )),
             false,
             None,
-            false,
         );
     }
 
@@ -344,7 +343,6 @@ impl WorkspaceActor {
             None,
             false,
             None,
-            false,
         );
     }
 
@@ -370,7 +368,6 @@ impl WorkspaceActor {
                 result.error,
                 false,
                 None,
-                false,
             );
             return;
         }
@@ -407,7 +404,6 @@ impl WorkspaceActor {
                 None,
                 false,
                 None,
-                false,
             );
             return;
         }
@@ -432,7 +428,6 @@ impl WorkspaceActor {
             None,
             durable,
             storage_error,
-            false,
         );
     }
 
@@ -442,7 +437,6 @@ impl WorkspaceActor {
         request: WorkspaceMutateRequest,
         result: ApplyResult,
         reply: Option<oneshot::Sender<WorkspaceMutateReply>>,
-        _runtime_only: bool,
     ) {
         if result.outcome != MutateOutcome::Applied {
             self.send_reply(
@@ -453,7 +447,6 @@ impl WorkspaceActor {
                 result.error,
                 false,
                 None,
-                false,
             );
             return;
         }
@@ -469,7 +462,6 @@ impl WorkspaceActor {
                         None,
                         true,
                         None,
-                        false,
                     );
                 }
                 Err(error) => {
@@ -483,7 +475,6 @@ impl WorkspaceActor {
                         None,
                         false,
                         Some(error),
-                        false,
                     );
                 }
             }
@@ -498,7 +489,6 @@ impl WorkspaceActor {
                 None,
                 false,
                 None,
-                false,
             );
         }
     }
@@ -525,7 +515,6 @@ impl WorkspaceActor {
                     None,
                     false,
                     None,
-                    false,
                 );
             }
             _ => {
@@ -537,7 +526,6 @@ impl WorkspaceActor {
                     None,
                     false,
                     None,
-                    false,
                 );
             }
         }
@@ -557,11 +545,9 @@ impl WorkspaceActor {
             Some(error),
             false,
             None,
-            false,
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn send_reply(
         &self,
         reply: Option<oneshot::Sender<WorkspaceMutateReply>>,
@@ -571,7 +557,6 @@ impl WorkspaceActor {
         error: Option<OpError>,
         durable: bool,
         storage_error: Option<StorageErrorInfo>,
-        _runtime_only: bool,
     ) {
         let Some(reply) = reply else {
             return;
