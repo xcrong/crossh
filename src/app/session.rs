@@ -4,13 +4,17 @@
 //! 各分支经 [`block_on`] 收敛，不再各自重复 `session_runtime` 样板。
 
 use super::cli::DaemonAction;
+use std::sync::OnceLock;
 
 /// 会话类 CLI 的 tokio 执行器（一次性短进程，current-thread 即可）。
-fn session_runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("session cli runtime")
+static SESSION_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+fn session_runtime() -> &'static tokio::runtime::Runtime {
+    SESSION_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("session cli runtime")
+    })
 }
 
 /// 全部会话阻塞点的唯一入口：调用方只传 future，不再各自建运行时。
