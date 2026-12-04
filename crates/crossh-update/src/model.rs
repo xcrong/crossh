@@ -300,10 +300,20 @@ pub fn take_update_result() -> Option<UpdateResult> {
 pub(crate) fn take_update_result_in(cache_root: &Path) -> Option<UpdateResult> {
     let path = update_result_path_in(cache_root);
     let json = fs::read_to_string(&path).ok()?;
-    // 先解析再删除：文件损坏时保留现场而不是把失败细节一并清掉。
-    let result = serde_json::from_str(&json).ok()?;
-    let _ = fs::remove_file(&path);
-    Some(result)
+    match serde_json::from_str(&json) {
+        Ok(result) => {
+            let _ = fs::remove_file(&path);
+            Some(result)
+        }
+        Err(e) => {
+            log::warn!("update: corrupt result file {}: {e}", path.display());
+            let _ = fs::remove_file(&path);
+            Some(UpdateResult {
+                success: false,
+                error: Some(format!("update result corrupted: {e}")),
+            })
+        }
+    }
 }
 
 impl UpdateArtifact {
