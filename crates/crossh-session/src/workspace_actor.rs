@@ -312,7 +312,7 @@ impl WorkspaceActor {
             MutateOutcome::Conflict,
             CreatedIds::default(),
             Some(OpError::new(
-                "conflict",
+                crate::workspace::OpErrorKind::Conflict,
                 format!(
                     "expected revision {expected}, current {}",
                     self.workspace.revision
@@ -1165,7 +1165,10 @@ mod tests {
         .await;
         assert_eq!(stale.outcome, MutateOutcome::Conflict);
         assert_eq!(stale.revision, 1);
-        assert_eq!(stale.error.as_ref().unwrap().code, "conflict");
+        assert_eq!(
+            stale.error.as_ref().unwrap().code,
+            crate::workspace::OpErrorKind::Conflict
+        );
 
         let fresh = mutate(
             &handle,

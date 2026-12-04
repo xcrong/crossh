@@ -262,26 +262,51 @@ pub enum MutateOutcome {
     Rejected,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpErrorKind {
+    NotFound,
+    NoActiveProject,
+    InvalidPayload,
+    Conflict,
+    PaneStarting,
+    PaneLive,
+}
+
+impl std::fmt::Display for OpErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Self::NotFound => "not_found",
+            Self::NoActiveProject => "no_active_project",
+            Self::InvalidPayload => "invalid_payload",
+            Self::Conflict => "conflict",
+            Self::PaneStarting => "pane_starting",
+            Self::PaneLive => "pane_live",
+        };
+        write!(f, "{s}")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpError {
-    pub code: String,
+    pub code: OpErrorKind,
     pub message: String,
 }
 
 impl OpError {
-    pub fn new(code: &str, message: impl Into<String>) -> Self {
+    pub fn new(code: OpErrorKind, message: impl Into<String>) -> Self {
         Self {
-            code: code.to_string(),
+            code,
             message: message.into(),
         }
     }
 
     pub fn not_found(target: &str) -> Self {
-        Self::new("not_found", format!("{target} not found"))
+        Self::new(OpErrorKind::NotFound, format!("{target} not found"))
     }
 
     pub fn invalid_payload(message: impl Into<String>) -> Self {
-        Self::new("invalid_payload", message)
+        Self::new(OpErrorKind::InvalidPayload, message)
     }
 }
 
@@ -710,7 +735,7 @@ impl Workspace {
             Some(id) if self.project(id).is_some() => Ok(id),
             Some(_) => Err(OpError::not_found("project")),
             None => Err(OpError::new(
-                "no_active_project",
+                OpErrorKind::NoActiveProject,
                 "no active project and no project_id given",
             )),
         }
@@ -738,7 +763,7 @@ impl Workspace {
     fn forget_project(&mut self, project_id: Option<ProjectId>) -> ApplyResult {
         let Some(project_id) = project_id.or(self.active_project) else {
             return ApplyResult::rejected(OpError::new(
-                "no_active_project",
+                OpErrorKind::NoActiveProject,
                 "no active project and no project_id given",
             ));
         };
@@ -1076,12 +1101,15 @@ impl Workspace {
         match status {
             PaneStatus::Starting => {
                 return ApplyResult::rejected(OpError::new(
-                    "pane_starting",
+                    OpErrorKind::PaneStarting,
                     "pane session is starting",
                 ));
             }
             PaneStatus::Live => {
-                return ApplyResult::rejected(OpError::new("pane_live", "pane session is live"));
+                return ApplyResult::rejected(OpError::new(
+                    OpErrorKind::PaneLive,
+                    "pane session is live",
+                ));
             }
             PaneStatus::Dormant { .. } | PaneStatus::Unavailable { .. } => {}
         }
