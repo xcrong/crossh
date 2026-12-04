@@ -185,11 +185,11 @@ pub(crate) fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     let (old_spec, rest) = rest.split_once(' ')?;
     let new_spec = rest.strip_prefix('+')?;
     let new_spec = new_spec.split(' ').next()?;
-    let old_start = parse_count(old_spec);
-    let new_start = parse_count(new_spec);
+    let old_start = parse_count(old_spec)?;
+    let new_start = parse_count(new_spec)?;
     Some((old_start, new_start))
 }
 
-fn parse_count(spec: &str) -> u32 {
-    spec.split(',').next().unwrap_or("1").parse().unwrap_or(1)
+fn parse_count(spec: &str) -> Option<u32> {
+    spec.split(',').next()?.parse().ok()
 }
