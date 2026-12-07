@@ -1647,7 +1647,7 @@ mod tests {
                 has_unread: unread,
             }
         }
-        fn snap(leaf: PaneSnapshot) -> WorkspaceSnapshot {
+        fn snap(_leaf: PaneSnapshot) -> WorkspaceSnapshot {
             WorkspaceSnapshot {
                 revision: 7,
                 active_project: None,
