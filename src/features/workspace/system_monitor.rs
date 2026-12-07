@@ -75,16 +75,18 @@ fn section_label(title: &str) -> AnyElement {
 
 fn bar(percent: Option<f32>) -> AnyElement {
     let pct = percent.unwrap_or(0.0).clamp(0.0, 100.0);
+    // 胶囊条：圆角取半高，几何决定，不用 RADIUS 常量。
+    let pill = px(BAR_HEIGHT / 2.);
     div()
         .w_full()
         .h(px(BAR_HEIGHT))
-        .rounded(px(3.))
+        .rounded(pill)
         .bg(theme::canvas())
         .overflow_hidden()
         .child(
             div()
                 .h_full()
-                .rounded(px(3.))
+                .rounded(pill)
                 .bg(theme::accent())
                 .w(px(CARD_WIDTH * pct / 100.0 * 0.92)), // 0.92 留边距
         )

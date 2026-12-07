@@ -168,7 +168,7 @@ mod imp {
             .justify_center()
             .w(px(22.))
             .h(px(22.))
-            .rounded(px(6.))
+            .rounded(px(theme::RADIUS_SM))
             .cursor_pointer()
             .hover(|s| s.bg(theme::raised()))
             .active(|s| s.bg(theme::raised()))

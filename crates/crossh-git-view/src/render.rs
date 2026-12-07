@@ -1113,7 +1113,7 @@ impl GitWindow {
             .flex()
             .flex_col()
             .gap_2()
-            .bg(theme::sidebar())
+            .bg(theme::surface())
             .border_b_1()
             .border_color(theme::border())
             .child(controls);

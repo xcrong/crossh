@@ -22,6 +22,8 @@ use terminal::shell::Shell;
 use terminal::terminal_settings::CursorShape;
 use terminal::theme::CrosshTheme;
 
+use crossh_ui::theme;
+
 use crate::daemon_link::{DaemonLink, LinkCmd, LinkMode, UiMsg};
 use crate::text;
 use crossh_core::terminal::{
@@ -110,6 +112,7 @@ fn has_copyable_selection(has_selection: bool, selection_text: Option<&str>) -> 
 }
 
 fn status_view(message: &str, focus: &FocusHandle) -> AnyElement {
+    // 连接中/加载中是辅助态：用 muted，不抢正文。
     div()
         .id("terminal-status")
         .size_full()
@@ -118,6 +121,7 @@ fn status_view(message: &str, focus: &FocusHandle) -> AnyElement {
         .items_center()
         .justify_center()
         .text_sm()
+        .text_color(theme::muted_text())
         .child(SharedString::from(message.to_owned()))
         .into_any_element()
 }
@@ -1114,11 +1118,11 @@ impl TerminalView {
             )
     }
 
-    /// error/closed 状态下的覆盖层文案。
+    /// error/closed 状态下的覆盖层文案：surface 小卡片，错误走 danger、关闭走 muted。
     fn connection_overlay(&self) -> Option<AnyElement> {
-        let message = match &self.state {
-            ConnState::Error(message) => message.clone(),
-            ConnState::Closed => text::text("terminal.closed"),
+        let (message, color) = match &self.state {
+            ConnState::Error(message) => (message.clone(), theme::danger()),
+            ConnState::Closed => (text::text("terminal.closed"), theme::muted_text()),
             ConnState::Connecting | ConnState::Connected => return None,
         };
         Some(
@@ -1129,12 +1133,17 @@ impl TerminalView {
                 .px_2()
                 .py_1()
                 .text_xs()
+                .rounded(px(theme::RADIUS_SM))
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::border())
+                .text_color(color)
                 .child(SharedString::from(message))
                 .into_any_element(),
         )
     }
 
-    /// 失去输入权时显示只读标记（输入本身仍直达服务端并触发接管）。
+    /// 失去输入权时显示只读标记（输入本身仍直达服务端并触发接管）：辅助态走 muted。
     fn readonly_badge(&self) -> Option<AnyElement> {
         if self.state != ConnState::Connected || self.has_input_rights {
             return None;
@@ -1147,6 +1156,11 @@ impl TerminalView {
                 .px_2()
                 .py_1()
                 .text_xs()
+                .rounded(px(theme::RADIUS_SM))
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::border())
+                .text_color(theme::muted_text())
                 .child(text::text("terminal.readonly"))
                 .into_any_element(),
         )

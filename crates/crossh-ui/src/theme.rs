@@ -127,6 +127,9 @@ pub fn focus_ring() -> Hsla {
 /// ANSI families and cursor stay on the pinned One Dark values in
 /// `terminal::theme::CrosshTheme::dark`; link hover follows the accent like
 /// the previous `install_crossh_theme` override did.
+///
+/// ANSI 色相不动：在新底 canvas(0x1f242a) 上，最暗的 dim 色仍比底亮一档，
+/// 其余更亮，正文可读；如需逐通道对齐上游，以实测采样为准。
 pub fn install_crossh_theme(cx: &mut App) {
     CrosshTheme::set(
         cx,
