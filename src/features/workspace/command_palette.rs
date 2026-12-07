@@ -635,7 +635,7 @@ fn palette_modal_card(
         .border_1()
         .border_color(theme::border_strong())
         .rounded(px(theme::RADIUS_MD))
-        .shadow_lg()
+        .shadow_md()
         .child(header)
         .child(div().h(px(1.)).w_full().flex_shrink_0().bg(theme::border()))
         .child(list)

@@ -141,7 +141,7 @@ impl RenderOnce for Select {
         let mut trigger = div()
             .id(self.id.clone())
             .h(px(SELECT_TRIGGER_HEIGHT))
-            .px_2()
+            .px_3()
             .flex()
             .items_center()
             .gap_2()
@@ -153,9 +153,11 @@ impl RenderOnce for Select {
             .text_xs()
             .text_color(theme::text())
             .cursor_pointer()
-            .hover(|style| style.border_color(theme::focus_ring()))
+            .hover(|style| style.border_color(theme::accent()))
             .track_focus(&focus.tab_stop(true).tab_index(0))
-            .when(focused, |this| this.border_color(theme::focus_ring()));
+            .when(focused, |this| {
+                this.border_color(theme::accent()).shadow_sm()
+            });
 
         // 键盘处理：Enter/Space 触发 toggle，Esc 关闭，Arrow 导航
         let on_toggle_for_key = on_toggle.clone();
@@ -334,11 +336,11 @@ fn render_select_panel(
         .flex_col()
         .gap_1()
         .overflow_y_scroll()
-        .bg(theme::overlay())
+        .bg(theme::surface())
         .border_1()
         .border_color(theme::border_strong())
         .rounded(px(theme::RADIUS_SM))
-        .shadow_md();
+        .shadow_sm();
 
     for (idx, option) in options.iter().enumerate() {
         panel = panel.child(render_select_option_row(

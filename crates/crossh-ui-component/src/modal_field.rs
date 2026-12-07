@@ -218,7 +218,7 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
             .text_color(theme::text())
             .track_focus(&focus)
             .tab_stop(true)
-            .focus(|style| style.border_color(theme::focus_ring()))
+            .focus(|style| style.border_color(theme::accent()).shadow_sm())
             .on_click({
                 let focus = focus.clone();
                 move |_ev, window, cx| window.focus(&focus, cx)

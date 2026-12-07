@@ -97,7 +97,7 @@ pub fn render_main(
                 .rounded(px(theme::RADIUS_SM))
                 .border_1()
                 .border_color(theme::border_strong())
-                .bg(theme::raised())
+                .bg(theme::surface())
                 .text_sm()
                 .shadow_sm()
                 .text_color(theme::text())

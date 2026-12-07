@@ -375,9 +375,9 @@ impl<V: EntityInputHandler + 'static> RenderOnce for TextInput<V> {
             .tab_stop(true)
             .cursor_text()
             .when_some(key_context, |el, context| el.key_context(context))
-            .focus(|style| style.border_color(theme::focus_ring()))
+            .focus(|style| style.border_color(theme::accent()).shadow_sm())
             .when(focus_visible_accent, |el| {
-                el.focus_visible(|style| style.border_color(theme::accent()))
+                el.focus_visible(|style| style.border_color(theme::accent()).shadow_sm())
             })
             .when(flex_1, |el| el.flex_1().min_w_0())
             .when(full_width, |el| el.w_full())

@@ -118,7 +118,7 @@ impl SettingsWindow {
             .min_w_0()
             .flex()
             .flex_row()
-            .gap_1()
+            .gap_2()
             .flex_wrap()
             .justify_end();
         for preference in LanguagePreference::ALL {
@@ -126,7 +126,7 @@ impl SettingsWindow {
             let option = div()
                 .id(format!("settings-language-{preference:?}"))
                 .h(px(30.))
-                .px_2()
+                .px_3()
                 .flex()
                 .items_center()
                 .rounded(px(theme::RADIUS_SM))
@@ -292,7 +292,7 @@ impl SettingsWindow {
             .min_w_0()
             .flex()
             .flex_row()
-            .gap_1()
+            .gap_2()
             .flex_wrap()
             .justify_end();
         for value in scrollback_values {
@@ -300,7 +300,7 @@ impl SettingsWindow {
             let option = div()
                 .id(format!("settings-scrollback-{value}"))
                 .h(px(30.))
-                .px_2()
+                .px_3()
                 .flex()
                 .items_center()
                 .rounded(px(theme::RADIUS_SM))

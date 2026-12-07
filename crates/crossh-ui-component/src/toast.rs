@@ -58,9 +58,9 @@ impl RenderOnce for Toast {
             .py_2()
             .rounded(px(theme::RADIUS_SM))
             .border_1()
-            .border_color(color)
-            .bg(theme::overlay())
-            .shadow_md()
+            .border_color(theme::border_strong())
+            .bg(theme::surface())
+            .shadow_sm()
             .text_xs()
             .text_color(theme::text())
             .child(

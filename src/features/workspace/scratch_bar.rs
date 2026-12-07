@@ -119,7 +119,7 @@ where
         .border_1()
         .border_color(theme::border_strong())
         .rounded(px(theme::RADIUS_MD))
-        .shadow_lg()
+        .shadow_md()
         .overflow_hidden()
         .child(header)
         .child(

@@ -244,11 +244,11 @@ pub fn render_context_menu<A: Clone + 'static, T: 'static>(
         .flex_col()
         .gap_1()
         .overflow_y_scroll()
-        .bg(theme::overlay())
+        .bg(theme::surface())
         .border_1()
         .border_color(theme::border_strong())
         .rounded(px(theme::RADIUS_SM))
-        .shadow_md();
+        .shadow_sm();
 
     for entry in &state.entries {
         match entry {

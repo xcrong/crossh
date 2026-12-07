@@ -32,9 +32,10 @@ pub(crate) fn render_system_monitor_card(
         .gap_3()
         .p_3()
         .rounded(px(theme::RADIUS_MD))
-        .bg(theme::raised())
+        .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .shadow_sm()
         .child(render_header())
         .child(render_cpu(&snapshot))
         .child(render_memory(&snapshot))
@@ -51,8 +52,7 @@ fn render_header() -> AnyElement {
         .justify_between()
         .child(
             div()
-                .text_size(px(11.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_sm()
                 .text_color(theme::muted_text())
                 .child(SharedString::from("System Monitor")),
         )
@@ -67,9 +67,8 @@ fn render_header() -> AnyElement {
 
 fn section_label(title: &str) -> AnyElement {
     div()
-        .text_size(px(11.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme::text())
+        .text_sm()
+        .text_color(theme::muted_text())
         .child(SharedString::from(title.to_string()))
         .into_any_element()
 }
@@ -80,7 +79,7 @@ fn bar(percent: Option<f32>) -> AnyElement {
         .w_full()
         .h(px(BAR_HEIGHT))
         .rounded(px(3.))
-        .bg(theme::surface())
+        .bg(theme::canvas())
         .overflow_hidden()
         .child(
             div()
@@ -239,8 +238,7 @@ fn render_single_disk_entry(
                 .child(
                     div()
                         .text_size(px(10.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme::text())
+                        .text_color(theme::muted_text())
                         .child(SharedString::from(label)),
                 )
                 .child(value_text(format_percent(pct))),
