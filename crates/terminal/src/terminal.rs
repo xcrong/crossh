@@ -80,7 +80,7 @@ use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
 #[cfg(not(windows))]
 use alacritty_terminal::tty;
-use crossh_terminal::{ProgramState, ProgramStatus, RecordStore, StatusUpdate};
+use crossh_terminal::{ProgramStatus, RecordStore, StatusUpdate};
 
 /// Process-wide flag set by headless hosts (e.g. the eval CLI) that have no
 /// controlling TTY. In such sandboxes PTY allocation and acquiring a

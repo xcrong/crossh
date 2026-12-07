@@ -3,9 +3,6 @@
 //! 组件库的 `StatusDot` 只消费颜色;状态到颜色的语义映射统一收敛在本模块，
 //! 保证侧栏主机列表与本地标签条的状态点颜色一致。
 
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
-
 use gpui::Rgba;
 
 use crossh_core::i18n;
@@ -53,16 +50,6 @@ pub(crate) fn program_status_badge_icon(status: &Option<ProgramStatus>) -> Optio
         Some(ProgramState::Error) => Some(icons::IconName::ShieldAlert),
         Some(ProgramState::Done) => Some(icons::IconName::Check),
         Some(ProgramState::Idle) | None => None,
-    }
-}
-
-/// `working/blocked` 且带进度时拼在标签后的进度后缀（如 `" 40%"`）。
-pub(crate) fn program_status_progress_suffix(status: &Option<ProgramStatus>) -> Option<String> {
-    let status = status.as_ref()?;
-    if matches!(status.state, ProgramState::Working | ProgramState::Blocked) {
-        status.progress.map(|p| format!(" {p}%"))
-    } else {
-        None
     }
 }
 
@@ -210,33 +197,14 @@ pub(crate) fn program_notification_tag(pane_id: PaneId, id: Option<&str>) -> Str
     throttle_key(pane_id, id)
 }
 
-/// 5 秒窗口限频状态机（GUI 侧纯模块，daemon 不知 focus）。
-#[derive(Default)]
-pub(crate) struct NotifyThrottle {
-    last: HashMap<String, Instant>,
-}
-
-impl NotifyThrottle {
-    pub(crate) fn should_send(&mut self, key: &str, now: Instant) -> bool {
-        const WINDOW: Duration = Duration::from_secs(5);
-        match self.last.get(key) {
-            Some(last) if now.duration_since(*last) < WINDOW => false,
-            _ => {
-                self.last.insert(key.to_string(), now);
-                true
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{NotifyThrottle, program_kind_label, program_state_label};
     use super::{
         conn_state_dot_color, local_tab_dot_color, program_status_badge_icon,
         program_status_dot_color, program_status_hover_card, program_status_label_suffix,
-        program_status_progress_suffix, program_status_state_suffix, should_notify, throttle_key,
+        program_status_state_suffix, should_notify, throttle_key,
     };
+    use super::{program_kind_label, program_state_label};
 
     use crossh_terminal::{ConnState, ProgramKind, ProgramState, ProgramStatus};
     use crossh_ui::{icons, theme};
@@ -332,23 +300,6 @@ mod tests {
         // 程序状态优先于命令运行色：blocked 即便 ALT_SCREEN 也不被覆盖
         let dot = program_status_dot_color(&status(ProgramState::Blocked, None));
         assert_eq!(dot, Some(theme::warning()));
-    }
-
-    #[test]
-    fn program_status_progress_suffix_for_working_and_blocked() {
-        assert_eq!(
-            program_status_progress_suffix(&status(ProgramState::Working, Some(40))),
-            Some(" 40%".to_string())
-        );
-        assert_eq!(
-            program_status_progress_suffix(&status(ProgramState::Blocked, Some(40))),
-            Some(" 40%".to_string())
-        );
-        assert_eq!(
-            program_status_progress_suffix(&status(ProgramState::Working, None)),
-            None
-        );
-        assert_eq!(program_status_progress_suffix(&None), None);
     }
 
     #[test]
@@ -458,25 +409,12 @@ mod tests {
     }
 
     #[test]
-    fn throttle_key_format_and_window() {
+    fn throttle_key_format() {
         use crossh_session::workspace::PaneId;
         assert_eq!(
             throttle_key(PaneId(7), Some("eu-west")),
             "program-status:7:eu-west"
         );
         assert_eq!(throttle_key(PaneId(7), None), "program-status:7:root");
-        let mut throttle = NotifyThrottle::default();
-        let now = std::time::Instant::now();
-        assert!(throttle.should_send("program-status:7:eu-west", now));
-        assert!(!throttle.should_send(
-            "program-status:7:eu-west",
-            now + std::time::Duration::from_secs(1)
-        ));
-        assert!(throttle.should_send(
-            "program-status:7:eu-west",
-            now + std::time::Duration::from_secs(6)
-        ));
-        // 不同 id 不合并
-        assert!(throttle.should_send("program-status:7:other", now));
     }
 }

@@ -282,7 +282,7 @@ fn spawn_effect_runtime(
                 }
                 Effect::AcknowledgeProgramStatus { session_id } => {
                     if let Some(handle) = sessions.lock().await.get(&session_id).cloned() {
-                        let mut entry = handle.lock().await;
+                        let entry = handle.lock().await;
                         if let Ok(mut feed) = entry.child.feed.lock() {
                             feed.acknowledge_program_status();
                         }
@@ -835,12 +835,11 @@ async fn handle_program_records_get(
     let mut records = Vec::new();
     if let Some(session_id) = session_id {
         let map = sessions.lock().await;
-        if let Some(handle) = map.get(&session_id) {
-            if let Ok(entry) = handle.try_lock() {
-                if let Ok(feed) = entry.child.feed.lock() {
-                    records = feed.program_records();
-                }
-            }
+        if let Some(handle) = map.get(&session_id)
+            && let Ok(entry) = handle.try_lock()
+            && let Ok(feed) = entry.child.feed.lock()
+        {
+            records = feed.program_records();
         }
     }
     let body = serde_json::to_vec(&ProgramRecords {

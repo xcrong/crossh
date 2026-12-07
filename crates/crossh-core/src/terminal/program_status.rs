@@ -380,7 +380,6 @@ struct StoredRecord {
 struct Osc94Shadow {
     state: ProgramState,
     progress: Option<u8>,
-    seq: u64,
 }
 
 impl RecordStore {
@@ -401,7 +400,6 @@ impl RecordStore {
                             self.osc94 = Some(Osc94Shadow {
                                 state: status.state,
                                 progress: status.progress,
-                                seq: self.seq,
                             });
                         }
                         _ => {}
@@ -635,10 +633,7 @@ impl RecordStore {
     fn inherited_app(&self, id: &str) -> Option<String> {
         // 逐级上溯：`a/b/c` → `a/b` → `a` → 根
         let mut current = id;
-        loop {
-            let Some(parent) = current.rfind('/').map(|i| &current[..i]) else {
-                break;
-            };
+        while let Some(parent) = current.rfind('/').map(|i| &current[..i]) {
             if parent.is_empty() {
                 break;
             }

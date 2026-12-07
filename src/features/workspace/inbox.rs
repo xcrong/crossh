@@ -68,8 +68,8 @@ mod tests {
     use super::*;
     use crossh_core::terminal::{ProgramSource, ProgramStatus};
     use crossh_session::workspace::{
-        Axis, PaneNodeSnapshot, PaneSnapshot, PaneStatus, PaneStatusReason, ProjectId,
-        ProjectSnapshot, TabSnapshot, TermSize, WorkspaceSnapshot,
+        PaneNodeSnapshot, PaneSnapshot, PaneStatus, PaneStatusReason, ProjectId, ProjectSnapshot,
+        TabSnapshot, TermSize, WorkspaceSnapshot,
     };
     use std::path::PathBuf;
 

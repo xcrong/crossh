@@ -4,6 +4,8 @@ pub(crate) mod command_palette;
 pub(crate) mod compose_bar;
 pub(crate) mod empty_state;
 pub(crate) mod git_cache;
+#[allow(dead_code)]
+// Inbox 纯投影暂未被视图接线（入口 deferred，见 design 开放问题），先豁免 dead_code，UI 接线后移除。
 pub(crate) mod inbox;
 pub(crate) mod linux_titlebar;
 pub(crate) mod local_paths;
