@@ -11,10 +11,12 @@ use gpui::{
 use crate::features::workspace::projection;
 use crate::features::workspace::shell::AppShell;
 use crate::features::workspace::status::{
-    local_tab_dot_color, program_status_dot_color, program_status_progress_suffix,
+    local_tab_dot_color, program_status_badge_icon, program_status_dot_color,
+    program_status_hover_card, program_status_label_suffix, program_status_state_suffix,
     program_status_tooltip,
 };
 use crossh_core::i18n;
+use crossh_core::terminal::truncate_title;
 use crossh_session::workspace::{ProjectId, TabId, TabSnapshot};
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::context_menu::ShellMenuAction;
@@ -207,11 +209,43 @@ fn render_tab_entry(
         });
     let state = view.map(|view| view.state(cx));
     let command_running = view.is_some_and(|view| view.is_command_running(cx));
-    let program_status = view.and_then(|view| view.program_status(cx));
-    let label = projection::tab_title(tab, index);
-    let label = match program_status_progress_suffix(&program_status) {
-        Some(suffix) => format!("{label}{suffix}"),
-        None => label,
+    let local_status = view.and_then(|view| view.program_status(cx));
+    // 快照聚合优先（daemon 侧全量），本地视图兜底（本地 PTY 直连）
+    let snapshot_status = tab
+        .active_pane
+        .and_then(|pane_id| tab.layout.find_pane(pane_id))
+        .and_then(|pane| pane.program_status.clone())
+        .or_else(|| {
+            tab.layout
+                .leaves()
+                .find_map(|pane| pane.program_status.clone())
+        });
+    let program_status = snapshot_status.or(local_status);
+    // 终端标题（OSC 0/1/2 原文）与前台命令兜底：opencode 等不发 7501 时，
+    // shell marker 首词（`running_command`）优先于终端标题，终端标题拿不到
+    // 或为路径形态时仍能显示 app 名，退出后随 `PromptReached` 清空回 cwd。
+    let terminal_title = view.and_then(|view| view.title(cx));
+    let running_command = view.and_then(|view| view.running_command(cx));
+    let base_label = projection::tab_title_with_terminal(
+        tab,
+        index,
+        terminal_title.as_deref(),
+        running_command.as_deref(),
+    );
+    // 标题本体已是 app 名时后缀只留状态，避免 `opencode opencode:进行中` 重复。
+    let app_name = program_status
+        .as_ref()
+        .and_then(|status| status.app.as_deref())
+        .filter(|app| !app.trim().is_empty())
+        .map(|app| app.trim().to_string());
+    let suffix = if app_name.as_deref().is_some_and(|app| *app == base_label) {
+        program_status_state_suffix(&program_status)
+    } else {
+        program_status_label_suffix(&program_status)
+    };
+    let label = match suffix {
+        Some(suffix) => truncate_title(&format!("{base_label}{suffix}")),
+        None => truncate_title(&base_label),
     };
     let cwd = tab
         .active_pane
@@ -221,15 +255,29 @@ fn render_tab_entry(
         .unwrap_or_default();
     let default_command = tab.default_command.clone();
     let has_default_command = default_command.is_some();
-    let tooltip = program_status_tooltip(&program_status);
-    let leading = has_default_command.then(|| {
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(icons::icon(icons::IconName::Play, 8.).text_color(theme::muted_text()))
-            .into_any_element()
-    });
+    // tooltip：hover 卡全量字段优先，退回 `状态名[: msg]`
+    let tooltip = program_status_hover_card(&program_status)
+        .or_else(|| program_status_tooltip(&program_status));
+    let badge = program_status_badge_icon(&program_status);
+    let leading = badge
+        .map(|icon| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(icons::icon(icon, 8.).text_color(theme::muted_text()))
+                .into_any_element()
+        })
+        .or_else(|| {
+            has_default_command.then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(icons::icon(icons::IconName::Play, 8.).text_color(theme::muted_text()))
+                    .into_any_element()
+            })
+        });
     render_tab_chip(
         cx,
         ("tab-container", tab_id.0),

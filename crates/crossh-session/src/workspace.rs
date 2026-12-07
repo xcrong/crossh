@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crossh_core::terminal::ProgramStatus;
+
 pub type SessionId = String;
 
 macro_rules! id_type {
@@ -133,6 +135,10 @@ pub struct Runtime {
     pub spawn_failed: BTreeSet<PaneId>,
     pub attached_clients: usize,
     pub storage_error: Option<StorageErrorInfo>,
+    /// 每 pane 程序状态聚合（运行时，不落盘；无状态时缺省）。
+    pub program_status: BTreeMap<PaneId, ProgramStatus>,
+    /// 每 pane 未读位（`blocked/done/error` 首达置位，确认后清除）。
+    pub program_unread: BTreeSet<PaneId>,
 }
 
 /// 快照与协议共用的存储错误。
@@ -223,6 +229,12 @@ pub struct PaneSnapshot {
     pub session: Option<SessionId>,
     pub cwd_available: bool,
     pub status: PaneStatus,
+    /// 程序状态聚合（运行时字段，无状态时缺省；旧快照缺省兼容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_status: Option<ProgramStatus>,
+    /// 未读位（缺省 false；旧快照缺省兼容）。
+    #[serde(default)]
+    pub has_unread: bool,
 }
 
 impl PaneNodeSnapshot {
@@ -427,6 +439,10 @@ pub enum WorkspaceOp {
         pane_id: PaneId,
     },
     RefreshAvailability,
+    /// 已读确认（运行时写，全局已读，revision-neutral；任一 GUI 确认即对所有 GUI 生效）。
+    AcknowledgeProgramStatus {
+        pane_id: PaneId,
+    },
 }
 
 impl Workspace {
@@ -613,9 +629,9 @@ impl Workspace {
                 self.set_split_ratio(*split_id, *ratio)
             }
             WorkspaceOp::SetPaneCwd { pane_id, cwd } => self.set_pane_cwd(*pane_id, cwd),
-            WorkspaceOp::EnsurePaneSession { .. } | WorkspaceOp::RefreshAvailability => {
-                ApplyResult::unchanged()
-            }
+            WorkspaceOp::EnsurePaneSession { .. }
+            | WorkspaceOp::RefreshAvailability
+            | WorkspaceOp::AcknowledgeProgramStatus { .. } => ApplyResult::unchanged(),
         }
     }
 
@@ -1365,6 +1381,8 @@ impl PaneNode {
                     session,
                     cwd_available,
                     status,
+                    program_status: runtime.program_status.get(&pane.id).cloned(),
+                    has_unread: runtime.program_unread.contains(&pane.id),
                 })
             }
             PaneNode::Split {
@@ -1746,6 +1764,63 @@ mod tests {
             }
             _ => panic!("expected leaf"),
         }
+    }
+
+    #[test]
+    fn snapshot_carries_program_status_and_unread_with_serde_default() {
+        use crossh_core::terminal::{ProgramSource, ProgramState, ProgramStatus};
+        let root = temp_dir("program-snapshot");
+        let mut ws = Workspace::new();
+        let created = open(&mut ws, &root);
+        let pane = created.pane.unwrap();
+        let mut runtime = Runtime::default();
+        // 默认无状态
+        let snapshot = ws.snapshot(&runtime);
+        match &snapshot.projects[0].tabs[0].layout {
+            PaneNodeSnapshot::Leaf(pane_snapshot) => {
+                assert_eq!(pane_snapshot.program_status, None);
+                assert!(!pane_snapshot.has_unread);
+            }
+            _ => panic!("expected leaf"),
+        }
+        // 装配聚合 + 未读
+        runtime.program_status.insert(
+            pane,
+            ProgramStatus {
+                state: ProgramState::Blocked,
+                app: Some("deploy".into()),
+                msg: None,
+                progress: None,
+                id: None,
+                kind: None,
+                title: None,
+                source: ProgramSource::Osc7501,
+            },
+        );
+        runtime.program_unread.insert(pane);
+        let snapshot = ws.snapshot(&runtime);
+        match &snapshot.projects[0].tabs[0].layout {
+            PaneNodeSnapshot::Leaf(pane_snapshot) => {
+                let status = pane_snapshot.program_status.as_ref().expect("status");
+                assert_eq!(status.state, ProgramState::Blocked);
+                assert!(pane_snapshot.has_unread);
+            }
+            _ => panic!("expected leaf"),
+        }
+        // 旧快照（无新字段）反序列化兼容：缺省 None/false
+        let old_json = serde_json::json!({
+            "id": pane.0,
+            "cwd": root.to_string_lossy(),
+            "size": {"cols": 80, "rows": 24},
+            "cwd_available": true,
+            "status": {"state": "live"}
+        });
+        let decoded: PaneSnapshot = serde_json::from_value(old_json).unwrap();
+        assert_eq!(decoded.program_status, None);
+        assert!(!decoded.has_unread);
+        // 仅运行时变化不推 revision（actor 侧保证，此处锁快照字段存在）
+        assert_eq!(ws.revision, 1);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crossh_terminal::ConnState;
 use crossh_terminal_view::{TerminalEvent, TerminalItem as _, TerminalView};
 
 use crate::features::workspace::projection;
+use crate::features::workspace::status::{program_notification_tag, should_notify, throttle_key};
 use crate::features::workspace::toaster::{ToastNotice, ToastTone};
 
 use super::AppShell;
@@ -220,7 +221,10 @@ impl AppShell {
                 );
             }
             TerminalEvent::TitleChanged | TerminalEvent::Notification => cx.notify(),
-            TerminalEvent::ProgramStatusChanged => cx.notify(),
+            TerminalEvent::ProgramStatusChanged => {
+                self.maybe_notify_program_status(pane_id, cx);
+                cx.notify();
+            }
         }
     }
 
@@ -234,6 +238,64 @@ impl AppShell {
             });
         })
         .detach();
+    }
+
+    /// 程序状态通知：新 `blocked/done/error` 首达发原生通知，窗口级 focus 静默。
+    /// 前景代理：活跃 pane 即前景（窗口级需 `Window`，此处用 active-pane 近似，手动验收窗口聚焦）。
+    fn maybe_notify_program_status(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        let Some(view) = self.workspace.pane_view(pane_id).cloned() else {
+            return;
+        };
+        let new = view.program_status(cx);
+        let old = self.workspace.program_last.get(&pane_id).cloned();
+        if !should_notify(old.as_ref(), new.as_ref()) {
+            if let Some(new) = new {
+                self.workspace.program_last.insert(pane_id, new);
+            } else {
+                self.workspace.program_last.remove(&pane_id);
+            }
+            return;
+        }
+        let Some(new) = new else {
+            return;
+        };
+        // 前景 pane 不打扰（窗口级 focus 的 active-pane 近似）
+        if self.workspace.focused_pane() == Some(pane_id) {
+            self.workspace.program_last.insert(pane_id, new);
+            return;
+        }
+        let key = throttle_key(pane_id, new.id.as_deref());
+        let now = std::time::Instant::now();
+        let last = self.workspace.program_throttle.get(&key).copied();
+        if last.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(5)) {
+            self.workspace.program_last.insert(pane_id, new);
+            return;
+        }
+        self.workspace.program_throttle.insert(key.clone(), now);
+        self.workspace.program_last.insert(pane_id, new.clone());
+        let app = new.app.clone().unwrap_or_default();
+        let msg = new.msg.clone().unwrap_or_default();
+        let (title_key, body_key) = match new.state {
+            crossh_terminal::ProgramState::Blocked => (
+                "notify.program.blocked.title",
+                "notify.program.blocked.body",
+            ),
+            crossh_terminal::ProgramState::Done => {
+                ("notify.program.done.title", "notify.program.done.body")
+            }
+            crossh_terminal::ProgramState::Error => {
+                ("notify.program.error.title", "notify.program.error.body")
+            }
+            _ => return,
+        };
+        let title = crossh_core::i18n::text(title_key).replace("{app}", &app);
+        let body = crossh_core::i18n::text(body_key).replace("{msg}", &msg);
+        cx.show_system_notification(gpui::SystemNotification {
+            tag: program_notification_tag(pane_id, new.id.as_deref()).into(),
+            title: title.into(),
+            body: body.into(),
+            actions: Vec::new(),
+        });
     }
 
     /// tab 的默认命令只在本次 attach 后执行一次；daemon 只负责持久化。
@@ -278,7 +340,14 @@ impl AppShell {
     }
 
     pub(crate) fn focus_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
-        if self.workspace.focused_pane() != Some(pane_id) {
+        // 本地乐观：先切快照活动位置，tab 标题/状态点/后缀/tooltip 立刻跟随被点
+        // pane，不等 daemon 新 revision 回放（到达后自然收敛，同 revision 合并
+        // 本就保留本地活动位置）。先记是否需远端同步，避免乐观写入后误判为已同步。
+        let needs_remote = self.workspace.focused_pane() != Some(pane_id);
+        if projection::set_active_pane(&mut self.workspace.snapshot, pane_id) {
+            cx.notify();
+        }
+        if needs_remote {
             self.send_workspace_op(WorkspaceOp::ActivatePane { pane_id }, cx);
         }
         if let Some(view) = self.workspace.pane_view(pane_id) {
@@ -304,6 +373,38 @@ impl AppShell {
 
     pub(crate) fn activate_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         self.send_workspace_op(WorkspaceOp::ActivateTab { tab_id }, cx);
+        // 切 tab 自动确认 `done/error`（全局已读，revision-neutral；`blocked` 需手动）
+        let panes: Vec<PaneId> = self
+            .workspace
+            .snapshot
+            .projects
+            .iter()
+            .find_map(|p| p.tabs.iter().find(|t| t.id == tab_id))
+            .map(|tab| tab.layout.leaves().map(|pane| pane.id).collect())
+            .unwrap_or_default();
+        for pane_id in panes {
+            let needs_ack = self.workspace.snapshot.projects.iter().any(|p| {
+                p.tabs.iter().any(|t| {
+                    t.layout.find_pane(pane_id).is_some_and(|pane| {
+                        pane.has_unread
+                            && pane.program_status.as_ref().is_some_and(|s| {
+                                matches!(
+                                    s.state,
+                                    crossh_terminal::ProgramState::Done
+                                        | crossh_terminal::ProgramState::Error
+                                )
+                            })
+                    })
+                })
+            });
+            if needs_ack {
+                self.send_workspace_op(WorkspaceOp::AcknowledgeProgramStatus { pane_id }, cx);
+            }
+            // 本地视图即时清（远端由 daemon 回写全局清）
+            if let Some(view) = self.workspace.pane_view(pane_id).cloned() {
+                view.acknowledge_program_status(cx);
+            }
+        }
     }
 
     pub(crate) fn activate_project(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {

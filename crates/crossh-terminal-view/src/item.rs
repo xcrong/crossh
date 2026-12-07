@@ -21,6 +21,8 @@ pub trait TerminalItem {
     fn state(&self, cx: &App) -> ConnState;
     fn cwd(&self, cx: &App) -> Option<String>;
     fn title(&self, cx: &App) -> Option<String>;
+    /// shell marker 上报的前台命令首词；空闲时为 `None`。
+    fn running_command(&self, cx: &App) -> Option<String>;
     fn tab_title(&self, cx: &App, fallback: &str) -> String;
     fn is_command_running(&self, cx: &App) -> bool;
     /// 最近一次 OSC 7501 报告的状态。
@@ -52,6 +54,10 @@ impl TerminalItem for Entity<TerminalView> {
 
     fn title(&self, cx: &App) -> Option<String> {
         self.read(cx).title().map(str::to_owned)
+    }
+
+    fn running_command(&self, cx: &App) -> Option<String> {
+        self.read(cx).running_command().map(str::to_owned)
     }
 
     fn tab_title(&self, cx: &App, fallback: &str) -> String {

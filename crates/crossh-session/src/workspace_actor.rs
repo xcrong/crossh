@@ -43,6 +43,10 @@ pub enum Effect {
         session_id: SessionId,
         size: TermSize,
     },
+    /// 已读确认后清 daemon 侧 `FeedState` 的 `done/error`（防下次快照复活）。
+    AcknowledgeProgramStatus {
+        session_id: SessionId,
+    },
 }
 
 pub enum WorkspaceCommand {
@@ -70,6 +74,12 @@ pub enum WorkspaceCommand {
     PaneCwdChanged {
         session_id: SessionId,
         cwd: PathBuf,
+    },
+    /// PTY 侧程序状态聚合变化（poller 上报，revision-neutral 重发快照）。
+    ProgramStatusChanged {
+        session_id: SessionId,
+        status: Option<crossh_core::terminal::ProgramStatus>,
+        has_unread: bool,
     },
     ResizePane {
         session_id: SessionId,
@@ -229,6 +239,14 @@ impl WorkspaceActor {
                 self.on_pane_cwd_changed(&session_id, cwd);
                 false
             }
+            WorkspaceCommand::ProgramStatusChanged {
+                session_id,
+                status,
+                has_unread,
+            } => {
+                self.on_program_status_changed(&session_id, status, has_unread);
+                false
+            }
             WorkspaceCommand::ResizePane { session_id, size } => {
                 self.on_resize(&session_id, size);
                 false
@@ -302,6 +320,10 @@ impl WorkspaceActor {
                 let result = self.workspace.set_pane_cwd_checked(*pane_id, cwd, &status);
                 self.finish_layout_result(request.request_id, request, result, reply)
                     .await;
+                return;
+            }
+            WorkspaceOp::AcknowledgeProgramStatus { pane_id } => {
+                self.handle_acknowledge(*pane_id, request.request_id, reply);
                 return;
             }
             _ => {}
@@ -802,6 +824,76 @@ impl WorkspaceActor {
         });
     }
 
+    /// 程序状态聚合变化：仅运行时字段变化 → `Applied`、保持 revision 并重发快照。
+    fn on_program_status_changed(
+        &mut self,
+        session_id: &SessionId,
+        status: Option<crossh_core::terminal::ProgramStatus>,
+        has_unread: bool,
+    ) {
+        let Some(pane_id) = self.runtime.session_pane.get(session_id).copied() else {
+            return;
+        };
+        let current_status = self.runtime.program_status.get(&pane_id).cloned();
+        let current_unread = self.runtime.program_unread.contains(&pane_id);
+        if current_status == status && current_unread == has_unread {
+            return;
+        }
+        match status.clone() {
+            Some(status) => {
+                self.runtime.program_status.insert(pane_id, status);
+            }
+            None => {
+                self.runtime.program_status.remove(&pane_id);
+            }
+        }
+        if has_unread {
+            self.runtime.program_unread.insert(pane_id);
+        } else {
+            self.runtime.program_unread.remove(&pane_id);
+        }
+        // revision-neutral：只重发快照，不推 revision、不落盘
+        self.publish();
+    }
+
+    /// 已读确认：全局已读（last-writer-wins），revision-neutral；并清 daemon 侧 `done/error` 防复活。
+    fn handle_acknowledge(
+        &mut self,
+        pane_id: PaneId,
+        request_id: u64,
+        reply: Option<oneshot::Sender<WorkspaceMutateReply>>,
+    ) {
+        let had_unread = self.runtime.program_unread.remove(&pane_id);
+        let status_is_done_error = self.runtime.program_status.get(&pane_id).is_some_and(|s| {
+            matches!(
+                s.state,
+                crossh_core::terminal::ProgramState::Done
+                    | crossh_core::terminal::ProgramState::Error
+            )
+        });
+        if status_is_done_error {
+            self.runtime.program_status.remove(&pane_id);
+        }
+        // 即使本地无变化也尝试清远端 `FeedState`（幂等，防快照复活）
+        if let Some(session_id) = self.runtime.pane_session.get(&pane_id).cloned() {
+            let _ = self
+                .effects
+                .send(Effect::AcknowledgeProgramStatus { session_id });
+        }
+        if had_unread || status_is_done_error {
+            self.publish();
+        }
+        self.send_reply(SendReply {
+            reply,
+            request_id,
+            outcome: MutateOutcome::Applied,
+            created: CreatedIds::default(),
+            error: None,
+            durable: false,
+            storage_error: None,
+        });
+    }
+
     fn on_persistence(&mut self, result: PersistenceResult) {
         self.runtime.storage_error = result.result.err();
         self.publish();
@@ -926,6 +1018,8 @@ fn node_equal(
             left.session == right.session
                 && left.cwd_available == right.cwd_available
                 && left.status == right.status
+                && left.program_status == right.program_status
+                && left.has_unread == right.has_unread
         }
         (
             PaneNodeSnapshot::Split {
@@ -1466,5 +1560,122 @@ mod tests {
         assert_eq!(retry.outcome, MutateOutcome::Applied);
         assert_eq!(retry.revision, revision);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn acknowledge_clears_unread_revision_neutral() {
+        use crossh_core::terminal::{ProgramSource, ProgramState, ProgramStatus};
+        let root = temp_dir("ack");
+        let (mut handle, mut effects) = spawn(Arc::new(OkSaver));
+        let opened = mutate(
+            &handle,
+            WorkspaceOp::OpenProject { root: root.clone() },
+            None,
+        )
+        .await;
+        let pane_id = opened.created.pane.expect("pane");
+        let revision = opened.revision;
+        // 模拟 daemon 上报 blocked（revision-neutral 发布）
+        let session_id = "sess-ack".to_string();
+        handle
+            .commands
+            .send(WorkspaceCommand::BindSession {
+                pane_id,
+                session_id: session_id.clone(),
+            })
+            .unwrap();
+        handle
+            .commands
+            .send(WorkspaceCommand::ProgramStatusChanged {
+                session_id: session_id.clone(),
+                status: Some(ProgramStatus {
+                    state: ProgramState::Blocked,
+                    app: Some("deploy".into()),
+                    msg: None,
+                    progress: None,
+                    id: None,
+                    kind: None,
+                    title: None,
+                    source: ProgramSource::Osc7501,
+                }),
+                has_unread: true,
+            })
+            .unwrap();
+        let with_status = wait_for(&mut handle, "program status", |snapshot| {
+            pane(snapshot, pane_id).has_unread
+        })
+        .await;
+        assert_eq!(with_status.revision, revision, "运行时字段不推 revision");
+        // ack 全局已读，同样 revision-neutral
+        let ack = mutate(
+            &handle,
+            WorkspaceOp::AcknowledgeProgramStatus { pane_id },
+            None,
+        )
+        .await;
+        assert_eq!(ack.outcome, MutateOutcome::Applied);
+        assert_eq!(ack.revision, revision);
+        // actor 发副作用清远端 FeedState，防快照复活
+        assert!(matches!(
+            effects.try_recv(),
+            Ok(Effect::AcknowledgeProgramStatus { session_id: sid }) if sid == session_id
+        ));
+        let cleared = wait_for(&mut handle, "ack clears", |snapshot| {
+            !pane(snapshot, pane_id).has_unread
+        })
+        .await;
+        assert_eq!(cleared.revision, revision);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn runtime_fields_equal_covers_program_status() {
+        use crate::workspace::{PaneSnapshot, TermSize};
+        use crossh_core::terminal::{ProgramSource, ProgramState, ProgramStatus};
+        use std::path::PathBuf;
+        fn leaf(status: Option<ProgramStatus>, unread: bool) -> PaneSnapshot {
+            PaneSnapshot {
+                id: PaneId(1),
+                cwd: PathBuf::from("/tmp"),
+                size: TermSize::default(),
+                session: None,
+                cwd_available: true,
+                status: PaneStatus::Dormant {
+                    reason: PaneStatusReason::NotStarted,
+                },
+                program_status: status,
+                has_unread: unread,
+            }
+        }
+        fn snap(leaf: PaneSnapshot) -> WorkspaceSnapshot {
+            WorkspaceSnapshot {
+                revision: 7,
+                active_project: None,
+                projects: vec![],
+                storage_error: None,
+            }
+            .clone()
+        }
+        let st = || ProgramStatus {
+            state: ProgramState::Working,
+            app: Some("cargo".into()),
+            msg: None,
+            progress: None,
+            id: None,
+            kind: None,
+            title: None,
+            source: ProgramSource::Osc7501,
+        };
+        let a = leaf(Some(st()), false);
+        let b = leaf(Some(st()), true);
+        assert!(!super::node_equal(
+            &crate::workspace::PaneNodeSnapshot::Leaf(a.clone()),
+            &crate::workspace::PaneNodeSnapshot::Leaf(b.clone())
+        ));
+        assert!(super::node_equal(
+            &crate::workspace::PaneNodeSnapshot::Leaf(a.clone()),
+            &crate::workspace::PaneNodeSnapshot::Leaf(a)
+        ));
+        let _ = snap(b);
     }
 }

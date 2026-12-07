@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use crossh_core::terminal::{ProgramState, ProgramStatus, strip_shell_host_prefix};
 use crossh_session::workspace::{
     PaneId, PaneNodeSnapshot, PaneSnapshot, PaneStatus, ProjectSnapshot, TabId, TabSnapshot,
     WorkspaceSnapshot,
@@ -71,6 +72,44 @@ pub(crate) fn project_pane_count(project: &ProjectSnapshot) -> usize {
         .sum()
 }
 
+/// 本地乐观焦点：点分屏时先改本地快照的 `active_project/active_tab/active_pane`，
+/// 让 tab 标题/状态点/后缀/tooltip 立刻切到被点 pane；daemon 新 revision 到达后
+/// 自然收敛（同 revision 合并本就保留本地活动位置）。
+/// 返回是否发生变更（调用方据此 `notify`；未变更不刷）。
+pub(crate) fn set_active_pane(snapshot: &mut WorkspaceSnapshot, pane_id: PaneId) -> bool {
+    let mut found: Option<(usize, usize)> = None;
+    for (project_index, project) in snapshot.projects.iter().enumerate() {
+        for (tab_index, tab) in project.tabs.iter().enumerate() {
+            if tab.layout.find_pane(pane_id).is_some() {
+                found = Some((project_index, tab_index));
+                break;
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let Some((project_index, tab_index)) = found else {
+        return false;
+    };
+    let project_id = snapshot.projects[project_index].id;
+    let tab_id = snapshot.projects[project_index].tabs[tab_index].id;
+    let mut changed = false;
+    if snapshot.active_project != Some(project_id) {
+        snapshot.active_project = Some(project_id);
+        changed = true;
+    }
+    if snapshot.projects[project_index].active_tab != Some(tab_id) {
+        snapshot.projects[project_index].active_tab = Some(tab_id);
+        changed = true;
+    }
+    if snapshot.projects[project_index].tabs[tab_index].active_pane != Some(pane_id) {
+        snapshot.projects[project_index].tabs[tab_index].active_pane = Some(pane_id);
+        changed = true;
+    }
+    changed
+}
+
 /// 项目内任一 pane 持有会话；`Starting` 也算活跃，避免拉起会话的瞬间 rail 头像闪烁。
 pub(crate) fn project_has_live_session(project: &ProjectSnapshot) -> bool {
     project.tabs.iter().any(|tab| {
@@ -80,8 +119,26 @@ pub(crate) fn project_has_live_session(project: &ProjectSnapshot) -> bool {
     })
 }
 
-/// tab 的稳定显示标题：自定义标题 > 活跃 pane cwd 的目录名 > 序号。
+/// tab 的稳定显示标题：自定义标题 > 7501 app/title（非 idle）> 前台运行命令 >
+/// 终端标题 > cwd 的目录名 > 序号。
+///
+/// - 7501 聚合（`program_status.app` 优先、`title` 兜底）来自 daemon 快照，无需
+///   视图参与；opencode 等不发 7501 时靠调用方传入的前台命令或终端标题。
+/// - 终端标题由调用方（`tab_strip` 从本地视图 `title()`）传入：去 host 前缀后
+///   为空、`Terminal`、或路径形态（shell 默认下发 cwd）时忽略，回落到 cwd。
+/// - 前台命令由调用方（`tab_strip` 从本地视图 `running_command()`，shell marker
+///   首词）传入：优先级低于 7501，高于终端标题；daemon 侧无进程名字段。
 pub(crate) fn tab_title(tab: &TabSnapshot, index: usize) -> String {
+    tab_title_with_terminal(tab, index, None, None)
+}
+
+/// 带终端标题与前台命令的完整优先级：`tab_title` 的视图注入版本（`tab_strip` 用）。
+pub(crate) fn tab_title_with_terminal(
+    tab: &TabSnapshot,
+    index: usize,
+    terminal_title: Option<&str>,
+    running_command: Option<&str>,
+) -> String {
     if let Some(title) = tab
         .title
         .as_deref()
@@ -89,13 +146,102 @@ pub(crate) fn tab_title(tab: &TabSnapshot, index: usize) -> String {
     {
         return title.to_string();
     }
-    let cwd = tab
-        .active_pane
-        .and_then(|id| tab.layout.find_pane(id))
-        .or_else(|| tab.layout.leaves().next())
-        .map(|pane| pane.cwd.as_path());
+    if let Some(app) = active_program_app(tab) {
+        return app;
+    }
+    if let Some(command) = running_command_title(running_command) {
+        return command;
+    }
+    if let Some(app) = terminal_app_title(terminal_title) {
+        return app;
+    }
+    let cwd = active_pane_for_tab(tab).map(|pane| pane.cwd.as_path());
     cwd.and_then(display_name)
         .unwrap_or_else(|| format!("tab {}", index + 1))
+}
+
+/// tab 内聚合优先级取首个可用 7501 应用名：活跃 pane 优先，其它叶子兜底。
+/// `idle`/空一律忽略（与状态点回落规则一致）。
+fn active_program_app(tab: &TabSnapshot) -> Option<String> {
+    let active = tab
+        .active_pane
+        .and_then(|id| tab.layout.find_pane(id))
+        .and_then(|pane| program_app_name(pane.program_status.as_ref()));
+    if active.is_some() {
+        return active;
+    }
+    tab.layout
+        .leaves()
+        .find_map(|pane| program_app_name(pane.program_status.as_ref()))
+}
+
+fn program_app_name(status: Option<&ProgramStatus>) -> Option<String> {
+    let status = status?;
+    if matches!(status.state, ProgramState::Idle) {
+        return None;
+    }
+    status
+        .app
+        .as_deref()
+        .filter(|app| !app.trim().is_empty())
+        .map(|app| app.trim().to_string())
+        .or_else(|| {
+            status
+                .title
+                .as_deref()
+                .filter(|title| !title.trim().is_empty())
+                .map(|title| title.trim().to_string())
+        })
+}
+
+/// 前台运行命令候选：shell marker 首词，空/空白忽略（回落终端标题或 cwd）。
+/// 不做路径过滤：它是显式前台命令，不同于 shell 默认下发的 cwd 标题。
+fn running_command_title(raw: Option<&str>) -> Option<String> {
+    let command = raw?.trim();
+    if command.is_empty() {
+        return None;
+    }
+    Some(command.to_string())
+}
+
+/// 清洗终端原始标题：去 `user@host:` 前缀，空/`Terminal`/路径形态忽略。
+/// 路径形态即 shell 默认（下发 cwd），此时回落 cwd 而不是误显示长路径。
+fn terminal_app_title(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let vuos = strip_shell_host_prefix(raw);
+    let title = vuos.trim();
+    if title.is_empty() || title.eq_ignore_ascii_case("terminal") {
+        return None;
+    }
+    if is_path_like_title(title) {
+        return None;
+    }
+    Some(title.to_string())
+}
+
+/// 路径形态判定（`title.rs` 私有 `is_path_like` 的调用方侧最小复刻）：
+/// 含分隔符或常见路径前缀即视为 shell 下发的 cwd，不当 app 名。
+fn is_path_like_title(title: &str) -> bool {
+    title.starts_with("~/")
+        || title.starts_with('/')
+        || title.starts_with('\\')
+        || title.starts_with("./")
+        || title.starts_with("../")
+        || title.contains('/')
+        || title.contains('\\')
+        || title
+            .as_bytes()
+            .get(1..3)
+            .is_some_and(|drive| drive[0] == b':' && matches!(drive[1], b'/' | b'\\'))
+}
+
+fn active_pane_for_tab(tab: &TabSnapshot) -> Option<&PaneSnapshot> {
+    tab.active_pane
+        .and_then(|id| tab.layout.find_pane(id))
+        .or_else(|| tab.layout.leaves().next())
 }
 
 fn display_name(path: &Path) -> Option<String> {
@@ -151,6 +297,8 @@ fn merge_node_runtime(current: &mut PaneNodeSnapshot, incoming: &PaneNodeSnapsho
             current.session = incoming.session.clone();
             current.cwd_available = incoming.cwd_available;
             current.status = incoming.status.clone();
+            current.program_status = incoming.program_status.clone();
+            current.has_unread = incoming.has_unread;
         }
         (
             PaneNodeSnapshot::Split {
@@ -227,6 +375,8 @@ mod tests {
             status: PaneStatus::Dormant {
                 reason: PaneStatusReason::NotStarted,
             },
+            program_status: None,
+            has_unread: false,
         }
     }
 
@@ -340,6 +490,43 @@ mod tests {
     }
 
     #[test]
+    fn same_revision_merges_program_status_and_unread() {
+        use crossh_core::terminal::{ProgramSource, ProgramState, ProgramStatus};
+        let current = snapshot();
+        let mut incoming = current.clone();
+        let PaneNodeSnapshot::Split { first, .. } = &mut incoming.projects[0].tabs[0].layout else {
+            unreachable!()
+        };
+        let PaneNodeSnapshot::Leaf(first) = first.as_mut() else {
+            unreachable!()
+        };
+        first.program_status = Some(ProgramStatus {
+            state: ProgramState::Blocked,
+            app: Some("deploy".into()),
+            msg: None,
+            progress: None,
+            id: None,
+            kind: None,
+            title: None,
+            source: ProgramSource::Osc7501,
+        });
+        first.has_unread = true;
+
+        let merged = merge_snapshot(current, incoming);
+        let PaneNodeSnapshot::Split { first, .. } = &merged.projects[0].tabs[0].layout else {
+            unreachable!()
+        };
+        let PaneNodeSnapshot::Leaf(first) = first.as_ref() else {
+            unreachable!()
+        };
+        assert_eq!(
+            first.program_status.as_ref().map(|s| s.state),
+            Some(ProgramState::Blocked)
+        );
+        assert!(first.has_unread);
+    }
+
+    #[test]
     fn newer_revision_replaces_and_older_is_ignored() {
         let current = snapshot();
         let mut newer = current.clone();
@@ -376,6 +563,147 @@ mod tests {
         let mut titled = tab.clone();
         titled.title = Some("work".into());
         assert_eq!(tab_title(&titled, 0), "work");
+    }
+
+    fn pane_with_status(id: u64, cwd: &str, status: Option<ProgramStatus>) -> PaneSnapshot {
+        let mut leaf = pane(id, cwd);
+        leaf.program_status = status;
+        leaf
+    }
+
+    fn app_status(app: &str) -> ProgramStatus {
+        ProgramStatus {
+            state: crossh_core::terminal::ProgramState::Working,
+            app: Some(app.into()),
+            msg: None,
+            progress: None,
+            id: None,
+            kind: None,
+            title: None,
+            source: crossh_core::terminal::ProgramSource::Osc7501,
+        }
+    }
+
+    fn tab_with_leaves(first: PaneSnapshot, second: PaneSnapshot, active: PaneId) -> TabSnapshot {
+        TabSnapshot {
+            id: TabId(2),
+            title: None,
+            default_command: None,
+            active_pane: Some(active),
+            layout: PaneNodeSnapshot::Split {
+                id: SplitId(3),
+                axis: Axis::Row,
+                ratio: 0.5,
+                first: Box::new(PaneNodeSnapshot::Leaf(first)),
+                second: Box::new(PaneNodeSnapshot::Leaf(second)),
+            },
+        }
+    }
+
+    #[test]
+    fn tab_title_prefers_program_app_over_cwd() {
+        let tab = tab_with_leaves(
+            pane_with_status(4, "/one/a", Some(app_status("opencode"))),
+            pane(5, "/one/b"),
+            PaneId(4),
+        );
+        assert_eq!(tab_title(&tab, 0), "opencode");
+        // 自定义标题仍最高。
+        let mut titled = tab.clone();
+        titled.title = Some("work".into());
+        assert_eq!(tab_title(&titled, 0), "work");
+    }
+
+    #[test]
+    fn tab_title_ignores_idle_program_status() {
+        let mut idle = app_status("opencode");
+        idle.state = crossh_core::terminal::ProgramState::Idle;
+        let tab = tab_with_leaves(
+            pane_with_status(4, "/one/a", Some(idle)),
+            pane(5, "/one/b"),
+            PaneId(4),
+        );
+        assert_eq!(tab_title(&tab, 0), "a");
+    }
+
+    #[test]
+    fn tab_title_with_terminal_falls_back_to_app_then_terminal_then_cwd() {
+        let tab = tab_with_leaves(pane(4, "/one/a"), pane(5, "/one/b"), PaneId(4));
+        // 无 7501 时终端标题（opencode）优先于 cwd。
+        assert_eq!(
+            tab_title_with_terminal(&tab, 0, Some("opencode"), None),
+            "opencode"
+        );
+        // 终端标题是路径（shell 默认）时回落 cwd。
+        assert_eq!(tab_title_with_terminal(&tab, 0, Some("/one/a"), None), "a");
+        assert_eq!(
+            tab_title_with_terminal(&tab, 0, Some("alice@host: ~/one/a"), None),
+            "a"
+        );
+        assert_eq!(
+            tab_title_with_terminal(&tab, 0, Some("Terminal"), None),
+            "a"
+        );
+        assert_eq!(tab_title_with_terminal(&tab, 0, None, None), "a");
+        // 7501 app 高于终端标题。
+        let with_app = tab_with_leaves(
+            pane_with_status(4, "/one/a", Some(app_status("claude"))),
+            pane(5, "/one/b"),
+            PaneId(4),
+        );
+        assert_eq!(
+            tab_title_with_terminal(&with_app, 0, Some("opencode"), None),
+            "claude"
+        );
+    }
+
+    #[test]
+    fn tab_title_prefers_running_command_over_terminal_and_cwd() {
+        let tab = tab_with_leaves(pane(4, "/one/jijin"), pane(5, "/one/b"), PaneId(4));
+        // 前台跑 opencode 但终端标题仍是旧 cwd 时，显示 opencode 而不是目录名。
+        assert_eq!(
+            tab_title_with_terminal(&tab, 0, Some("/one/jijin"), Some("opencode")),
+            "opencode"
+        );
+        // 前台命令高于终端标题。
+        assert_eq!(
+            tab_title_with_terminal(&tab, 0, Some("vim"), Some("opencode")),
+            "opencode"
+        );
+        // 空命令回落到终端标题 / cwd。
+        assert_eq!(
+            tab_title_with_terminal(&tab, 0, Some("vim"), Some("  ")),
+            "vim"
+        );
+        assert_eq!(tab_title_with_terminal(&tab, 0, None, Some("")), "jijin");
+        assert_eq!(tab_title_with_terminal(&tab, 0, None, None), "jijin");
+        // 7501 app 仍高于前台命令；自定义标题最高。
+        let with_app = tab_with_leaves(
+            pane_with_status(4, "/one/jijin", Some(app_status("claude"))),
+            pane(5, "/one/b"),
+            PaneId(4),
+        );
+        assert_eq!(
+            tab_title_with_terminal(&with_app, 0, None, Some("opencode")),
+            "claude"
+        );
+        let mut titled = with_app.clone();
+        titled.title = Some("work".into());
+        assert_eq!(
+            tab_title_with_terminal(&titled, 0, Some("vim"), Some("opencode")),
+            "work"
+        );
+    }
+
+    #[test]
+    fn set_active_pane_moves_focus_optimistically() {
+        let mut current = snapshot();
+        assert!(set_active_pane(&mut current, PaneId(5)));
+        assert_eq!(current.projects[0].tabs[0].active_pane, Some(PaneId(5)));
+        // 重复点同 pane 不刷。
+        assert!(!set_active_pane(&mut current, PaneId(5)));
+        // 不存在的 pane 不改。
+        assert!(!set_active_pane(&mut current, PaneId(99)));
     }
 
     #[test]

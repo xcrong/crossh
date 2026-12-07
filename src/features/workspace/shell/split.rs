@@ -354,6 +354,8 @@ mod tests {
             status: crossh_session::workspace::PaneStatus::Dormant {
                 reason: crossh_session::workspace::PaneStatusReason::NotStarted,
             },
+            program_status: None,
+            has_unread: false,
         })
     }
 

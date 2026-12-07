@@ -190,6 +190,7 @@ pub async fn run(
     let handle = spawn_workspace_actor(workspace, store, effects_tx, mirror.clone());
     spawn_effect_runtime(sessions.clone(), handle.commands.clone(), effects_rx);
     spawn_cwd_poller(sessions.clone(), handle.commands.clone());
+    spawn_program_poller(sessions.clone(), handle.commands.clone());
     let runtime = WorkspaceRuntime {
         commands: handle.commands,
         snapshots: handle.snapshots,
@@ -279,6 +280,14 @@ fn spawn_effect_runtime(
                         }
                     }
                 }
+                Effect::AcknowledgeProgramStatus { session_id } => {
+                    if let Some(handle) = sessions.lock().await.get(&session_id).cloned() {
+                        let mut entry = handle.lock().await;
+                        if let Ok(mut feed) = entry.child.feed.lock() {
+                            feed.acknowledge_program_status();
+                        }
+                    }
+                }
             }
         }
     });
@@ -313,6 +322,46 @@ fn spawn_cwd_poller(sessions: Sessions, commands: mpsc::UnboundedSender<Workspac
                 let _ = commands.send(WorkspaceCommand::PaneCwdChanged {
                     session_id,
                     cwd: std::path::PathBuf::from(cwd),
+                });
+            }
+        }
+    });
+}
+
+/// 轮询 PTY 的程序状态聚合，变化时通知 actor（revision-neutral；与 cwd 同批快照可见）。
+fn spawn_program_poller(sessions: Sessions, commands: mpsc::UnboundedSender<WorkspaceCommand>) {
+    tokio::spawn(async move {
+        let mut seen: HashMap<SessionId, (Option<String>, bool)> = HashMap::new();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let mut updates = Vec::new();
+            {
+                let map = sessions.lock().await;
+                for (id, handle) in map.iter() {
+                    let Ok(entry) = handle.try_lock() else {
+                        continue;
+                    };
+                    let Ok(feed) = entry.child.feed.lock() else {
+                        continue;
+                    };
+                    let status = feed.program().cloned();
+                    let has_unread = feed.program_has_unread();
+                    // 用 JSON 指纹去重（`ProgramStatus` 含 `app/msg/progress/id/kind/title`）
+                    let fingerprint = status
+                        .as_ref()
+                        .map(|s| serde_json::to_string(s).unwrap_or_default());
+                    let key = (fingerprint, has_unread);
+                    if seen.get(id) != Some(&key) {
+                        seen.insert(id.clone(), key);
+                        updates.push((id.clone(), status, has_unread));
+                    }
+                }
+            }
+            for (session_id, status, has_unread) in updates {
+                let _ = commands.send(WorkspaceCommand::ProgramStatusChanged {
+                    session_id,
+                    status,
+                    has_unread,
                 });
             }
         }
@@ -390,6 +439,9 @@ async fn handle_conn(
             }
             MessageKind::WorkspaceMutate => {
                 handle_workspace_mutate(&writer, &runtime, &payload).await?;
+            }
+            MessageKind::ProgramRecordsGet => {
+                handle_program_records_get(&writer, &sessions, &runtime, &payload).await?;
             }
             _ => handle_unknown(&writer).await?,
         }
@@ -759,6 +811,45 @@ async fn handle_workspace_mutate(
             .await
         }
     }
+}
+
+async fn handle_program_records_get(
+    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    sessions: &Sessions,
+    runtime: &WorkspaceRuntime,
+    payload: &[u8],
+) -> io::Result<()> {
+    use crate::protocol::{ProgramRecords, ProgramRecordsGet};
+    let request: ProgramRecordsGet = serde_json::from_slice(payload)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad records get"))?;
+    let revision = runtime.snapshots.borrow().revision;
+    // pane_id → session_id：经快照 `session` 字段定位，再读 `FeedState::records()`
+    let pane_id = crate::workspace::PaneId(request.pane_id);
+    let session_id: Option<SessionId> = runtime.snapshots.borrow().projects.iter().find_map(|p| {
+        p.tabs.iter().find_map(|t| {
+            t.layout
+                .find_pane(pane_id)
+                .and_then(|pane| pane.session.clone())
+        })
+    });
+    let mut records = Vec::new();
+    if let Some(session_id) = session_id {
+        let map = sessions.lock().await;
+        if let Some(handle) = map.get(&session_id) {
+            if let Ok(entry) = handle.try_lock() {
+                if let Ok(feed) = entry.child.feed.lock() {
+                    records = feed.program_records();
+                }
+            }
+        }
+    }
+    let body = serde_json::to_vec(&ProgramRecords {
+        pane_id: request.pane_id,
+        records,
+        revision,
+    })
+    .unwrap_or_default();
+    send_frame(writer, MessageKind::ProgramRecords, &body).await
 }
 
 async fn handle_unknown(writer: &Arc<Mutex<OwnedWriteHalf>>) -> io::Result<()> {

@@ -61,6 +61,10 @@ pub enum MessageKind {
     /// 只做分段标记，不占 `seq`；`Attached.end_seq` 仍是总流字节偏移。
     /// 旧端解码为 `Unknown` 后跳过，单流照常显示（C1）。
     Size = 22,
+    /// Inbox 按需拉全量请求（JSON `ProgramRecordsGet`）。
+    ProgramRecordsGet = 23,
+    /// Inbox 全量应答（JSON `ProgramRecords`）。
+    ProgramRecords = 24,
     /// 未知帧占位：解码把一切未识别 kind 折到这里，读帧循环跳过。
     /// 永不编码（`as u8 = 255` 仅占位）；旧端靠它容错新帧。
     Unknown = 255,
@@ -91,6 +95,8 @@ impl MessageKind {
             20 => Some(Self::WorkspaceSnapshot),
             21 => Some(Self::WorkspaceMutateReply),
             22 => Some(Self::Size),
+            23 => Some(Self::ProgramRecordsGet),
+            24 => Some(Self::ProgramRecords),
             255 => Some(Self::Unknown),
             _ => None,
         }
@@ -317,6 +323,23 @@ pub struct ExitedNotice {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ReplayEndMarker {
     pub end_seq: u64,
+}
+
+/// Inbox 按需拉全量请求（`ProgramRecordsGet`）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ProgramRecordsGet {
+    pub pane_id: u64,
+    /// 调用方当前快照 revision；应答携带 daemon 当前 revision，落后标 `stale`。
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+}
+
+/// Inbox 全量应答（`ProgramRecords`）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ProgramRecords {
+    pub pane_id: u64,
+    pub records: Vec<crossh_core::terminal::ProgramStatus>,
+    pub revision: u64,
 }
 
 /// `Output` 载荷：8 字节小端 `end_seq` + 原始字节。

@@ -14,6 +14,20 @@ impl AppShell {
         response: SystemNotificationResponse,
         cx: &mut Context<Self>,
     ) -> bool {
+        // 程序状态通知：tag `program-status:{pane}:{id}`，直接解析 pane 跳转（复用 `reveal_pane`）
+        if let Some(tag) = response.tag.as_ref().strip_prefix("program-status:") {
+            if let Some(pane_str) = tag.split(':').next()
+                && let Ok(pane_id) = pane_str.parse::<u64>()
+            {
+                let pane_id = PaneId(pane_id);
+                self.reveal_pane(pane_id, cx);
+                if let Some(view) = self.workspace.pane_view(pane_id) {
+                    view.request_focus(cx);
+                }
+                cx.notify();
+                return true;
+            }
+        }
         let hit = self
             .workspace
             .pane_views

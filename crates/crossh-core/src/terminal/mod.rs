@@ -7,8 +7,8 @@ pub mod shell_select;
 pub mod title;
 
 pub use program_status::{
-    FEATURE_DETECTION_REPLY, Osc7501Scanner, ProgramState, ProgramStatus, StatusUpdate,
-    parse_program_status,
+    FEATURE_DETECTION_REPLY, Osc7501Scanner, ProgramKind, ProgramSource, ProgramState,
+    ProgramStatus, RecordStore, StatusUpdate, parse_program_status,
 };
 pub use shell::{
     LocalShellEnvironment, RemoteShell, ShellCommandMarker, ShellPromptMarker,

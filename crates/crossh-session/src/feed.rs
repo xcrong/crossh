@@ -6,7 +6,9 @@
 //! - 回放不重复触发状态变化：重连客户端拿到的是字节回放，`FeedState` 不重放
 //!   `StatusUpdate`（规格 R3 的"不重复触发"由"状态只进、字节只读"保证）。
 
-use crossh_core::terminal::{Osc7501Scanner, ProgramState, ProgramStatus, StatusUpdate};
+use crossh_core::terminal::{
+    Osc7501Scanner, ProgramState, ProgramStatus, RecordStore, StatusUpdate,
+};
 
 use crate::session::{
     ALT_SCREEN, Query, RedrawNudgeInput, ReplayRing, RingSegment, TerminalModes, redraw_nudge,
@@ -41,6 +43,7 @@ pub struct FeedState {
     scanner: Osc7501Scanner,
     osc7: Osc7Scanner,
     cwd: Option<String>,
+    store: RecordStore,
     program: Option<ProgramStatus>,
     seq: u64,
 }
@@ -56,26 +59,30 @@ impl FeedState {
         // 与环内字节同一批折叠：全量记得前史，环只记得现存，对照即知首画去留。
         self.modes.feed(bytes);
         // 同批记提示符：`133` 残留后续以前台为准（`replayed_at_prompt`）。
+        let was_at_prompt = self.prompt.is_at_prompt();
         self.prompt.feed(bytes);
+        let prompt_rising = !was_at_prompt && self.prompt.is_at_prompt();
         self.seq += bytes.len() as u64;
         let mut program_changed = false;
         for update in self.scanner.feed(bytes) {
-            match update {
-                StatusUpdate::Set(status) => {
-                    if self.program.as_ref() != Some(&status) {
-                        self.program = Some(status);
-                        program_changed = true;
-                    }
-                }
-                StatusUpdate::Clear => {
-                    if self.program.is_some() {
-                        self.program = None;
-                        program_changed = true;
-                    }
-                }
-                // 特性探测由客户端 VT 回答（D2 出向通道），服务端忽略。
-                StatusUpdate::Query => {}
+            // 特性探测由客户端 VT 回答（D2 出向通道），服务端忽略。
+            if matches!(update, StatusUpdate::Query) {
+                continue;
             }
+            if self.store.apply(update) {
+                program_changed = true;
+            }
+        }
+        // 提示符上升沿（裸 `133;A/B`，标题通道不触发）：清 working/blocked 留 done/error；
+        // 从未见过 133 的 pane 永不自动清除。
+        if prompt_rising && self.prompt.seen_133() && self.store.clear_prompt_states() {
+            program_changed = true;
+        }
+        // 聚合同批派生：cwd 与程序状态同一快照可见
+        let aggregated = self.store.aggregated();
+        if self.program != aggregated {
+            self.program = aggregated;
+            program_changed = true;
         }
         let mut update = FeedUpdate {
             cwd: None,
@@ -185,6 +192,25 @@ impl FeedState {
     pub fn program(&self) -> Option<&ProgramStatus> {
         self.program.as_ref()
     }
+
+    /// 全量记录（Inbox 按需拉取用，`app` 已继承）。
+    pub fn program_records(&self) -> Vec<ProgramStatus> {
+        self.store.records()
+    }
+
+    /// 是否有未读（聚合为 `blocked/done/error`）。
+    pub fn program_has_unread(&self) -> bool {
+        self.store.has_unread()
+    }
+
+    /// 用户确认：移除 `done/error`，返回聚合是否变化。
+    pub fn acknowledge_program_status(&mut self) -> bool {
+        if self.store.acknowledge() {
+            self.program = self.store.aggregated();
+            return true;
+        }
+        false
+    }
 }
 
 /// 程序状态名（会话表 `ls` 显示用，不做结构化透出）。
@@ -206,6 +232,7 @@ pub fn program_state_name(state: ProgramState) -> &'static str {
 #[derive(Debug, Default)]
 struct PromptTracker {
     at_prompt: bool,
+    seen_133: bool,
     state: PromptState,
     buf: Vec<u8>,
 }
@@ -262,10 +289,11 @@ impl PromptTracker {
 
     /// 终止符到达：`133;A/B` 置位，`133;C/D` 清零，其余忽略。
     fn apply(&mut self) {
-        if self.buf.len() >= 5 && self.buf[..4] == *b"133;" {
-            match self.buf[4] {
-                b'A' | b'B' => self.at_prompt = true,
-                b'C' | b'D' => self.at_prompt = false,
+        if self.buf.len() >= 4 && self.buf[..4] == *b"133;" {
+            self.seen_133 = true;
+            match self.buf.get(4) {
+                Some(b'A') | Some(b'B') => self.at_prompt = true,
+                Some(b'C') | Some(b'D') => self.at_prompt = false,
                 _ => {}
             }
         }
@@ -274,6 +302,10 @@ impl PromptTracker {
 
     fn is_at_prompt(&self) -> bool {
         self.at_prompt
+    }
+
+    fn seen_133(&self) -> bool {
+        self.seen_133
     }
 }
 
@@ -430,6 +462,56 @@ mod tests {
         let update = feed.push(b"\x1b]133;D;0\x07\x1b]9;/tmp/plain\x07");
         assert_eq!(update.cwd, None);
         assert_eq!(feed.cwd(), None);
+    }
+
+    #[test]
+    fn multi_record_cwd_and_aggregation_together() {
+        // 同批含 OSC 7 + 7501 多记录：cwd 与程序聚合同时更新
+        let mut feed = FeedState::new();
+        let update = feed.push(
+            b"\x1b]7;file://localhost/tmp/work\x07\x1b]7501;state=working:app=deploy\x1b\\\x1b]7501;state=working:id=us-east:progress=40\x1b\\\x1b]7501;state=blocked:id=eu-west:kind=permission\x1b\\",
+        );
+        assert!(update.changed);
+        assert_eq!(feed.cwd(), Some("/tmp/work"));
+        let agg = feed.program().expect("agg");
+        assert_eq!(agg.state, ProgramState::Blocked);
+        assert_eq!(feed.program_records().len(), 3);
+        assert!(feed.program_has_unread());
+    }
+
+    #[test]
+    fn query_roundtrip_no_state_change() {
+        // `?` 探测往返无状态变化（服务端忽略，客户端 VT 才回写）
+        let mut feed = FeedState::new();
+        feed.push(b"\x1b]7501;state=working:app=cargo\x1b\\");
+        let before = feed.program().cloned();
+        let update = feed.push(b"\x1b]7501;?\x1b\\");
+        assert!(!update.changed);
+        assert_eq!(feed.program(), before.as_ref());
+    }
+
+    #[test]
+    fn prompt_rising_edge_clears_working_keeps_done() {
+        let mut feed = FeedState::new();
+        feed.push(b"\x1b]7501;state=working:app=cargo\x1b\\");
+        assert_eq!(feed.program().map(|s| s.state), Some(ProgramState::Working));
+        // 裸 133;B 上升沿清 working
+        let update = feed.push(b"\x1b]133;B\x07");
+        assert!(update.changed);
+        assert_eq!(feed.program(), None);
+        // done 不被提示符清除
+        feed.push(b"\x1b]7501;state=done:app=cargo\x1b\\");
+        let update = feed.push(b"\x1b]133;A\x07");
+        assert!(!update.changed);
+        assert_eq!(feed.program().map(|s| s.state), Some(ProgramState::Done));
+        // 无集成 pane（从未见过 133）不误清：标题通道不触发
+        let mut plain = FeedState::new();
+        plain.push(b"\x1b]7501;state=working:app=cargo\x1b\\");
+        plain.push(b"\x1b]0;crossh-command-status=0:1:xxx\x07");
+        assert_eq!(
+            plain.program().map(|s| s.state),
+            Some(ProgramState::Working)
+        );
     }
 
     #[test]

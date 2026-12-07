@@ -140,6 +140,34 @@ fn shell_lifecycle_markers(
     )
 }
 
+/// 前台命令在 tab 显示用的候选上限（字符数）。
+const MAX_RUNNING_COMMAND_LEN: usize = 32;
+
+/// 从 shell marker 的完整命令里提取 tab 候选：取首词、去引号、截 32 字符。
+/// 空命令返回 `None`，调用方回落到 cwd。
+fn extract_running_command(command: &str) -> Option<String> {
+    let token = command.split_whitespace().next()?;
+    let token = token.trim_matches(|c| c == '\'' || c == '"' || c == '`');
+    if token.is_empty() {
+        return None;
+    }
+    if token.chars().count() > MAX_RUNNING_COMMAND_LEN {
+        Some(token.chars().take(MAX_RUNNING_COMMAND_LEN).collect())
+    } else {
+        Some(token.to_owned())
+    }
+}
+
+/// `CommandStarted` 存首词；空命令保持 `None` 以便回落 cwd。
+fn store_running_command(slot: &mut Option<String>, raw_command: &str) {
+    *slot = extract_running_command(raw_command);
+}
+
+/// `CommandFinished` / `PromptReached` 清空，退出回 cwd。
+fn clear_running_command(slot: &mut Option<String>) {
+    *slot = None;
+}
+
 fn open_navigation_target(
     target: &zed_terminal::MaybeNavigationTarget,
     kind: zed_terminal::LinkOpenKind,
@@ -179,6 +207,9 @@ pub struct TerminalView {
     pub state: ConnState,
     pub cwd: Option<String>,
     title: Option<String>,
+    /// shell marker 上报的前台命令首词（`CommandStarted` 存、`PromptReached` 清）。
+    /// 终端标题 OSC0 被 marker 通道占用时，tab 回落到它而不是旧 cwd。
+    current_command: Option<String>,
     /// 最近一次 OSC 7501 报告的状态，随 `ProgramStatusChanged` 事件同步。
     program_status: Option<ProgramStatus>,
     ime_marked_text: String,
@@ -318,6 +349,7 @@ impl TerminalView {
                 state: ConnState::Connecting,
                 cwd: initial_cwd,
                 title: None,
+                current_command: None,
                 program_status: None,
                 ime_marked_text: String::new(),
                 bell_pending: false,
@@ -515,12 +547,14 @@ impl TerminalView {
             }
 
             if let Some(marker) = command_marker {
+                store_running_command(&mut this.current_command, &marker.command);
                 cx.emit(TerminalEvent::CommandStarted {
                     command: marker.command,
                     cwd: Some(marker.cwd),
                 });
             }
             if let Some(marker) = prompt_marker {
+                clear_running_command(&mut this.current_command);
                 cx.emit(TerminalEvent::CommandFinished {
                     status: Some(marker.status),
                 });
@@ -998,20 +1032,37 @@ impl TerminalView {
         self.title.as_deref()
     }
 
+    /// 前台命令首词（`opencode …` → `opencode`）；空闲时为 `None`。
+    pub fn running_command(&self) -> Option<&str> {
+        self.current_command
+            .as_deref()
+            .filter(|command| !command.trim().is_empty())
+    }
+
     /// 最近一次 OSC 7501 报告的状态（供 tab 状态点等 UI 消费）。
     pub fn program_status(&self) -> Option<&ProgramStatus> {
         self.program_status.as_ref()
     }
 
     /// 用户回到该终端时停止展示 done/error 状态；working/blocked 照常显示。
+    /// 本地即时清（`Terminal` 记录树同步清），远端另由 `AcknowledgeProgramStatus` 回写 daemon。
     pub fn acknowledge_program_status(&mut self, cx: &mut Context<Self>) {
-        let acknowledged = matches!(
-            self.program_status.as_ref().map(|s| s.state),
-            Some(ProgramState::Done | ProgramState::Error)
-        );
-        if acknowledged {
-            self.program_status = None;
+        let changed = self
+            .zed_terminal
+            .update(cx, |terminal, _| terminal.acknowledge_program_status());
+        if changed {
+            self.program_status = self.zed_terminal.read(cx).program_status().cloned();
             cx.emit(TerminalEvent::ProgramStatusChanged);
+        } else {
+            // 视图缓存兜底：底层无变化但缓存仍为 done/error（历史快照）时清掉
+            let acknowledged = matches!(
+                self.program_status.as_ref().map(|s| s.state),
+                Some(ProgramState::Done | ProgramState::Error)
+            );
+            if acknowledged {
+                self.program_status = None;
+                cx.emit(TerminalEvent::ProgramStatusChanged);
+            }
         }
     }
 
@@ -1374,5 +1425,48 @@ mod tests {
             start + BELL_SOUND_MIN_INTERVAL,
             BELL_NOTIFICATION_MIN_INTERVAL,
         ));
+    }
+
+    #[test]
+    fn running_command_keeps_first_word_and_strips_quotes() {
+        assert_eq!(
+            extract_running_command("opencode --help"),
+            Some("opencode".to_owned())
+        );
+        assert_eq!(
+            extract_running_command("  'opencode' foo"),
+            Some("opencode".to_owned())
+        );
+        assert_eq!(
+            extract_running_command("\"vim\" file.txt"),
+            Some("vim".to_owned())
+        );
+    }
+
+    #[test]
+    fn running_command_truncates_and_falls_back_on_empty() {
+        let long = "x".repeat(40);
+        assert_eq!(
+            extract_running_command(&format!("{long} arg")),
+            Some("x".repeat(MAX_RUNNING_COMMAND_LEN))
+        );
+        assert!(extract_running_command("").is_none());
+        assert!(extract_running_command("   ").is_none());
+        assert!(extract_running_command("''").is_none());
+    }
+
+    #[test]
+    fn command_lifecycle_stores_first_word_and_clears_on_prompt() {
+        let mut slot: Option<String> = None;
+        // `CommandStarted` 存首词。
+        store_running_command(&mut slot, "opencode --model foo");
+        assert_eq!(slot.as_deref(), Some("opencode"));
+        // 空命令回落：保持 `None`。
+        store_running_command(&mut slot, "   ");
+        assert!(slot.is_none());
+        store_running_command(&mut slot, "vim file");
+        // `PromptReached`（`CommandFinished` 同点）清空。
+        clear_running_command(&mut slot);
+        assert!(slot.is_none());
     }
 }

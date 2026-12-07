@@ -141,6 +141,34 @@ tab:
     blocked: 等待输入
     done: 已完成
     error: 出错
+  program:
+    kind:
+      permission: 权限确认
+      question: 需要选择
+      auth: 需要登录
+    hover:
+      app: 程序
+      state: 状态
+      kind: 类型
+      progress: 进度
+      title: 标题
+      msg: 消息
+inbox:
+  title: 收件箱
+  empty: 全部正常——没有后台程序需要你处理。
+  blocked_group: 需要输入
+  mark_read: 标为已读
+notify:
+  program:
+    blocked:
+      title: 需要输入——{app}
+      body: "{msg}"
+    done:
+      title: 已完成——{app}
+      body: "{msg}"
+    error:
+      title: 失败——{app}
+      body: "{msg}"
 
 context_menu:
   copy_path: 复制路径

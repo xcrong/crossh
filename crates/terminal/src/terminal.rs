@@ -80,7 +80,7 @@ use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
 #[cfg(not(windows))]
 use alacritty_terminal::tty;
-use crossh_terminal::{ProgramState, ProgramStatus, StatusUpdate};
+use crossh_terminal::{ProgramState, ProgramStatus, RecordStore, StatusUpdate};
 
 /// Process-wide flag set by headless hosts (e.g. the eval CLI) that have no
 /// controlling TTY. In such sandboxes PTY allocation and acquiring a
@@ -1301,6 +1301,7 @@ fn assemble_terminal(options: TerminalBuildOptions) -> Terminal {
 
         selection_head: None,
         breadcrumb_text: String::new(),
+        program_store: RecordStore::new(),
         program_status: None,
         scroll_px: px(0.),
         next_link_id: 0,
@@ -1463,6 +1464,7 @@ impl TerminalBuilder {
 
             selection_head: None,
             breadcrumb_text: String::new(),
+            program_store: RecordStore::new(),
             program_status: None,
             scroll_px: px(0.),
             next_link_id: 0,
@@ -1752,7 +1754,9 @@ pub struct Terminal {
 
     pub breadcrumb_text: String,
     title_override: Option<String>,
-    /// 最近一次 OSC 7501 报告的根记录状态；`None` 表示无状态或已清除。
+    /// OSC 7501 记录树聚合（根 + `id` 子树 + 9;4 影子）；`None` 表示无状态。
+    /// `program_store` 持全量，`program_status` 为聚合缓存（供 tab/hover 同步读）。
+    program_store: RecordStore,
     program_status: Option<ProgramStatus>,
     scroll_px: Pixels,
     next_link_id: usize,
@@ -1918,18 +1922,19 @@ impl Terminal {
                 cx.emit(Event::Bell);
             }
             TerminalBackendEvent::ProgramStatus(update) => match update {
-                StatusUpdate::Set(status) => {
-                    self.program_status = Some(status);
-                    cx.emit(Event::ProgramStatusChanged);
-                }
-                StatusUpdate::Clear => {
-                    if self.program_status.take().is_some() {
+                StatusUpdate::Set(_) | StatusUpdate::Clear { .. } => {
+                    // `Set/Clear` 按 `id` 入树（含 9;4 影子分流），聚合变化才发事件
+                    let before = self.program_status.clone();
+                    self.program_store.apply(update);
+                    let after = self.program_store.aggregated();
+                    if before != after {
+                        self.program_status = after;
                         cx.emit(Event::ProgramStatusChanged);
                     }
                 }
                 // 特性探测必须回复，否则按规范视为协议不支持，程序不再上报
                 StatusUpdate::Query => {
-                    // 回放窗口内不回写：理由同 `PtyWrite` 门。
+                    // 回放窗口内不回写：理由同 `PtyWrite` 门；display-only 下 no-op 不 panic。
                     if !self.replaying_remote {
                         self.write_to_pty(
                             crossh_terminal::FEATURE_DETECTION_REPLY.as_bytes().to_vec(),
@@ -3507,11 +3512,11 @@ impl Terminal {
         cx: &mut Context<Terminal>,
     ) {
         // 规范：进程退出时丢弃 working/blocked 记录；done/error 存活
-        if matches!(
-            self.program_status.as_ref().map(|s| s.state),
-            Some(ProgramState::Working | ProgramState::Blocked)
-        ) {
-            self.program_status = None;
+        let before = self.program_status.clone();
+        self.program_store.clear_exited();
+        let after = self.program_store.aggregated();
+        if before != after {
+            self.program_status = after;
             cx.emit(Event::ProgramStatusChanged);
         }
         if let Some(tx) = &self.completion_tx {
@@ -3587,9 +3592,24 @@ impl Terminal {
         self.vi_mode_enabled
     }
 
-    /// 最近一次 OSC 7501 报告的根记录状态（供 tab 状态点等 UI 消费）。
+    /// OSC 7501 记录树聚合（供 tab 状态点等 UI 消费）；`None` 表无状态。
     pub fn program_status(&self) -> Option<&ProgramStatus> {
         self.program_status.as_ref()
+    }
+
+    /// 全量记录（Inbox 按需拉取用，`app` 已继承）。
+    pub fn program_records(&self) -> Vec<ProgramStatus> {
+        self.program_store.records()
+    }
+
+    /// 用户确认：移除 `done/error`（`working/blocked` 保留）；返回是否变化。
+    /// 调用方据此决定是否发 `ProgramStatusChanged`（`Terminal::process_event` 侧已做）。
+    pub fn acknowledge_program_status(&mut self) -> bool {
+        if self.program_store.acknowledge() {
+            self.program_status = self.program_store.aggregated();
+            return true;
+        }
+        false
     }
 }
 

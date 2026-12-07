@@ -58,11 +58,12 @@ Crossh adds the layer around that grid:
 - OSC 7501 Program Status: output bytes are scanned for `OSC 7501` state
   sequences on the PTY read path before the emulator sees them
   (observation-only; the scanner never consumes or rewrites bytes), and the
-  parsed state drives tab status dots, working-progress suffixes, and label
-  tooltips. The feature probe (`OSC 7501;?`) is answered with the supported
-  state set. MVP trims: hierarchical `id` sub-records, `OSC 9;4` progress
-  mapping, native notifications, and shell-hook cleanup of stale statuses on
-  prompt markers are not implemented.
+  parsed state drives tab `app:state` labels, status dots, progress suffixes,
+  tooltips and hover cards. The feature probe (`OSC 7501;?`) is answered with
+  the supported state set. Hierarchical `id` sub-records, `kind/title`
+  fields, `OSC 9;4` progress mapping (low priority, progress only), Inbox
+  aggregation, native notifications with jump, and prompt-marker cleanup of
+  stale `working/blocked` are implemented (see release notes).
 
 There is no second incremental parser for screen state: output bytes are
 consumed by the single Zed/alacritty emulator for the local session, and the title-channel markers hold up across PTY-read boundaries
@@ -90,10 +91,12 @@ them is a deliberate non-goal: terminal work is now bug-fix only.
   `OSC 1337` prefix is only used internally by the shell hooks as a title
   marker channel.
 - Kitty OSC 99 notifications and OSC 9 / OSC 777 completion notifications:
-  not implemented. Only BEL triggers a native notification, without
-  chunking, stable-ID replacement, explicit close, `alive` queries, buttons,
+  not implemented. Only BEL and program-status (`blocked/done/error`) trigger
+  a native notification, without chunking, stable-ID replacement beyond
+  `program-status:{pane}:{id}`, explicit close, `alive` queries, buttons,
   activation reports, focus actions, expiry, or capability queries.
-- Windows Terminal OSC 9;4 progress: not implemented.
+- Windows Terminal OSC 9;4 progress: mapped to `working/error` (low priority,
+  progress only; `0` clears only the 9;4 shadow, 7501 takes precedence).
 - xterm `modifyOtherKeys` and the Kitty keyboard protocol: no input-encoding
   support beyond Zed's basic ESC-sequence encoding. The checked-in Vim
   fixture proves the emulator decodes `CSI > 4 ; 2 m` / `CSI > 4 ; m`, not

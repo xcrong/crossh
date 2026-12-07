@@ -141,6 +141,34 @@ tab:
     blocked: Blocked
     done: Done
     error: Error
+  program:
+    kind:
+      permission: permission
+      question: question
+      auth: auth
+    hover:
+      app: App
+      state: State
+      kind: Kind
+      progress: Progress
+      title: Title
+      msg: Message
+inbox:
+  title: Inbox
+  empty: All clear — no background program needs you.
+  blocked_group: Needs input
+  mark_read: Mark read
+notify:
+  program:
+    blocked:
+      title: Needs input — {app}
+      body: "{msg}"
+    done:
+      title: Done — {app}
+      body: "{msg}"
+    error:
+      title: Failed — {app}
+      body: "{msg}"
 
 context_menu:
   copy_path: Copy Path

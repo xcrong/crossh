@@ -16,6 +16,7 @@ use crossh_session::workspace::{
     WorkspaceSnapshot,
 };
 use crossh_terminal::ConnState;
+use crossh_terminal::ProgramStatus;
 use crossh_terminal_view::TerminalView;
 
 use super::projection;
@@ -50,6 +51,9 @@ pub(crate) struct WorkspaceState {
     pub(crate) default_command_runs: BTreeSet<TabId>,
     /// 拖动分屏手柄时共享给全局鼠标监听的比例状态。
     pub(crate) split_drag_cell: Rc<Cell<Option<SplitDrag>>>,
+    /// 程序状态通知：上次已见聚合（`should_notify` 比对用）与限频时间戳。
+    pub(crate) program_last: BTreeMap<PaneId, ProgramStatus>,
+    pub(crate) program_throttle: std::collections::HashMap<String, std::time::Instant>,
 }
 
 impl WorkspaceState {
@@ -72,6 +76,8 @@ impl WorkspaceState {
             pane_subscriptions: BTreeMap::new(),
             default_command_runs: BTreeSet::new(),
             split_drag_cell: Rc::new(Cell::new(None)),
+            program_last: BTreeMap::new(),
+            program_throttle: std::collections::HashMap::new(),
         }
     }
 
