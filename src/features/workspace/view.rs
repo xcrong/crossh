@@ -6,9 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, DispatchPhase, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, DispatchPhase, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px, transparent_black,
 };
 
 use crate::features::settings::is_settings_window_open;
@@ -98,7 +98,8 @@ pub fn render_main(
                 .border_1()
                 .border_color(theme::border_strong())
                 .bg(theme::raised())
-                .text_xs()
+                .text_sm()
+                .shadow_sm()
                 .text_color(theme::text())
                 .child(SharedString::from(status.clone())),
         );
@@ -301,6 +302,10 @@ fn render_split_divider(
     highlight: bool,
 ) -> impl IntoElement {
     let drag_cell = shell.workspace.split_drag_cell.clone();
+    // 拖拽中强制高亮：命中区内的线变 accent + 加粗，松手（drag 清除）即恢复。
+    let dragging = drag_cell
+        .get()
+        .is_some_and(|drag| drag.split_id == split_id);
     if axis == Axis::Row {
         div()
             .id(("split-divider", split_id.0))
@@ -313,9 +318,13 @@ fn render_split_divider(
             .justify_center()
             .child(
                 div()
-                    .w(px(1.))
+                    .w(if dragging { px(2.) } else { px(1.) })
                     .h_full()
-                    .bg(theme::border())
+                    .bg(if dragging {
+                        theme::accent()
+                    } else {
+                        theme::border()
+                    })
                     .hover(|style| style.bg(theme::accent())),
             )
             .on_mouse_down(
@@ -344,9 +353,9 @@ fn render_split_divider(
             .justify_center()
             .child(
                 div()
-                    .h(px(1.))
+                    .h(if dragging { px(2.) } else { px(1.) })
                     .w_full()
-                    .bg(if highlight {
+                    .bg(if dragging || highlight {
                         theme::accent()
                     } else {
                         theme::border()
@@ -398,6 +407,19 @@ fn render_pane_leaf(
             theme::border()
         });
     }
+    // 焦点内圈：左右下三边由内容 wrapper 补 1px 极淡 accent 光晕，顶边留空交还
+    // leaf 顶边框/分栏线，避免叠成双线；inactive 用透明占位，切换焦点不抖动。
+    let content = div()
+        .size_full()
+        .border_l_1()
+        .border_r_1()
+        .border_b_1()
+        .border_color(if active {
+            Hsla::from(theme::accent()).opacity(0.3)
+        } else {
+            transparent_black()
+        })
+        .child(content);
     leaf.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, _event, _window, cx| {

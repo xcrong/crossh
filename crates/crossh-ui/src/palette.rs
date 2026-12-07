@@ -56,13 +56,14 @@ pub const fn text() -> Rgb {
 }
 
 pub const fn muted_text() -> Rgb {
+    // 小字在 raised/overlay 上约 3.9:1，不足 4.5:1，只用于非关键辅助信息；
+    // 关键小字请用 text。
     Rgb::from_hex(0x9aa6b0)
 }
 
 pub const fn faint_text() -> Rgb {
-    // tty7 设计：辅助文字在内容/侧栏/浮层背景上均需 ≥4.5:1，不再叠加透明度。
-    // #939FAB 在 canvas/sidebar/surface 上通过；raised/overlay 上仍不足，
-    // ponytail: 已知上限，后续按 tty7 Surfaces 做分表面文字阶梯再收敛。
+    // 辅助文字在内容/侧栏/浮层背景上均需 ≥4.5:1，不再叠加透明度。
+    // 实测 canvas(0x1f242a) 上约 5.8:1 达标；raised/overlay 上不足，仅用于装饰性弱文案。
     Rgb::from_hex(0x939fab)
 }
 

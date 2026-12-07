@@ -66,16 +66,18 @@ pub(crate) fn render_compose_bar(
         .overflow_y_scroll()
         .overflow_x_scroll()
         .track_scroll(&scroll)
-        .bg(theme::canvas())
+        // 上浮输入：raised 底 + border 描边，与 filter_bar 的 canvas 凹陷形成对比；
+        // focus 时 accent 描边 + 阴影，失焦回落。
+        .bg(theme::raised())
         .border_1()
-        .border_color(theme::border_strong())
+        .border_color(theme::border())
         .rounded(px(theme::RADIUS_SM))
         .relative()
         .text_sm()
         .text_color(theme::text())
         .track_focus(&focus)
         .tab_stop(true)
-        .focus(|style| style.border_color(theme::focus_ring()))
+        .focus(|style| style.border_color(theme::accent()).shadow_sm())
         .on_click({
             let focus = focus.clone();
             move |_ev, window, cx| window.focus(&focus, cx)
