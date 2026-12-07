@@ -1252,6 +1252,7 @@ pub(super) fn render_diff_line(
     }
     let number = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
     div()
+        .min_w(content_width)
         .h(px(DIFF_ROW_HEIGHT))
         .flex_none()
         .flex()
