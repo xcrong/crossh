@@ -40,7 +40,8 @@ impl RenderOnce for StatusBar {
             .px_3()
             .border_t_1()
             .border_color(theme::border())
-            .bg(theme::surface())
+            // 精致化：底栏用 sidebar 底，与侧栏呼应、与主 canvas 拉开。
+            .bg(theme::sidebar())
             .text_xs()
             .text_color(theme::muted_text())
             .children(self.children)

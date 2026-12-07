@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    px,
+    px, transparent_black,
 };
 
 use crate::features::workspace::projection;
@@ -97,8 +97,9 @@ fn render_sidebar_titlebar() -> impl IntoElement {
         .border_color(theme::border())
         .child(
             div()
-                .w(px(24.))
-                .h(px(24.))
+                // 精致化：logo 容器 28px 更通透，圆角跟随 RADIUS_SM。
+                .w(px(28.))
+                .h(px(28.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -106,7 +107,7 @@ fn render_sidebar_titlebar() -> impl IntoElement {
                 .bg(theme::accent_soft())
                 .border_1()
                 .border_color(theme::border_strong())
-                .child(icons::logo(20.)),
+                .child(icons::logo(22.)),
         )
         .child(
             div()
@@ -479,16 +480,26 @@ fn render_project_row(
     div()
         .id(("project-row", project_id.0))
         .w_full()
-        .min_h(px(44.))
-        .px_2()
+        // 精致化：46px 高 + 10px 横向内边距，呼吸感更足；
+        // selected 用 accent_soft 底 + 1px accent 边，hover 只给 surface 不抢选中。
+        .min_h(px(46.))
+        .px(px(10.))
         .py_1()
         .flex()
         .items_center()
         .gap_2()
         .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
-        .when(selected, |row| row.bg(theme::accent_soft()))
-        .hover(|style| style.bg(theme::surface()))
+        .border_1()
+        .border_color(transparent_black())
+        .when(selected, |row| {
+            row.bg(theme::accent_soft())
+                .border_color(theme::accent())
+                .hover(|style| style.bg(theme::accent_soft()))
+        })
+        .when(!selected, |row| {
+            row.hover(|style| style.bg(theme::surface()))
+        })
         .tooltip(move |_window, cx| {
             cx.new(|_| Tooltip::new(SharedString::from(detail.clone())))
                 .into()

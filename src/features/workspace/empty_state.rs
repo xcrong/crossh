@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px, transparent_black,
 };
 
 use crate::features::workspace::shell::AppShell;
@@ -63,6 +63,21 @@ pub(crate) fn render(
         .items_start();
     panel = if compact { panel.px_4() } else { panel.px_6() };
     panel = panel
+        // 精致化：hero logo 容器奠定品牌锚点，accent_soft 底 + 32px logo，不引入新插画依赖。
+        .child(
+            div()
+                .w(px(48.))
+                .h(px(48.))
+                .mb_3()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(theme::RADIUS_MD))
+                .bg(theme::accent_soft())
+                .border_1()
+                .border_color(theme::border_strong())
+                .child(icons::logo(32.)),
+        )
         .child(
             div()
                 .text_lg()
@@ -147,7 +162,10 @@ fn render_continue_entry(
         .gap_3()
         .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
-        .hover(|style| style.bg(theme::surface()))
+        // 精致化：常驻透明边框占位，hover 时只换色不抖动，配 surface 底。
+        .border_1()
+        .border_color(transparent_black())
+        .hover(|style| style.bg(theme::surface()).border_color(theme::border()))
         .child(
             div()
                 .w(px(28.))

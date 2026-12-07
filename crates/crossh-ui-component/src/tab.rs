@@ -277,10 +277,14 @@ impl RenderOnce for TabItem {
             .h(px(28.))
             .px_1()
             .rounded(px(theme::RADIUS_SM))
-            // tty7：顶栏当前项用中性 selected 阶，不用强调色底 + 下划线抢主操作。
-            // ponytail: 暂复用 overlay 作 selected 阶，后续按 tty7 Surfaces 建 hover/selected/pressed 阶梯。
-            .when(active, |tab| tab.bg(theme::overlay()))
-            .when(!active, |tab| tab.hover(|style| style.bg(theme::raised())))
+            // 精致化：active 用 raised 底 + 底部 2px mint 线（Linear 式选中），
+            // inactive hover 只给 surface，不抢强调色；drag_over 保持 overlay 不变。
+            .when(active, |tab| {
+                tab.bg(theme::raised())
+                    .border_b_2()
+                    .border_color(theme::accent())
+            })
+            .when(!active, |tab| tab.hover(|style| style.bg(theme::surface())))
             .child(label_view)
             .children(children);
         if let Some((button, on_mouse_down)) = on_mouse_down {

@@ -21,7 +21,9 @@ impl Rgb {
 }
 
 pub const fn canvas() -> Rgb {
-    Rgb::from_hex(0x23272e)
+    // 视觉分层：canvas 最深，承载终端主区；sidebar/surface/raised 逐级提亮，
+    // 让侧栏与主区、卡片与底之间有明确深度差，同属深石墨不跳色。
+    Rgb::from_hex(0x1f242a)
 }
 
 pub const fn sidebar() -> Rgb {
@@ -29,19 +31,20 @@ pub const fn sidebar() -> Rgb {
 }
 
 pub const fn surface() -> Rgb {
-    Rgb::from_hex(0x2d343d)
+    Rgb::from_hex(0x303942)
 }
 
 pub const fn raised() -> Rgb {
-    Rgb::from_hex(0x36404a)
+    Rgb::from_hex(0x3a4550)
 }
 
 pub const fn border() -> Rgb {
-    Rgb::from_hex(0x3e4954)
+    // 1px 线在深底上可见但不抢眼：比 surface 高一阶，比文字低得多。
+    Rgb::from_hex(0x43525f)
 }
 
 pub const fn border_strong() -> Rgb {
-    Rgb::from_hex(0x505f6e)
+    Rgb::from_hex(0x5a6b7d)
 }
 
 pub const fn overlay() -> Rgb {
@@ -72,7 +75,8 @@ pub const fn accent_hover() -> Rgb {
 }
 
 pub const fn accent_soft() -> Rgb {
-    Rgb::from_hex(0x173a34)
+    // 选中底比旧值略提亮，在深底上更通透，与 accent 边框配合不发闷。
+    Rgb::from_hex(0x1d443c)
 }
 
 pub const fn info() -> Rgb {
@@ -113,7 +117,7 @@ mod tests {
 
     #[test]
     fn palette_tokens_expose_expected_channels() {
-        assert_eq!(canvas().channels(), (35, 39, 46));
+        assert_eq!(canvas().channels(), (31, 36, 42));
         assert_eq!(accent().channels(), (125, 224, 189));
         assert_eq!(danger().hex(), 0xf28b8b);
     }

@@ -58,7 +58,8 @@ impl ButtonVariant {
             Self::Secondary => ButtonStyle {
                 background: theme::surface(),
                 foreground: theme::text(),
-                border: theme::border(),
+                // 精致化：次按钮用强边框，在深底上有清晰轮廓但不抢主按钮。
+                border: theme::border_strong(),
                 hover_background: theme::raised(),
                 active_background: theme::border(),
             },

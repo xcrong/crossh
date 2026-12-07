@@ -28,8 +28,11 @@ pub fn filter_row(id: impl Into<SharedString>) -> Stateful<Div> {
     div().id(id.into()).m_2().flex().items_center().gap_2()
 }
 
-/// 筛选框统一样式：值/占位/IME + 选区/光标透传 + 空值颜色 + `surface` 背景 +
+/// 筛选框统一样式：值/占位/IME + 选区/光标透传 + 空值颜色 + `canvas` 背景 +
 /// 横向撑满 + 框内后缀搜索图标。
+///
+/// 精致化：用 canvas 底 + 边框让输入区在 sidebar/surface 上凹进去，
+/// 与周围层级拉开；边框与圆角由 TextInput 统一绘制，此处只定背景。
 ///
 /// 调用方仍需链式追加 `.entity(...).on_key_down(...)`（`TextInput` 要求 entity 注册 IME），
 /// 以及 `.on_pointer_select(...)`（缺省时输入框只有点击聚焦，鼠标无法放置光标或拖选）。
@@ -51,7 +54,7 @@ pub fn filter_text_input<V>(
         .selection(selection)
         .cursor(cursor)
         .text_color(filter_text_color(empty))
-        .bg(theme::surface())
+        .bg(theme::canvas())
         .flex_1()
         .suffix_icon(icons::IconName::Search)
 }

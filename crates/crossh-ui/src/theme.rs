@@ -16,8 +16,9 @@ pub const TAB_HEIGHT: f32 = 38.0;
 pub const STATUS_BAR_HEIGHT: f32 = 27.0;
 // tty7 侧栏单行 28px（搜索/切换同高）；36px 太空，30px 仍保留 24px 行内命中区。
 pub const ROW_HEIGHT: f32 = 30.0;
-pub const RADIUS_SM: f32 = 4.0;
-pub const RADIUS_MD: f32 = 8.0;
+// 全站圆角统一 6/10：小控件 6px 更现代，大卡片 10px 更柔；调用方只用常量，自动生效。
+pub const RADIUS_SM: f32 = 6.0;
+pub const RADIUS_MD: f32 = 10.0;
 
 fn color(value: Rgb) -> Rgba {
     rgb(value.hex())

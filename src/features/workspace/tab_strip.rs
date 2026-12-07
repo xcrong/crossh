@@ -264,7 +264,10 @@ fn render_tab_entry(
 }
 
 pub(super) fn render_tab_strip(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {
-    let mut strip = TabStrip::new("tab-strip").track_scroll(&shell.tab_scroll);
+    // 精致化：标签条加底边线，与主区分隔更利落。
+    let mut strip = TabStrip::new("tab-strip")
+        .border_bottom()
+        .track_scroll(&shell.tab_scroll);
 
     if let Some(project) = shell.workspace.active_project() {
         let project_id = project.id;
