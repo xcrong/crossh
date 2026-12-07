@@ -222,6 +222,7 @@ define_icons! {
     Server => "icons/server.svg",
     ShieldAlert => "icons/shield-alert.svg",
     Terminal => "icons/terminal.svg",
+    TextWrap => "icons/text-wrap.svg",
     Trash => "icons/trash.svg",
     Upload => "icons/upload.svg",
     X => "icons/x.svg",

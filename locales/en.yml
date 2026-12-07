@@ -240,6 +240,7 @@ git:
   staged: Staged
   working: Working Tree
   refresh: Refresh
+  wrap: Wrap
   no_changes: No changes
   no_selection: Select a file to see its diff
   no_diff: No text changes

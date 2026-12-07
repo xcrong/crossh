@@ -19,7 +19,7 @@ use crossh_ui_component::context_menu::render_context_menu;
 use crossh_ui_component::{
     Badge, BadgeTone, Banner, BannerLayout, BannerTone, Button, ButtonSize, ButtonVariant, Hint,
     ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, clamp_panel_width, git_line_metric,
-    git_status_metrics, list_pane, list_state_body, pane_toolbar, selectable_row,
+    git_status_metrics, list_pane, list_state_body, pane_toolbar, scroll_y, selectable_row,
 };
 
 use super::session::{ChangeKey, DiffState, OperationState};
@@ -388,6 +388,23 @@ impl GitWindow {
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.refresh_current_page(cx);
                         cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("git-toggle-wrap")
+                    .size(ButtonSize::Icon(px(22.)))
+                    .variant(ButtonVariant::Ghost)
+                    .selected(self.diff_wrap)
+                    .tooltip(i18n::text("git.wrap"))
+                    .icon(icons::icon(icons::IconName::TextWrap, 13.).text_color(
+                        if self.diff_wrap {
+                            theme::accent()
+                        } else {
+                            theme::muted_text()
+                        },
+                    ))
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.toggle_diff_wrap(cx);
                     })),
             )
     }
@@ -887,6 +904,9 @@ impl GitWindow {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.diff_wrap {
+            return self.render_diff_lines_wrapped(key, staged, compact, cx);
+        }
         let key = key.clone();
         div()
             .flex_1()
@@ -918,7 +938,7 @@ impl GitWindow {
                                             .map(|hunk_index| {
                                                 this.render_hunk_action(staged, hunk_index, cx)
                                             });
-                                        render_diff_line(line, content_width, hunk_action)
+                                        render_diff_line(line, content_width, hunk_action, false)
                                     })
                                     .collect::<Vec<_>>()
                             }
@@ -945,6 +965,54 @@ impl GitWindow {
                         })
                         .viewport_from_layout(),
                 ),
+            )
+            .into_any_element()
+    }
+
+    /// 折行模式：不等高行无法用 `uniform_list` 虚拟化，改为普通纵滚容器全量渲染。
+    /// ponytail: 万行大 diff 会一次建全部行元素，接受变卡换来最简实现。
+    fn render_diff_lines_wrapped(
+        &mut self,
+        key: &ChangeKey,
+        staged: bool,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = match &self.session.diff {
+            DiffState::Ready(ready_key, Some(file_diff)) if ready_key == key => file_diff
+                .lines
+                .iter()
+                .map(|line| {
+                    let hunk_action = (line.kind == DiffLineKind::Hunk)
+                        .then_some(line.hunk_index)
+                        .flatten()
+                        .map(|hunk_index| self.render_hunk_action(staged, hunk_index, cx));
+                    render_diff_line(line, px(0.), hunk_action, true)
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(
+                scroll_y(&self.diff_wrap_scroll)
+                    .id(if compact {
+                        "git-diff-wrap-compact"
+                    } else {
+                        "git-diff-wrap"
+                    })
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
+                    .font_family("Lilex")
+                    .child(div().flex().flex_col().children(rows)),
             )
             .into_any_element()
     }
@@ -1220,6 +1288,7 @@ pub(super) fn render_diff_line(
     line: &DiffLine,
     content_width: Pixels,
     hunk_action: Option<AnyElement>,
+    wrap: bool,
 ) -> AnyElement {
     let (background, foreground, rail) = match line.kind {
         DiffLineKind::Hunk => (theme::surface(), theme::muted_text(), theme::info()),
@@ -1227,6 +1296,9 @@ pub(super) fn render_diff_line(
         DiffLineKind::Removed => (theme::diff_del_bg(), theme::diff_del_fg(), theme::danger()),
         DiffLineKind::Context => (theme::canvas(), theme::text(), theme::canvas()),
     };
+    if wrap {
+        return render_diff_line_wrapped(line, background, foreground, rail, hunk_action);
+    }
     if line.kind == DiffLineKind::Hunk {
         return div()
             .min_w(content_width)
@@ -1266,6 +1338,60 @@ pub(super) fn render_diff_line(
                 .flex_shrink_0()
                 .px_2()
                 .whitespace_nowrap()
+                .text_sm()
+                .text_color(foreground)
+                .child(SharedString::from(line.text.clone())),
+        )
+        .into_any_element()
+}
+
+/// 折行模式的单行：高度随换行增长，行号顶对齐；不设最小宽度，无横向滚动。
+/// ponytail: 无空格超长行换不断，由容器 `overflow_x_hidden` 裁掉，保证不错位。
+fn render_diff_line_wrapped(
+    line: &DiffLine,
+    background: gpui::Rgba,
+    foreground: gpui::Rgba,
+    rail: gpui::Rgba,
+    hunk_action: Option<AnyElement>,
+) -> AnyElement {
+    if line.kind == DiffLineKind::Hunk {
+        return div()
+            .min_h(px(DIFF_ROW_HEIGHT))
+            .flex()
+            .items_start()
+            .bg(background)
+            .child(div().w(px(2.)).flex_shrink_0().self_stretch().bg(rail))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py(px(2.))
+                    .whitespace_normal()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(foreground)
+                    .child(SharedString::from(line.text.clone())),
+            )
+            .when_some(hunk_action, |row, action| row.child(action))
+            .into_any_element();
+    }
+    let number = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
+    div()
+        .min_h(px(DIFF_ROW_HEIGHT))
+        .flex()
+        .items_start()
+        .bg(background)
+        .child(div().w(px(2.)).flex_shrink_0().self_stretch().bg(rail))
+        .child(line_number(number(line.old_ln), foreground))
+        .child(line_number(number(line.new_ln), foreground))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .py(px(2.))
+                .whitespace_normal()
                 .text_sm()
                 .text_color(foreground)
                 .child(SharedString::from(line.text.clone())),

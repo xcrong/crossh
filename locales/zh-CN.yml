@@ -240,6 +240,7 @@ git:
   staged: 已暂存
   working: 工作区
   refresh: 刷新
+  wrap: 折行
   no_changes: 没有更改
   no_selection: 选择一个文件以查看差异
   no_diff: 无文本更改

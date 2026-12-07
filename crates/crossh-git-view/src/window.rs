@@ -275,9 +275,12 @@ pub struct GitWindow {
     pub(super) refresh_task: Option<Task<()>>,
     pub(super) changes_scroll: UniformListScrollHandle,
     pub(super) diff_scroll: UniformListScrollHandle,
+    pub(super) diff_wrap: bool,
+    pub(super) diff_wrap_scroll: ScrollHandle,
     pub(super) history_scroll: UniformListScrollHandle,
     pub(super) history_detail_scroll: UniformListScrollHandle,
     pub(super) history_file_diff_scroll: UniformListScrollHandle,
+    pub(super) history_file_wrap_scroll: ScrollHandle,
     pub(super) history_message_scroll: ScrollHandle,
     pub(super) branch_scroll: UniformListScrollHandle,
     pub(super) stash_scroll: UniformListScrollHandle,
@@ -327,9 +330,12 @@ impl GitWindow {
             refresh_task: None,
             changes_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
+            diff_wrap: false,
+            diff_wrap_scroll: ScrollHandle::new(),
             history_scroll: UniformListScrollHandle::new(),
             history_detail_scroll: UniformListScrollHandle::new(),
             history_file_diff_scroll: UniformListScrollHandle::new(),
+            history_file_wrap_scroll: ScrollHandle::new(),
             history_message_scroll: ScrollHandle::new(),
             branch_scroll: UniformListScrollHandle::new(),
             stash_scroll: UniformListScrollHandle::new(),
@@ -603,6 +609,11 @@ impl GitWindow {
 
     pub(super) fn show_changes(&mut self, cx: &mut Context<Self>) {
         self.compact_page = CompactPage::Changes;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_diff_wrap(&mut self, cx: &mut Context<Self>) {
+        self.diff_wrap = !self.diff_wrap;
         cx.notify();
     }
 

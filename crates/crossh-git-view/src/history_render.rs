@@ -658,6 +658,23 @@ impl GitWindow {
                     .into_any_element()
             }
             Some(HistoryFileDiffState::Ready(Some(file_diff))) => {
+                if self.diff_wrap {
+                    let rows = file_diff
+                        .lines
+                        .iter()
+                        .map(|line| render_diff_line(line, px(0.), None, true))
+                        .collect::<Vec<_>>();
+                    return scroll_y(&self.history_file_wrap_scroll)
+                        .id("git-commit-file-diff-wrap")
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .overflow_x_hidden()
+                        .font_family("Lilex")
+                        .child(div().flex().flex_col().children(rows))
+                        .into_any_element();
+                }
                 let content_width = diff_content_width(file_diff);
                 let commit_id = detail.summary.id.clone();
                 div()
@@ -686,7 +703,9 @@ impl GitWindow {
                                     {
                                         file_diff.lines[range]
                                             .iter()
-                                            .map(|line| render_diff_line(line, content_width, None))
+                                            .map(|line| {
+                                                render_diff_line(line, content_width, None, false)
+                                            })
                                             .collect::<Vec<_>>()
                                     }
                                     _ => Vec::new(),
