@@ -33,13 +33,14 @@ fn decode_fixture(source: &str) -> Vec<u8> {
 
 fn display_terminal(cx: &mut TestAppContext) -> gpui::Entity<Terminal> {
     cx.new(|cx| {
-        TerminalBuilder::new_display_only(
+        TerminalBuilder::new_display_only_with_bounds(
             CursorShape::default(),
             AlternateScroll::On,
             Some(64),
             0,
             cx.background_executor(),
             terminal::paths::PathStyle::local(),
+            terminal::TerminalBounds::default(),
         )
         .subscribe(cx)
     })

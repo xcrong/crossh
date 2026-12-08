@@ -872,12 +872,6 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    #[allow(unused)]
-    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled == disabled {
             return;
@@ -894,12 +888,6 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// of the text made by the user.
     ///
     /// See also: [`Self::set_readonly`].
-    #[allow(unused)]
-    pub(crate) fn readonly(mut self, readonly: bool) -> Self {
-        self.readonly = readonly;
-        self
-    }
-
     pub fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
         if self.readonly == readonly {
             return;
@@ -1197,10 +1185,19 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let offset = self.selected_range.start;
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        // FIXME: Avoid to_string
-        let left_part = self.text.slice(0..offset).to_string();
+        let left_slice = self.text.slice(0..offset);
+        // 短文本多为单 chunk：直接借用避免拼接；多 chunk 回落 `to_string`，行为不变。
+        let left_owned;
+        let mut chunks = left_slice.chunks();
+        let left_str = match (chunks.next(), chunks.next()) {
+            (Some(only), None) => only,
+            _ => {
+                left_owned = left_slice.to_string();
+                &left_owned
+            }
+        };
 
-        UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
+        UnicodeSegmentation::split_word_bound_indices(left_str)
             .rfind(|(_, s)| !s.trim_start().is_empty())
             .map(|(i, _)| i)
             .unwrap_or(0)

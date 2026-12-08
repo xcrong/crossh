@@ -1,6 +1,3 @@
-// 普通文本与自适应增长两种布局：代码编辑器变体已删。
-use crate::input::TabSize;
-
 use super::DisplayMap;
 
 /// 文本输入的布局方式：行数与增长策略。
@@ -8,7 +5,6 @@ use super::DisplayMap;
 pub(crate) enum LayoutMode {
     /// 普通文本输入。
     PlainText {
-        tab: TabSize,
         rows: usize,
         /// 是否显示行号栏。
         line_number: bool,
@@ -27,12 +23,10 @@ impl Default for LayoutMode {
     }
 }
 
-#[allow(unused)]
 impl LayoutMode {
     /// 创建默认单行纯文本布局。
     pub(super) fn plain_text() -> Self {
         LayoutMode::PlainText {
-            tab: TabSize::default(),
             rows: 1,
             line_number: false,
         }
@@ -83,7 +77,7 @@ impl LayoutMode {
     }
 
     /// 至少返回 1 行。
-    #[allow(unused)]
+    #[cfg(test)]
     pub(super) fn min_rows(&self) -> usize {
         match self {
             LayoutMode::AutoGrow { min_rows, .. } => *min_rows,
@@ -92,7 +86,6 @@ impl LayoutMode {
         .max(1)
     }
 
-    #[allow(unused)]
     pub(super) fn max_rows(&self) -> usize {
         match self {
             LayoutMode::AutoGrow { max_rows, .. } => *max_rows,
@@ -115,24 +108,15 @@ impl LayoutMode {
             LayoutMode::AutoGrow { .. } => {}
         }
     }
-
-    /// 当前布局的制表符宽度。
-    pub(super) fn tab_size(&self) -> TabSize {
-        match self {
-            LayoutMode::PlainText { tab, .. } => *tab,
-            LayoutMode::AutoGrow { .. } => TabSize::default(),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::input::{TabSize, mode::LayoutMode};
+    use super::LayoutMode;
 
     #[test]
     fn test_plain() {
         let mode = LayoutMode::PlainText {
-            tab: TabSize::default(),
             rows: 5,
             line_number: false,
         };

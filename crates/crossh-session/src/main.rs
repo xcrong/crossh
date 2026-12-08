@@ -48,8 +48,6 @@ async fn run() -> std::io::Result<()> {
     match claim_instance(&token)? {
         Claim::Owner { listener } => {
             log::info!("crossh-daemon owner on {}", listener.local_addr()?);
-            let mut workspace = workspace;
-            crossh_session::workspace_store::migrate_legacy(&mut workspace);
             crossh_session::workspace_store::clear_daemon_error();
             crossh_session::serve::run(
                 tokio::net::TcpListener::from_std(listener).expect("tokio listener"),

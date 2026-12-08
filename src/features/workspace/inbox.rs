@@ -5,6 +5,8 @@
 use crossh_session::workspace::{PaneId, TabId, WorkspaceSnapshot};
 use crossh_terminal::{ProgramState, ProgramStatus};
 
+// TODO(inbox-ui): 视图接线后移除以下各 `allow(dead_code)`（入口 deferred，见 design 开放问题）。
+#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxEntry {
     pub pane_id: PaneId,
@@ -27,6 +29,7 @@ fn rank(state: ProgramState) -> u8 {
 }
 
 /// 聚合全量快照中的程序记录行（无状态 pane 跳过）。
+#[allow(dead_code)]
 pub fn inbox_entries(snapshot: &WorkspaceSnapshot) -> Vec<InboxEntry> {
     let mut out = Vec::new();
     for project in &snapshot.projects {
@@ -59,6 +62,7 @@ pub fn inbox_entries(snapshot: &WorkspaceSnapshot) -> Vec<InboxEntry> {
 }
 
 /// 是否滞后：拉取 revision 与当前快照 revision 不一致即 `stale` 可刷新。
+#[allow(dead_code)]
 pub fn is_stale(entry_revision: u64, current_revision: u64) -> bool {
     entry_revision != current_revision
 }

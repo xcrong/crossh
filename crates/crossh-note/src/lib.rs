@@ -447,23 +447,6 @@ fn rank_notes(notes: Vec<Note>, terms: &[String]) -> Vec<Note> {
     ranked.into_iter().map(|(_, note)| note).collect()
 }
 
-/// Unix 下把目录权限收敛为 `0700` / 文件为 `0600`。
-/// 与 `crossh-core::config::restrict_dir` 同语义，本地实现以避免给纯逻辑库加依赖。
-/// 私有笔记在 umask 022 下新建会得到 0755/0644，同机其他用户可读，必须在打开后收敛；
-/// 老库已存在也要 chmod，否则历史文件永远保持宽松权限。
-#[cfg(unix)]
-fn restrict_dir(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-}
-
-/// Unix 下把文件权限收敛为 `0600`（见 [`restrict_dir`] 的原因）。
-#[cfg(unix)]
-fn restrict_file(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-}
-
 pub struct NoteStore {
     pub path: PathBuf,
     /// 本次打开时若把损坏的旧库备份走了，这里是被备份文件的实际路径
@@ -527,9 +510,11 @@ impl NoteStore {
         #[cfg(unix)]
         {
             if let Some(parent) = path.parent() {
-                restrict_dir(parent).map_err(|e| format!("note.db restrict dir failed: {}", e))?;
+                crossh_core::config::restrict_dir(parent)
+                    .map_err(|e| format!("note.db restrict dir failed: {}", e))?;
             }
-            restrict_file(&path).map_err(|e| format!("note.db restrict file failed: {}", e))?;
+            crossh_core::config::restrict_file(&path)
+                .map_err(|e| format!("note.db restrict file failed: {}", e))?;
         }
         Ok(Self {
             path,
@@ -1244,8 +1229,8 @@ mod tests {
     }
 
     #[test]
-    fn spec_20260903_note__legacy_db_with_tags_opens() {
-        // 老库（带 tags 列 / 带 tags 的 FTS）能正常打开，数据不丢
+    fn spec_20260903_note__tagged_db_with_tags_opens() {
+        // 带 tags 列的库（含 tags 的 FTS）能正常打开，数据不丢
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("note.db");
         {
@@ -1271,7 +1256,7 @@ mod tests {
                     INSERT INTO notes_fts(notes_fts, rowid, content, tags) VALUES ('delete', old.id, old.content, old.tags);
                     INSERT INTO notes_fts(rowid, content, tags) VALUES (new.id, new.content, new.tags);
                 END;
-                INSERT INTO notes (content, tags, pinned, created_at, updated_at) VALUES ('legacy hello', '', 0, 1, 1);
+                INSERT INTO notes (content, tags, pinned, created_at, updated_at) VALUES ('tagged hello', '', 0, 1, 1);
                 INSERT INTO notes (content, tags, pinned, created_at, updated_at) VALUES ('旧数据中文测试', '', 0, 1, 1);
                 "#,
             )
@@ -1298,8 +1283,8 @@ mod tests {
             .unwrap();
         assert!(!fts_sql.contains("tags"));
         drop(conn);
-        // 老数据仍可搜到（英文走 FTS，中文走 LIKE 回退），新写入正常
-        assert_eq!(store.search("legacy").unwrap().len(), 1);
+        // 旧数据仍可搜到（英文走 FTS，中文走 LIKE 回退），新写入正常
+        assert_eq!(store.search("tagged").unwrap().len(), 1);
         assert_eq!(store.search("中文").unwrap().len(), 1);
         store.create("new note").unwrap();
         assert_eq!(store.list().unwrap().len(), 3);
@@ -1834,7 +1819,7 @@ mod tests {
                     INSERT INTO notes_fts(notes_fts, rowid, content) VALUES ('delete', old.id, old.content);
                     INSERT INTO notes_fts(rowid, content) VALUES (new.id, new.content);
                 END;
-                INSERT INTO notes (content, created_at, updated_at) VALUES ('legacy two', 1, 1);
+                INSERT INTO notes (content, created_at, updated_at) VALUES ('hello two', 1, 1);
                 PRAGMA user_version=2;
                 "#,
             )

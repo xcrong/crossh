@@ -118,7 +118,7 @@ fn load_per_section(contents: &str) -> SettingsSnapshot {
         Ok(table) => table,
         Err(_) => return SettingsFile::default().into(),
     };
-    let language: LanguagePreference = match table.get("language") {
+    let language: LanguagePreference = match table.get(crossh_core::locale::LANGUAGE_KEY) {
         None => LanguagePreference::default(),
         Some(value) => value.clone().try_into().unwrap_or_else(|_| {
             log::warn!("invalid settings language, falling back to default");
@@ -231,40 +231,17 @@ pub(crate) fn save(snapshot: &SettingsSnapshot) -> std::io::Result<()> {
     save_atomic(&path, contents.as_bytes())
 }
 
-// ponytail: 与 workspace_store::save_atomic 同模式的最小复制（tmp+sync+bak+rename+目录同步），
-// 不跨 crate 抽公共 helper；上限是两处副本，第三处再统一。
+// settings 语义：固定 `.tmp` 名；权限/目录同步失败只 warn（调用方 save 已建目录）。
 fn save_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("toml.tmp");
-    {
-        use std::io::Write;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    if path.is_file() {
-        let backup = path.with_extension("toml.bak");
-        // Windows 的 rename 不覆盖目标文件；先删旧备份。
-        let _ = fs::remove_file(&backup);
-        fs::rename(path, &backup)?;
-    }
-    fs::rename(&tmp, path)?;
+    crossh_core::config::atomic_write(path, bytes, false)?;
     if let Err(error) = crossh_core::config::restrict_file(path) {
         log::warn!(
             "failed to restrict settings file {}: {error}",
             path.display()
         );
     }
-    #[cfg(unix)]
     if let Some(parent) = path.parent()
-        && let Ok(dir) = fs::File::open(parent)
-        && let Err(error) = dir.sync_all()
+        && let Err(error) = crossh_core::config::sync_dir(parent)
     {
         log::warn!("failed to sync settings dir {}: {error}", parent.display());
     }
@@ -325,19 +302,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_settings_keys_are_ignored() {
+    fn unknown_settings_keys_are_ignored() {
         let snapshot: SettingsSnapshot = toml::from_str::<SettingsFile>(
-            "language = \"English\"\nrecent_local_dirs = [\"/a\"]\nrecent_local_dirs_max = 10\npinned_local_tabs = []\n",
+            "language = \"English\"\nunknown_section_key = [\"/a\"]\nunknown_limit = 10\nunknown_tabs = []\n",
         )
-        .expect("legacy settings should deserialize")
+        .expect("settings should deserialize")
         .into();
         assert_eq!(snapshot.workspace, WorkspaceSettings::default());
     }
 
     #[test]
-    fn legacy_language_only_settings_use_feature_defaults() {
+    fn language_only_settings_use_feature_defaults() {
         let snapshot: SettingsSnapshot = toml::from_str::<SettingsFile>("language = \"English\"")
-            .expect("legacy settings should deserialize")
+            .expect("settings should deserialize")
             .into();
         assert_eq!(snapshot.language, LanguagePreference::English);
         assert_eq!(snapshot.terminal, TerminalSettings::default());
@@ -413,11 +390,11 @@ mod tests {
     }
 
     #[test]
-    fn spec_20260820_open_project_in_editor_legacy_priority_field_is_ignored() {
+    fn spec_20260820_open_project_in_editor_unknown_priority_field_is_ignored() {
         let snapshot: SettingsSnapshot = toml::from_str::<SettingsFile>(
             "editor_command = \"/usr/bin/zed\"\neditor_priority = [\"code\", \"zed\"]",
         )
-        .expect("legacy settings with editor_priority should deserialize")
+        .expect("settings with editor_priority should deserialize")
         .into();
         assert_eq!(
             snapshot.workspace,
@@ -425,7 +402,7 @@ mod tests {
                 editor_command: Some("/usr/bin/zed".into()),
                 ..WorkspaceSettings::default()
             },
-            "旧配置里的检测候选列表被忽略，不影响归一化结果"
+            "配置里的检测候选列表被忽略，不影响归一化结果"
         );
     }
 }

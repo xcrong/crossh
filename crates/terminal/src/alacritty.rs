@@ -1,12 +1,5 @@
-#[cfg(target_os = "windows")]
-use std::num::NonZeroU32;
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
 use std::{
-    borrow::Cow,
-    io,
     ops::RangeInclusive,
-    path::PathBuf,
     sync::Arc,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -15,8 +8,7 @@ mod hyperlinks;
 
 use crate::paths::PathStyle;
 use alacritty_terminal::{
-    event::{Event as AlacTermEvent, EventListener, Notify, WindowSize},
-    event_loop::{EventLoop, Msg, Notifier},
+    event::{Event as AlacTermEvent, EventListener, WindowSize},
     grid::{Dimensions, Grid, GridIterator, Row, Scroll as AlacScroll},
     index::{Boundary, Column, Direction as AlacDirection, Line, Point as AlacPoint},
     selection::{
@@ -29,31 +21,25 @@ use alacritty_terminal::{
         cell::{Cell as AlacCell, Flags, Hyperlink as AlacHyperlink},
         search::{Match, RegexIter, RegexSearch},
     },
-    tty,
     vi_mode::{ViModeCursor, ViMotion as AlacViMotion},
     vte::ansi::{
         ClearMode, CursorShape as AlacCursorShape, CursorStyle as AlacCursorStyle,
         NamedPrivateMode, PrivateMode,
     },
 };
-use anyhow::{Context as _, Result};
 use futures::channel::mpsc::UnboundedSender;
 use vte::ansi::Handler;
-#[cfg(target_os = "windows")]
-use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
 
 use crate::{
     Cell, Color, Content, Cursor, CursorShape, GridLinesChange, HoveredWord, Hyperlink,
     HyperlinkData, IndexedCell, Modes, Point, PtyEvent, Range, RenderableCells, Scroll, Search,
     Selection, SelectionRange, SelectionSide, SelectionType, TerminalBackendEvent, TerminalBounds,
     ViMotion,
-    pty_info::ProcessIdGetter,
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
 
 pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches, sanitize_url_text};
 
-pub(super) type AlacrittyPty = tty::Pty;
 pub(super) type AlacrittyTerm = Term<ZedListener>;
 pub(super) type AlacrittyTermConfig = Config;
 pub(super) type AlacrittyTermLock = FairMutex<AlacrittyTerm>;
@@ -73,52 +59,6 @@ pub(super) struct ZedListener {
 #[derive(Clone, Debug)]
 pub(super) struct AlacrittySearch {
     search: RegexSearch,
-}
-
-#[cfg(unix)]
-impl From<&AlacrittyPty> for ProcessIdGetter {
-    fn from(pty: &AlacrittyPty) -> Self {
-        Self::new(pty.file().as_raw_fd(), pty.child().id())
-    }
-}
-
-#[cfg(windows)]
-impl From<&AlacrittyPty> for ProcessIdGetter {
-    fn from(pty: &AlacrittyPty) -> Self {
-        let child = pty.child_watcher();
-        let handle = child.raw_handle();
-        let fallback_pid = child.pid().unwrap_or_else(|| unsafe {
-            NonZeroU32::new_unchecked(GetProcessId(HANDLE(handle as _)))
-        });
-
-        Self::new(handle as i32, u32::from(fallback_pid))
-    }
-}
-
-pub(super) struct PtySender {
-    notifier: Notifier,
-}
-
-impl PtySender {
-    pub(super) fn notify(&self, input: impl Into<Cow<'static, [u8]>>) {
-        self.notifier.notify(input);
-    }
-
-    pub(super) fn resize(&self, bounds: TerminalBounds) {
-        if let Err(error) = self
-            .notifier
-            .0
-            .send(Msg::Resize(window_size_from_terminal_bounds(bounds)))
-        {
-            log::error!("failed to resize alacritty pty: {error}");
-        }
-    }
-
-    pub(super) fn shutdown(&self) {
-        if let Err(error) = self.notifier.0.send(Msg::Shutdown) {
-            log::debug!("failed to shut down alacritty pty loop: {error}");
-        }
-    }
 }
 
 fn window_size_from_terminal_bounds(bounds: TerminalBounds) -> WindowSize {
@@ -143,18 +83,6 @@ pub(super) fn display_only_term_config(
     }
 }
 
-pub(super) fn pty_term_config(
-    scrolling_history: usize,
-    cursor_shape: SettingsCursorShape,
-) -> AlacrittyTermConfig {
-    Config {
-        scrolling_history,
-        default_cursor_style: alacritty_cursor_style(cursor_shape),
-        semantic_escape_chars: format!("{SEMANTIC_ESCAPE_CHARS}─"),
-        ..Config::default()
-    }
-}
-
 pub(super) fn set_default_cursor_style(
     config: &mut AlacrittyTermConfig,
     cursor_shape: SettingsCursorShape,
@@ -164,38 +92,6 @@ pub(super) fn set_default_cursor_style(
 
 pub(super) fn apply_config(term: &AlacrittyTermLock, config: &AlacrittyTermConfig) {
     term.lock().set_options(config.clone());
-}
-
-#[cfg(not(windows))]
-pub(super) fn current_child_signal_mask() -> io::Result<tty::SignalMask> {
-    tty::SignalMask::current()
-}
-
-pub(super) fn pty_options(
-    shell: Option<(String, Vec<String>)>,
-    working_directory: Option<PathBuf>,
-    env: impl IntoIterator<Item = (String, String)>,
-    #[cfg(not(windows))] child_signal_mask: Option<tty::SignalMask>,
-    #[cfg(windows)] escape_args: bool,
-) -> tty::Options {
-    tty::Options {
-        shell: shell.map(|(program, args)| tty::Shell::new(program, args)),
-        working_directory,
-        drain_on_exit: true,
-        env: env.into_iter().collect(),
-        #[cfg(not(windows))]
-        child_signal_mask,
-        #[cfg(windows)]
-        escape_args,
-    }
-}
-
-pub(super) fn open_pty(
-    options: &tty::Options,
-    bounds: TerminalBounds,
-    window_id: u64,
-) -> io::Result<AlacrittyPty> {
-    tty::new(options, window_size_from_terminal_bounds(bounds), window_id)
 }
 
 pub(super) fn new_term(
@@ -219,34 +115,6 @@ pub(super) fn new_term(
     }
 
     Arc::new(FairMutex::new(term))
-}
-
-pub(super) fn spawn_event_loop(
-    term: Arc<AlacrittyTermLock>,
-    events_tx: UnboundedSender<PtyEvent>,
-    pty: AlacrittyPty,
-    drain_on_exit: bool,
-) -> Result<PtySender> {
-    // 用 TeePty 包装后在读路径旁路收集 OSC 7501 状态报告
-    let pty = crate::pty_tap::TeePty::new(pty, events_tx.clone());
-    let event_loop = EventLoop::new(
-        term,
-        ZedListener {
-            tx: events_tx,
-            // 本地 PTY 无重放：永不抑制。
-            suppress_replies: Arc::new(AtomicBool::new(false)),
-        },
-        pty,
-        drain_on_exit,
-        false,
-    )
-    .context("failed to create event loop")?;
-    let pty_tx = event_loop.channel();
-    let _io_thread = event_loop.spawn();
-
-    Ok(PtySender {
-        notifier: Notifier(pty_tx),
-    })
 }
 
 pub(super) fn resize(term: &mut AlacrittyTerm, bounds: TerminalBounds) {
@@ -1096,43 +964,6 @@ fn process_line(line: String) -> Option<String> {
     }
 }
 
-/// Appends a stringified task summary to the terminal, after its output.
-///
-/// SAFETY: This function should only be called after terminal's PTY is no longer alive.
-/// New text being added to the terminal here, uses "less public" APIs,
-/// which are not maintaining the entire terminal state intact.
-///
-///
-/// The library
-///
-/// * does not increment inner grid cursor's _lines_ on `input` calls
-///   (but displaying the lines correctly and incrementing cursor's columns)
-///
-/// * ignores `\n` and \r` character input, requiring the `newline` call instead
-///
-/// * does not alter grid state after `newline` call
-///   so its `bottommost_line` is always the same additions, and
-///   the cursor's `point` is not updated to the new line and column values
-///
-/// * ??? there could be more consequences, and any further "proper" streaming from the PTY might bug and/or panic.
-///   Still, subsequent `append_text_to_term` invocations are possible and display the contents correctly.
-///
-/// Despite the quirks, this is the simplest approach to appending text to the terminal: its alternative, `grid_mut` manipulations,
-/// do not properly set the scrolling state and display odd text after appending; also those manipulations are more tedious and error-prone.
-/// The function achieves proper display and scrolling capabilities, at a cost of grid state not properly synchronized.
-/// This is enough for printing moderately-sized texts like task summaries, but might break or perform poorly for larger texts.
-pub(super) unsafe fn append_text_to_term(term: &mut Term<ZedListener>, text_lines: &[&str]) {
-    term.newline();
-    term.grid_mut().cursor.point.column = Column(0);
-    for line in text_lines {
-        for character in line.chars() {
-            term.input(character);
-        }
-        term.newline();
-        term.grid_mut().cursor.point.column = Column(0);
-    }
-}
-
 pub(super) fn search_matches(term: &AlacrittyTerm, searcher: Search) -> Vec<Range> {
     let mut searcher = searcher.into_alacritty();
     all_search_matches(term, &mut searcher)
@@ -1231,7 +1062,7 @@ mod tests {
 
     #[test]
     fn semantic_selection_stops_at_tree_branch() {
-        let config = pty_term_config(1000, SettingsCursorShape::default());
+        let config = display_only_term_config(1000, SettingsCursorShape::default());
         let (events_tx, _events_rx) = futures::channel::mpsc::unbounded();
         let mut term = Term::new(
             config,

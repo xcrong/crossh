@@ -15,6 +15,13 @@ pub const SIMPLIFIED_CHINESE_CODE: &str = "zh-CN";
 /// rust-i18n 英文 locale 代号，与 `locales/en.yml` 对应。
 pub const ENGLISH_CODE: &str = "en";
 
+/// `settings.toml` 顶层语言键，与 `SettingsFile::language` 字段名一致。
+pub const LANGUAGE_KEY: &str = "language";
+/// 语言合法取值：跟随系统（`LanguagePreference::System` 序列化形态）。
+pub const SYSTEM_VALUE: &str = "System";
+/// 语言合法取值：英文（`LanguagePreference::English` 序列化形态）。
+pub const ENGLISH_VALUE: &str = "English";
+
 /// 当前系统语言对应的 locale 代号：中文系（`zh` / `zh-*`）取中文，其余取英文。
 pub fn system_locale_code() -> &'static str {
     if is_chinese_tag(sys_locale::get_locale().as_deref().unwrap_or("")) {
@@ -44,8 +51,8 @@ fn settings_path() -> Option<std::path::PathBuf> {
 
 fn resolve_code(language: Option<&str>, system_code: &'static str) -> &'static str {
     match language {
-        Some("zh-CN") => SIMPLIFIED_CHINESE_CODE,
-        Some("English") => ENGLISH_CODE,
+        Some(v) if v == SIMPLIFIED_CHINESE_CODE => SIMPLIFIED_CHINESE_CODE,
+        Some(v) if v == ENGLISH_VALUE => ENGLISH_CODE,
         _ => system_code,
     }
 }
@@ -57,7 +64,7 @@ fn parse_language_value(contents: &str) -> Option<&str> {
         if line.starts_with('#') {
             continue;
         }
-        let Some(rest) = line.strip_prefix("language") else {
+        let Some(rest) = line.strip_prefix(LANGUAGE_KEY) else {
             continue;
         };
         // `languages` 等前缀相近的键不得误命中：键后只允许空白或 `=`。

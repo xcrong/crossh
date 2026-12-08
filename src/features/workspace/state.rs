@@ -4,7 +4,7 @@
 //! 不参与持久化、按 `PaneId` 归属的客户端状态。
 
 use crossh_core::text_editing::TextEditingState;
-use crossh_terminal::ConnState;
+use crossh_terminal::ConnectionState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ComposeEntry {
@@ -51,7 +51,7 @@ impl GitStatusRefresh {
 }
 
 /// 多 pane 项目取「最活跃」的状态用于侧栏/徽标。
-pub(crate) fn preferred_state(left: ConnState, right: ConnState) -> ConnState {
+pub(crate) fn preferred_state(left: ConnectionState, right: ConnectionState) -> ConnectionState {
     if state_priority(&right) > state_priority(&left) {
         right
     } else {
@@ -59,12 +59,12 @@ pub(crate) fn preferred_state(left: ConnState, right: ConnState) -> ConnState {
     }
 }
 
-fn state_priority(state: &ConnState) -> u8 {
+fn state_priority(state: &ConnectionState) -> u8 {
     match state {
-        ConnState::Connected => 4,
-        ConnState::Connecting => 3,
-        ConnState::Error(_) => 2,
-        ConnState::Closed => 1,
+        ConnectionState::Connected => 4,
+        ConnectionState::Connecting => 3,
+        ConnectionState::Error(_) => 2,
+        ConnectionState::Closed => 1,
     }
 }
 
@@ -86,16 +86,19 @@ mod tests {
     #[test]
     fn project_group_prefers_a_live_session_state() {
         assert_eq!(
-            preferred_state(ConnState::Closed, ConnState::Connecting),
-            ConnState::Connecting
+            preferred_state(ConnectionState::Closed, ConnectionState::Connecting),
+            ConnectionState::Connecting
         );
         assert_eq!(
-            preferred_state(ConnState::Connecting, ConnState::Connected),
-            ConnState::Connected
+            preferred_state(ConnectionState::Connecting, ConnectionState::Connected),
+            ConnectionState::Connected
         );
         assert_eq!(
-            preferred_state(ConnState::Connected, ConnState::Error("failed".into())),
-            ConnState::Connected
+            preferred_state(
+                ConnectionState::Connected,
+                ConnectionState::Error("failed".into())
+            ),
+            ConnectionState::Connected
         );
     }
 }

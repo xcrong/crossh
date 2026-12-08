@@ -679,8 +679,7 @@ impl<M: InputModeKind> TextElement<M> {
                 scroll_offset.y = -cursor_start.y;
             }
         } else {
-            // TODO: Consider to remove this part,
-            // maybe is not necessary (But selection_reversed is needed).
+            // 保留：与反向分支对称，正向选区尾端出界时跟随；删除会导致正向拖选不跟随。
             if scroll_offset.x + cursor_end.x <= px(0.) {
                 // selection end is out of left
                 scroll_offset.x = -cursor_end.x;
@@ -882,8 +881,6 @@ impl<M: InputModeKind> TextElement<M> {
                 points.push(point(next.top_left.x, corners.top_left.y));
             }
         }
-
-        // print_points_as_svg_path(&line_corners, &points);
 
         let path_origin = bounds.origin + point(line_number_width, px(0.));
         let first_p = *points.first().unwrap();
@@ -1589,9 +1586,9 @@ impl<M: InputModeKind> TextElement<M> {
             .max(viewport.height),
         );
 
-        // TODO: should be add some gap to right, to convenient to focus on boundary position
+        // 右/中对齐同样保留右侧间隙，方便边界落点。
         if text_align == TextAlign::Right || text_align == TextAlign::Center {
-            scroll_size.width = longest_line_width + display.line_number_width;
+            scroll_size.width = longest_line_width + display.line_number_width + RIGHT_MARGIN;
         }
         scroll_size
     }
@@ -1647,34 +1644,6 @@ impl PrepaintState {
     }
 }
 
-/// A debug function to print points as SVG path.
-#[allow(unused)]
-fn print_points_as_svg_path(line_corners: &[gpui::Corners<Pixels>], points: &[Point<Pixels>]) {
-    for corners in line_corners {
-        println!(
-            "tl: ({}, {}), tr: ({}, {}), bl: ({}, {}), br: ({}, {})",
-            corners.top_left.as_f32() as i32,
-            corners.top_left.as_f32() as i32,
-            corners.top_right.as_f32() as i32,
-            corners.top_right.as_f32() as i32,
-            corners.bottom_left.as_f32() as i32,
-            corners.bottom_left.as_f32() as i32,
-            corners.bottom_right.as_f32() as i32,
-            corners.bottom_right.as_f32() as i32,
-        );
-    }
-
-    if !points.is_empty() {
-        println!(
-            "M{},{}",
-            points[0].x.as_f32() as i32,
-            points[0].y.as_f32() as i32
-        );
-        for p in points.iter().skip(1) {
-            println!("L{},{}", p.x.as_f32() as i32, p.y.as_f32() as i32);
-        }
-    }
-}
 impl<M: InputModeKind> Element for TextElement<M> {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;

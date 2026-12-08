@@ -77,8 +77,8 @@ fn default_scrollback() -> usize {
 
 // ---- events (merged from events.rs) ----
 
-/// Connection lifecycle state rendered by terminal and workspace views.
-pub use crossh_core::connection::ConnectionState as ConnState;
+/// workspace 视图渲染的连接生命周期状态（直出共享定义）。
+pub use crossh_core::connection::ConnectionState;
 
 /// Events emitted by a terminal entity to its workspace owner.
 #[derive(Clone, Debug)]

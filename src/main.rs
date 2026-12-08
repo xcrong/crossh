@@ -105,10 +105,7 @@ fn run_gui() {
         cx.set_app_identity("me.xcrong.crossh", "Crossh");
         cx.init_colors();
         crossh_ui::theme::install_crossh_theme(cx);
-        // ponytail: 字体加载失败只记日志回退系统字体，不阻断启动。
-        if let Err(error) = crossh_ui::assets::load_fonts(cx) {
-            log::warn!("Crossh fonts unavailable, falling back to system fonts: {error:#}");
-        }
+        crossh_core::bin_boot::load_fonts_or_warn(crossh_ui::assets::load_fonts(cx));
         features::settings::init();
         crossh_terminal_view::set_text_resolver(crossh_core::i18n::text);
         crossh_terminal_view::init(cx);

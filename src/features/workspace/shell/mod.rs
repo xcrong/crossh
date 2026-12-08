@@ -1010,7 +1010,8 @@ impl AppShell {
                 }
             }
             Err(error) => {
-                self.workspace.connection = crossh_terminal::ConnState::Error(error.to_string());
+                self.workspace.connection =
+                    crossh_terminal::ConnectionState::Error(error.to_string());
                 self.status = Some(
                     rust_i18n::t!("workspace.connection_failed", error = error.to_string())
                         .to_string(),

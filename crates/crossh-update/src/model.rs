@@ -689,28 +689,28 @@ mod tests {
     }
 
     #[test]
-    fn spec_20260818_manifest_sig_legacy_client_ignores_signature_field() {
+    fn spec_20260818_manifest_sig_compat_client_ignores_signature_field() {
         // 模拟不认识 signature 字段的旧解析逻辑（serde 忽略未知字段）。
         #[derive(Deserialize)]
-        struct LegacyManifest {
+        struct CompatManifest {
             schema: u32,
             version: String,
             #[serde(default)]
             notes: String,
             #[serde(default)]
             release_url: Option<String>,
-            targets: BTreeMap<String, LegacyArtifact>,
+            targets: BTreeMap<String, CompatArtifact>,
         }
         #[derive(Deserialize)]
-        struct LegacyArtifact {
+        struct CompatArtifact {
             url: String,
             filename: String,
             format: ArtifactFormat,
             sha256: String,
             size: u64,
         }
-        let parsed: LegacyManifest =
-            serde_json::from_slice(&signed_manifest_bytes("1.0.1")).expect("legacy parse");
+        let parsed: CompatManifest =
+            serde_json::from_slice(&signed_manifest_bytes("1.0.1")).expect("compat parse");
         assert_eq!(parsed.schema, MANIFEST_SCHEMA);
         assert_eq!(parsed.version, "1.0.1");
         assert_eq!(parsed.notes, "notes");

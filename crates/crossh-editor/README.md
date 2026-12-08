@@ -1,20 +1,19 @@
 # crossh-editor
 
-Vendored input engine for `crossh-note`.
+Self-maintained input engine for `crossh-note`.
 
-## Source
+## Origin
 
-- Upstream: `longbridge/gpui-component` `crates/base` (Apache-2.0)
-- Commit: `b2b7e41d5624114f7a5d0ba89ede2cc952aff315` (2026-02-05 main)
-- License: Apache-2.0 Copyright 2024-2026 Longbridge (see `LICENSE-APACHE` in this crate and `THIRD_PARTY_NOTICES.md`)
+- Forked from `longbridge/gpui-component` `crates/base` (Apache-2.0) at
+  `b2b7e41d5624114f7a5d0ba89ede2cc952aff315` (2026-02-05 main).
+- License: Apache-2.0 Copyright 2024-2026 Longbridge (see `LICENSE-APACHE` in this crate and `THIRD_PARTY_NOTICES.md`).
+- 不再跟上游对齐：只按 `crossh-note` 的需要演进，不保留上游可比性。
 
-## What is vendored
-
-Full `crates/base` as of the pinned commit, kept intact for import stability:
+## What it provides
 
 - `src/input/base/*` — `InputBaseState`, `RopeExt`, `Selection`, `UndoManager`, `DisplayMap`, `Movement`, `TextElement`
 - `src/input/textarea` / `src/input/input` / `src/input/editor/display_map` — `TextareaState` / `InputState`
-- Supporting modules (`dock`, `motion`, `theme`, etc.) required by the crate's `lib.rs` (unused by `crossh-note` but kept to preserve upstream diffability)
+- Supporting modules (`dock`, `motion`, `theme`, etc.) required by the crate's `lib.rs`.
 
 `crossh-note` only uses:
 
@@ -25,13 +24,14 @@ use crossh_editor::input::InputEvent;
 
 Input is `Rope`+`UndoManager`+`DisplayMap`, giving `soft_wrap`, `history`, `IME/UTF16`, grapheme-correct movement.
 
-## Why vendor vs depend
+## Why fork vs depend
 
-Direct `gpui-component` would force `gpui` rev alignment (`f66ed399` vs `1d217ee`, see `issue #2532`). Vendoring lets `crossh-editor` build against `f66ed399` and lets us re-skin `TextElement` via `crossh-theme` instead of `gpui-component`'s theme.
+Direct `gpui-component` would force `gpui` rev alignment. Forking lets
+`crossh-editor` build against our pinned `gpui` rev and evolve the theme
+together with the rest of the workspace.
 
 ## Maintenance
 
-- Do not edit `src/input/base/state.rs` (5338 lines) / `element.rs` (3245 lines) locally except for `crossh-theme` color shims; keep them diffable.
+- 自维护：按需删减未用代码，不留仅为对齐上游的兼容层。
 - The size whitelist in `scripts/check-architecture.sh` covers only the large
-  upstream-derived files that are still kept intact.
-- To update: `git clone --depth 1 https://github.com/longbridge/gpui-component && cp -R crates/base/* crates/crossh-editor/src/` then re-apply `Cargo.toml` rev patch (`scripts/fetch-crossh-editor.sh` TBD).
+  files in this crate.

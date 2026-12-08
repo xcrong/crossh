@@ -27,12 +27,13 @@ use crossh_ui::theme;
 use crate::daemon_link::{DaemonLink, LinkCmd, LinkMode, UiMsg};
 use crate::text;
 use crossh_core::terminal::{
-    LocalShellEnvironment, ShellCommandMarker, ShellPromptMarker, command_marker_from_title,
-    local_terminal_tab_title, local_terminal_title, prompt_marker_from_title,
-    strip_shell_host_prefix,
+    ShellCommandMarker, ShellPromptMarker, command_marker_from_title, local_terminal_tab_title,
+    local_terminal_title, prompt_marker_from_title, strip_shell_host_prefix,
 };
 use crossh_terminal::timestamps::{TerminalRow, TerminalTimestampState, timestamp_now};
-use crossh_terminal::{ConnState, ProgramState, ProgramStatus, TerminalEvent, TerminalSettings};
+use crossh_terminal::{
+    ConnectionState, ProgramState, ProgramStatus, TerminalEvent, TerminalSettings,
+};
 
 #[path = "zed_view/terminal_element.rs"]
 mod terminal_element;
@@ -111,21 +112,6 @@ fn has_copyable_selection(has_selection: bool, selection_text: Option<&str>) -> 
     has_selection && selection_text.is_some_and(|text| !text.is_empty())
 }
 
-fn status_view(message: &str, focus: &FocusHandle) -> AnyElement {
-    // 连接中/加载中是辅助态：用 muted，不抢正文。
-    div()
-        .id("terminal-status")
-        .size_full()
-        .track_focus(focus)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_sm()
-        .text_color(theme::muted_text())
-        .child(SharedString::from(message.to_owned()))
-        .into_any_element()
-}
-
 fn shell_lifecycle_markers(
     event: &zed_terminal::Event,
     breadcrumb: &str,
@@ -189,10 +175,6 @@ pub struct TerminalView {
     /// The display-only entity is replaced by the PTY-backed entity once the
     /// Zed builder finishes. The element reads this field directly.
     pub(crate) zed_terminal: Entity<zed_terminal::Terminal>,
-    pending_builder: Option<zed_terminal::TerminalBuilder>,
-    builder_error: Option<String>,
-    builder_task: Option<Task<()>>,
-    shell_environment: Option<LocalShellEnvironment>,
     blink_task: Option<Task<()>>,
     terminal_subscription: Option<Subscription>,
     focus: FocusHandle,
@@ -204,7 +186,7 @@ pub struct TerminalView {
     cursor_blink_pause_until: Instant,
     blinking_terminal_enabled: bool,
     cursor_shape: CursorShape,
-    pub state: ConnState,
+    pub state: ConnectionState,
     pub cwd: Option<String>,
     title: Option<String>,
     /// shell marker 上报的前台命令首词（`CommandStarted` 存、`PromptReached` 清）。
@@ -331,10 +313,6 @@ impl TerminalView {
             let remote = cx.new(|terminal_cx| display_builder.subscribe(terminal_cx));
             let mut this = Self {
                 zed_terminal: remote.clone(),
-                pending_builder: None,
-                builder_error: None,
-                builder_task: None,
-                shell_environment: None,
                 blink_task: None,
                 terminal_subscription: None,
                 focus: cx.focus_handle(),
@@ -346,7 +324,7 @@ impl TerminalView {
                 cursor_blink_pause_until: Instant::now(),
                 blinking_terminal_enabled: false,
                 cursor_shape: zed_settings.cursor_shape,
-                state: ConnState::Connecting,
+                state: ConnectionState::Connecting,
                 cwd: initial_cwd,
                 title: None,
                 current_command: None,
@@ -365,7 +343,7 @@ impl TerminalView {
                 last_reported_size: None,
             };
             this.attach_terminal(remote, cx);
-            this.state = ConnState::Connecting;
+            this.state = ConnectionState::Connecting;
             this
         })
     }
@@ -384,7 +362,7 @@ impl TerminalView {
                     terminal.set_remote_replaying(true);
                 });
                 self.apply_daemon_cwd(cwd.as_deref(), cx);
-                self.state = ConnState::Connected;
+                self.state = ConnectionState::Connected;
                 cx.emit(TerminalEvent::SessionAttached);
                 cx.notify();
                 false
@@ -408,7 +386,7 @@ impl TerminalView {
             }
             UiMsg::Exited => {
                 // 自然结束：本地标记 + 上报，workspace 侧关闭标签。
-                self.state = ConnState::Closed;
+                self.state = ConnectionState::Closed;
                 cx.emit(TerminalEvent::Closed);
                 cx.notify();
                 true
@@ -424,7 +402,7 @@ impl TerminalView {
                 false
             }
             UiMsg::Dead(reason) => {
-                self.state = ConnState::Error(reason);
+                self.state = ConnectionState::Error(reason);
                 cx.notify();
                 true
             }
@@ -497,7 +475,7 @@ impl TerminalView {
 
     /// 视口变化时上报 daemon（仅持有输入权时；服务端静默忽略 observer 上报）。
     pub(crate) fn note_viewport(&mut self, cols: u16, rows: u16) {
-        if self.state != ConnState::Connected || !self.has_input_rights {
+        if self.state != ConnectionState::Connected || !self.has_input_rights {
             return;
         }
         if self.last_reported_size == Some((cols, rows)) {
@@ -563,9 +541,8 @@ impl TerminalView {
 
             match event {
                 zed_terminal::Event::CloseTerminal => {
-                    if this.state != ConnState::Closed {
-                        this.shell_environment = None;
-                        this.state = ConnState::Closed;
+                    if this.state != ConnectionState::Closed {
+                        this.state = ConnectionState::Closed;
                         cx.emit(TerminalEvent::Closed);
                     }
                 }
@@ -603,10 +580,8 @@ impl TerminalView {
         self.title = Some(terminal.read(cx).title(false));
         self.zed_terminal = terminal;
         self.terminal_subscription = Some(subscription);
-        self.builder_task = None;
-        self.builder_error = None;
         self.focused_once = false;
-        self.state = ConnState::Connected;
+        self.state = ConnectionState::Connected;
         self.pending_timestamp = Some(timestamp_now());
     }
 
@@ -937,13 +912,13 @@ impl TerminalView {
     /// 显式结束会话：向 daemon 发 Close（关窗口/退出 GUI 不走这里，
     /// 只 detach；自然退出走 `UiMsg::Exited`）。
     pub fn request_close(&mut self, cx: &mut Context<Self>) {
-        if self.state == ConnState::Closed {
+        if self.state == ConnectionState::Closed {
             return;
         }
         if let Some(link) = &self.daemon_link {
             link.send(LinkCmd::Close);
         }
-        self.state = ConnState::Closed;
+        self.state = ConnectionState::Closed;
         cx.notify();
     }
 
@@ -1011,7 +986,7 @@ impl TerminalView {
         if has_selection {
             self.copy_selection(cx);
             cx.emit(TerminalEvent::ClipboardCopied);
-        } else if self.state == ConnState::Connected && self.paste_clipboard(cx) {
+        } else if self.state == ConnectionState::Connected && self.paste_clipboard(cx) {
             cx.emit(TerminalEvent::ClipboardPasted);
         }
         window.focus(&self.focus, cx);
@@ -1019,7 +994,7 @@ impl TerminalView {
     }
 
     pub fn is_command_running(&self, cx: &App) -> bool {
-        self.state == ConnState::Connected
+        self.state == ConnectionState::Connected
             && self
                 .zed_terminal
                 .read(cx)
@@ -1112,7 +1087,12 @@ impl TerminalView {
                 }));
         }
 
-        if !self.focused_once && !matches!(self.state, ConnState::Error(_) | ConnState::Closed) {
+        if !self.focused_once
+            && !matches!(
+                self.state,
+                ConnectionState::Error(_) | ConnectionState::Closed
+            )
+        {
             self.focus.focus(window, cx);
             self.focused_once = true;
         }
@@ -1172,9 +1152,9 @@ impl TerminalView {
     /// error/closed 状态下的覆盖层文案：surface 小卡片，错误走 danger、关闭走 muted。
     fn connection_overlay(&self) -> Option<AnyElement> {
         let (message, color) = match &self.state {
-            ConnState::Error(message) => (message.clone(), theme::danger()),
-            ConnState::Closed => (text::text("terminal.closed"), theme::muted_text()),
-            ConnState::Connecting | ConnState::Connected => return None,
+            ConnectionState::Error(message) => (message.clone(), theme::danger()),
+            ConnectionState::Closed => (text::text("terminal.closed"), theme::muted_text()),
+            ConnectionState::Connecting | ConnectionState::Connected => return None,
         };
         Some(
             div()
@@ -1196,7 +1176,7 @@ impl TerminalView {
 
     /// 失去输入权时显示只读标记（输入本身仍直达服务端并触发接管）：辅助态走 muted。
     fn readonly_badge(&self) -> Option<AnyElement> {
-        if self.state != ConnState::Connected || self.has_input_rights {
+        if self.state != ConnectionState::Connected || self.has_input_rights {
             return None;
         }
         Some(
@@ -1224,24 +1204,6 @@ impl Render for TerminalView {
             self.bell_pending = false;
             // crossh: always play system bell for now, no Zed settings
             window.play_system_bell();
-        }
-
-        if let Some(builder) = self.pending_builder.take() {
-            if self.state == ConnState::Closed {
-                self.builder_task = None;
-                drop(builder);
-            } else {
-                let terminal = cx.new(|terminal_cx| builder.subscribe(terminal_cx));
-                self.attach_terminal(terminal, cx);
-            }
-        }
-
-        if self.builder_task.is_some() {
-            let message = self
-                .builder_error
-                .clone()
-                .unwrap_or_else(|| text::text("terminal.connecting"));
-            return status_view(&message, &self.focus);
         }
 
         self.ensure_focus_subscriptions(window, cx);

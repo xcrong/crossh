@@ -35,7 +35,7 @@ and quick verification command for focused validation.
 
 - `CROSSH_CONFIG_DIR` is used directly as the config root, with no extra `crossh` component.
 - Without it, the root is `~/.config/crossh` for release builds and `~/.config/crossh-dev` for debug builds.
-- Settings are written to `<root>/settings.toml`. When that file is missing and `CROSSH_CONFIG_DIR` is unset, reads fall back to the legacy `~/.config/crossh/settings.toml` read-only, which lets debug builds import release settings.
+- Settings are written to and read from `<root>/settings.toml`, with no fallback to other paths.
 - The daemon workspace is `<root>/daemon/workspace.json`; startup failures such as a newer workspace format are recorded in `<root>/daemon/daemon.error`.
 - On Unix, config directories are restricted to `0700` and config files to `0600`.
 - Rolling back to a 0.44.x build loses `recent_local_dirs` and `pinned_local_tabs`: the old build does not read `workspace.json`, and the new version removes those fields the first time it saves settings.

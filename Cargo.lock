@@ -1589,7 +1589,6 @@ dependencies = [
  "serde_json",
  "serial_test",
  "tokio",
- "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -7537,9 +7536,7 @@ dependencies = [
  "futures-lite",
  "gpui",
  "itertools 0.15.0",
- "libc",
  "log",
- "parking_lot",
  "percent-encoding",
  "polling",
  "rand 0.10.4",
@@ -7547,8 +7544,6 @@ dependencies = [
  "schemars",
  "serde",
  "shlex",
- "smol",
- "sysinfo 0.39.6",
  "thiserror 2.0.21",
  "url",
  "urlencoding",

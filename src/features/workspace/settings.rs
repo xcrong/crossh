@@ -56,15 +56,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn focus_follows_mouse_defaults_on_for_legacy_and_explicit_configs() {
-        // 老版本配置文件不含该键，反序列化必须回落到默认开启而非 false。
+    fn focus_follows_mouse_defaults_on_for_default_and_explicit_configs() {
+        // 不含该键的配置文件反序列化必须回落到默认开启而非 false。
         assert!(
             WorkspaceSettings::default().focus_follows_mouse,
             "默认应开启"
         );
 
-        let legacy = toml::from_str::<WorkspaceSettings>("").unwrap();
-        assert!(legacy.focus_follows_mouse, "缺失键应回落到默认值 true");
+        let empty = toml::from_str::<WorkspaceSettings>("").unwrap();
+        assert!(empty.focus_follows_mouse, "缺失键应回落到默认值 true");
 
         let off = toml::from_str::<WorkspaceSettings>("focus_follows_mouse = false").unwrap();
         assert!(!off.focus_follows_mouse, "显式关闭必须被尊重");
@@ -94,11 +94,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_workspace_keys_are_ignored() {
+    fn unknown_workspace_keys_are_ignored() {
         let settings: WorkspaceSettings = toml::from_str(
-            "recent_local_dirs = [\"/a\"]\nrecent_local_dirs_max = 10\npinned_local_tabs = []\n",
+            "unknown_section_key = [\"/a\"]\nunknown_limit = 10\nunknown_tabs = []\n",
         )
-        .expect("legacy settings should deserialize");
+        .expect("settings should deserialize");
         assert_eq!(settings, WorkspaceSettings::default());
     }
 }

@@ -153,7 +153,6 @@ pub(crate) struct TextWrapper {
     _initialized: bool,
 }
 
-#[allow(unused)]
 impl TextWrapper {
     pub(crate) fn new(font: Font, font_size: Pixels, wrap_width: Option<Pixels>) -> Self {
         Self {
@@ -205,6 +204,7 @@ impl TextWrapper {
     }
 
     /// Iterate buffer lines in order.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn iter_lines(&self) -> impl Iterator<Item = &LineItem> {
         self.lines.iter()
@@ -485,11 +485,6 @@ impl TextWrapper {
     pub(crate) fn display_point_to_point(&self, point: WrapDisplayPoint) -> TreeSitterPoint {
         let offset = self.display_point_to_offset(point);
         self.text.offset_to_point(offset)
-    }
-
-    pub(crate) fn point_to_display_point(&self, point: TreeSitterPoint) -> WrapDisplayPoint {
-        let offset = self.text.point_to_offset(point);
-        self.offset_to_display_point(offset)
     }
 }
 

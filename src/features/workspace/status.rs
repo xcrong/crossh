@@ -7,22 +7,22 @@ use gpui::Rgba;
 
 use crossh_core::i18n;
 use crossh_session::workspace::PaneId;
-use crossh_terminal::{ConnState, ProgramKind, ProgramState, ProgramStatus};
+use crossh_terminal::{ConnectionState, ProgramKind, ProgramState, ProgramStatus};
 use crossh_ui::{icons, theme};
 
 /// 连接状态的状态点颜色（侧栏主机列表与远程标签条共用）。
-pub(crate) fn conn_state_dot_color(state: &Option<ConnState>) -> Rgba {
+pub(crate) fn conn_state_dot_color(state: &Option<ConnectionState>) -> Rgba {
     match state {
         None => theme::faint_text(),
-        Some(ConnState::Connecting) => theme::warning(),
-        Some(ConnState::Connected) => theme::accent(),
-        Some(ConnState::Error(_)) => theme::danger(),
-        Some(ConnState::Closed) => theme::faint_text(),
+        Some(ConnectionState::Connecting) => theme::warning(),
+        Some(ConnectionState::Connected) => theme::accent(),
+        Some(ConnectionState::Error(_)) => theme::danger(),
+        Some(ConnectionState::Closed) => theme::faint_text(),
     }
 }
 
 /// 本地会话标签状态点颜色：有命令在运行时优先显示警示色（连接色不再生效）。
-pub(crate) fn local_tab_dot_color(state: &Option<ConnState>, command_running: bool) -> Rgba {
+pub(crate) fn local_tab_dot_color(state: &Option<ConnectionState>, command_running: bool) -> Rgba {
     if command_running {
         return theme::warning();
     }
@@ -206,26 +206,26 @@ mod tests {
     };
     use super::{program_kind_label, program_state_label};
 
-    use crossh_terminal::{ConnState, ProgramKind, ProgramState, ProgramStatus};
+    use crossh_terminal::{ConnectionState, ProgramKind, ProgramState, ProgramStatus};
     use crossh_ui::{icons, theme};
 
     #[test]
     fn conn_state_dot_maps_all_branches() {
         assert_eq!(conn_state_dot_color(&None), theme::faint_text());
         assert_eq!(
-            conn_state_dot_color(&Some(ConnState::Connecting)),
+            conn_state_dot_color(&Some(ConnectionState::Connecting)),
             theme::warning()
         );
         assert_eq!(
-            conn_state_dot_color(&Some(ConnState::Connected)),
+            conn_state_dot_color(&Some(ConnectionState::Connected)),
             theme::accent()
         );
         assert_eq!(
-            conn_state_dot_color(&Some(ConnState::Error("boom".into()))),
+            conn_state_dot_color(&Some(ConnectionState::Error("boom".into()))),
             theme::danger()
         );
         assert_eq!(
-            conn_state_dot_color(&Some(ConnState::Closed)),
+            conn_state_dot_color(&Some(ConnectionState::Closed)),
             theme::faint_text()
         );
     }
@@ -233,11 +233,11 @@ mod tests {
     #[test]
     fn local_tab_dot_prefers_warning_while_command_runs() {
         assert_eq!(
-            local_tab_dot_color(&Some(ConnState::Connected), true),
+            local_tab_dot_color(&Some(ConnectionState::Connected), true),
             theme::warning()
         );
         assert_eq!(
-            local_tab_dot_color(&Some(ConnState::Connected), false),
+            local_tab_dot_color(&Some(ConnectionState::Connected), false),
             theme::accent()
         );
         assert_eq!(local_tab_dot_color(&None, true), theme::warning());

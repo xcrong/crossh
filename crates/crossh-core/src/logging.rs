@@ -26,7 +26,7 @@ pub fn init() {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
         // ponytail: /tmp 世界可写，目录不收成 0700 就裸奔；收失败只告警，日志不能拦启动。
-        if let Err(error) = restrict_dir(parent) {
+        if let Err(error) = crate::config::restrict_dir(parent) {
             eprintln!("[crossh] 日志目录收权失败: {error}");
         }
         // ponytail: 预建软链一点就写进受害文件，目录是软链就弃文件只留 stderr；TOCTOU 残留，升级路径是 O_NOFOLLOW。
@@ -59,18 +59,6 @@ pub fn init() {
     let _ = builder.try_init();
     // 放在 sink 之后：hook 里那行 `log::error!` 要能落到 run.log。
     install_panic_hook();
-}
-
-// ponytail: 只抄 config::restrict_dir 的 0700，不跨模块拿，避免日志层倒挂配置层。
-#[cfg(unix)]
-fn restrict_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-fn restrict_dir(_path: &Path) -> io::Result<()> {
-    Ok(())
 }
 
 // ponytail: 只拦 Unix 软链，其他平台 symlink_metadata 语义不值钱，直接放行。

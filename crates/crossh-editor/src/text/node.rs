@@ -375,7 +375,6 @@ impl BlockNode {
     }
 }
 
-#[allow(unused)]
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct LinkMark {
     pub url: SharedString,
@@ -447,7 +446,6 @@ impl From<Span> for ElementId {
     }
 }
 
-#[allow(unused)]
 #[derive(Debug, Default, Clone)]
 pub struct ImageNode {
     pub url: SharedUri,

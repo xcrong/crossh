@@ -13,12 +13,12 @@
 
 use gpui::{App, Entity, SystemNotificationResponse};
 
-use crossh_terminal::{ConnState, ProgramStatus, TerminalSettings};
+use crossh_terminal::{ConnectionState, ProgramStatus, TerminalSettings};
 
 use crate::view::TerminalView;
 
 pub trait TerminalItem {
-    fn state(&self, cx: &App) -> ConnState;
+    fn state(&self, cx: &App) -> ConnectionState;
     fn cwd(&self, cx: &App) -> Option<String>;
     fn title(&self, cx: &App) -> Option<String>;
     /// shell marker 上报的前台命令首词；空闲时为 `None`。
@@ -44,7 +44,7 @@ pub trait TerminalItem {
 }
 
 impl TerminalItem for Entity<TerminalView> {
-    fn state(&self, cx: &App) -> ConnState {
+    fn state(&self, cx: &App) -> ConnectionState {
         self.read(cx).state.clone()
     }
 

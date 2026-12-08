@@ -1,4 +1,3 @@
-use gpui::Corners;
 use std::{
     ops::Range,
     rc::Rc,
@@ -277,19 +276,6 @@ impl Inline {
         None
     }
 
-    /// Paint selected bounds for debug.
-    #[allow(unused)]
-    fn paint_selected_bounds(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        window.paint_quad(gpui::PaintQuad {
-            bounds,
-            background: gpui::hsla(0.58, 0.85, 0.62, 0.01).into(),
-            corner_radii: Corners::default(),
-            border_color: gpui::transparent_black(),
-            border_style: BorderStyle::default(),
-            border_widths: gpui::Edges::all(px(0.)),
-        });
-    }
-
     fn layout_selections(
         &self,
         text_layout: &TextLayout,
@@ -330,9 +316,6 @@ impl Inline {
             return (is_selectable, false, None);
         };
         let line_height = window.line_height();
-
-        // Use for debug selection bounds
-        // self.paint_selected_bounds(Bounds::from_corners(selection_start, selection_end), window, cx);
 
         // NOTE: the selection is computed purely from the geometric band
         // (`selection_start`..`selection_end`), NOT from what is currently

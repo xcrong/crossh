@@ -15,7 +15,7 @@ use crossh_session::workspace::{
     Axis, PaneId, PaneSnapshot, ProjectId, ProjectSnapshot, SplitId, TabId, TabSnapshot,
     WorkspaceSnapshot,
 };
-use crossh_terminal::ConnState;
+use crossh_terminal::ConnectionState;
 use crossh_terminal::ProgramStatus;
 use crossh_terminal_view::TerminalView;
 
@@ -43,7 +43,7 @@ pub(crate) struct WorkspaceState {
     pub(crate) compose: BTreeMap<PaneId, ComposeEntry>,
     pub(crate) git_status: BTreeMap<PaneId, GitStatus>,
     pub(crate) git_refresh: BTreeMap<PaneId, GitStatusRefresh>,
-    pub(crate) connection: ConnState,
+    pub(crate) connection: ConnectionState,
     pub(crate) toaster: ToasterState,
     pub(crate) _toast_task: Option<Task<()>>,
     pub(crate) pane_subscriptions: BTreeMap<PaneId, Subscription>,
@@ -70,7 +70,7 @@ impl WorkspaceState {
             compose: BTreeMap::new(),
             git_status: BTreeMap::new(),
             git_refresh: BTreeMap::new(),
-            connection: ConnState::Connecting,
+            connection: ConnectionState::Connecting,
             toaster: ToasterState::default(),
             _toast_task: None,
             pane_subscriptions: BTreeMap::new(),
@@ -123,7 +123,7 @@ impl WorkspaceState {
     }
 
     pub(crate) fn is_connected(&self) -> bool {
-        matches!(self.connection, ConnState::Connected)
+        matches!(self.connection, ConnectionState::Connected)
     }
 
     pub(crate) fn compose_visible(&self, pane_id: PaneId) -> bool {

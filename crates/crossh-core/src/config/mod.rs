@@ -6,8 +6,7 @@
 //!   须为绝对路径；相对路径按进程当前工作目录解析后做词法规范化
 //!   （会随 cwd 漂移，仅为兼容兜底，请改用绝对路径）；
 //! - 未设置时取 `home_dir()/.config/crossh[-dev]`（debug 加 `-dev`）；
-//! - settings 新写入落点是 `settings.toml`，读取允许回退到旧版
-//!   `~/.config/crossh/settings.toml`；
+//! - settings 写入与读取落点都是 `settings.toml`，无旧路径回退；
 //! - 工作区文件是 `daemon/workspace.json`。
 //!
 //! 权限说明：Unix 下目录收敛为 `0700` / 文件为 `0600`；
@@ -19,6 +18,8 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 配置根环境变量。值直接作为根，不再拼接 `crossh`。
 pub const CONFIG_DIR_ENV: &str = "CROSSH_CONFIG_DIR";
@@ -84,34 +85,14 @@ pub fn config_root() -> Option<PathBuf> {
     config_root_with(home.as_deref(), env.as_deref(), cfg!(debug_assertions))
 }
 
-/// 旧版 settings 的固定路径（只读回退与迁移源）。
-pub fn legacy_settings_path_with(home: &Path) -> PathBuf {
-    home.join(".config").join("crossh").join("settings.toml")
-}
-
-/// 旧版 settings 路径；无 home 时为 `None`。
-pub fn legacy_settings_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| legacy_settings_path_with(&home))
-}
-
-/// 新版 settings 的唯一写入落点。
+/// 新版 settings 的唯一落点（读写同路径，无旧路径回退）。
 pub fn settings_path() -> Option<PathBuf> {
     config_root().map(|root| root.join("settings.toml"))
 }
 
-/// settings 读取路径：新落点存在时用它；否则在未设置
-/// `CROSSH_CONFIG_DIR` 且旧文件存在时只读回退到旧路径。
+/// settings 读取路径：直接读新落点。
 pub fn settings_read_path() -> Option<PathBuf> {
-    let write = settings_path()?;
-    if write.is_file() {
-        return Some(write);
-    }
-    if std::env::var_os(CONFIG_DIR_ENV).is_some_and(|value| !value.is_empty()) {
-        return Some(write);
-    }
-    legacy_settings_path()
-        .filter(|path| path.is_file())
-        .or(Some(write))
+    settings_path()
 }
 
 /// 工作区文件路径。
@@ -148,6 +129,86 @@ pub fn restrict_file(path: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 pub fn restrict_file(_path: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+/// 原子落盘：tmp 写全 + sync → 主文件转 `.bak` → rename。
+///
+/// 只收敛两处完全一致的步骤；权限收敛与目录同步留在调用方
+/// （两处错误语义不同：settings 是 warn 忽略，workspace 是 `?` 上抛，不强行统一）。
+///
+/// `unique_tmp` 为真用唯一临时名 + O_EXCL（workspace 语义，防可预测 tmp 抢占），
+/// 为假用固定 `.tmp` 名截断写（settings 语义：`settings.toml.tmp`，与旧
+/// `with_extension("toml.tmp")` 落点一致）。
+pub fn atomic_write(path: &Path, bytes: &[u8], unique_tmp: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = if unique_tmp {
+        unique_tmp_path(path)
+    } else {
+        with_suffix(path, ".tmp")
+    };
+    let result: std::io::Result<()> = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        if unique_tmp {
+            options.create_new(true);
+        } else {
+            options.create(true).truncate(true);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if path.is_file() {
+            let backup = with_suffix(path, ".bak");
+            // Windows 的 rename 不覆盖目标文件；先删旧备份。
+            let _ = std::fs::remove_file(&backup);
+            std::fs::rename(path, &backup)?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    // 失败清 tmp：固定名下次本来就要截断重建，留着只是垃圾。
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// 同步父目录，保证 rename 落盘。Unix 才有意义，其他平台空操作
+/// （用 `cfg!` 让 Windows 也类型检查这条路径）。
+pub fn sync_dir(path: &Path) -> std::io::Result<()> {
+    if cfg!(unix) {
+        let dir = std::fs::File::open(path)?;
+        dir.sync_all()?;
+    }
+    Ok(())
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    let count = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    with_suffix(
+        path,
+        &format!(".tmp-{}-{}-{count}", std::process::id(), now_nanos()),
+    )
+}
+
+fn now_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

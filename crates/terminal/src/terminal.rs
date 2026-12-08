@@ -2,16 +2,12 @@ mod mappings;
 
 mod alacritty;
 pub mod paths;
-mod pty_info;
-mod pty_tap;
 pub mod result_ext;
 pub mod shell;
 pub mod terminal_settings;
 pub mod theme;
 
-#[cfg(not(windows))]
-use anyhow::Context as _;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use futures_lite::future::yield_now;
 use log::trace;
 
@@ -21,38 +17,31 @@ use futures::{
 };
 
 use alacritty_terminal::grid::Dimensions as _;
-use itertools::Itertools as _;
 use mappings::mouse::{
     alt_scroll, grid_point, grid_point_and_side, mouse_button_report, mouse_moved_report,
     scroll_report,
 };
 
-use crate::{paths::PathStyle, result_ext::ResultExt as _};
-use async_channel::{Receiver, Sender};
+use crate::paths::PathStyle;
 use futures::StreamExt;
-use pty_info::{ProcessIdGetter, PtyProcessInfo};
 use serde::{Deserialize, Serialize};
-use shell::{HideStrategy, Shell, ShellKind, SpawnInTerminal, insert_zed_terminal_env};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape, TerminalSettings};
 use theme::CrosshTheme;
 
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
 use std::{
     borrow::Cow,
     cmp::{self, min},
-    fmt::{self, Display, Formatter},
+    fmt::{self, Formatter},
     ops::{BitOr, BitOrAssign, Deref, Range as StdRange},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitStatus,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
-use thiserror::Error;
 use vte::ansi::{Attr, Handler, Processor, StdSyncHandler};
 pub use vte::ansi::{Color, NamedColor, Rgb};
 
@@ -62,42 +51,20 @@ use gpui::{
     Point as GpuiPoint, Rgba, ScrollEvent, Size, Task, TouchPhase, Window, actions, black, px,
 };
 
-#[cfg(not(windows))]
-use crate::alacritty::current_child_signal_mask;
 use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
-    AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, PtySender, RegexSearches,
-    append_text_to_term, apply_config, clear_saved_screen, content_text, display_offset,
-    display_only_term_config, find_from_terminal_point, full_content_range, last_non_empty_lines,
-    make_content, new_term, open_pty, pty_options, pty_term_config, resize, sanitize_url_text,
-    screen_lines, scroll_display, scroll_to_point, search_matches, selection_text,
-    set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
-    spawn_event_loop, toggle_vi_mode as toggle_term_vi_mode, total_lines,
-    update_selection as update_term_selection, update_selection_to_vi_cursor,
-    update_vi_cursor_for_scroll, used_lines, vi_goto_point, vi_motion,
+    AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, RegexSearches, apply_config,
+    clear_saved_screen, content_text, display_offset, display_only_term_config,
+    find_from_terminal_point, full_content_range, last_non_empty_lines, make_content, new_term,
+    resize, sanitize_url_text, screen_lines, scroll_display, scroll_to_point, search_matches,
+    selection_text, set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
+    toggle_vi_mode as toggle_term_vi_mode, total_lines, update_selection as update_term_selection,
+    update_selection_to_vi_cursor, update_vi_cursor_for_scroll, used_lines, vi_goto_point,
+    vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
-#[cfg(not(windows))]
-use alacritty_terminal::tty;
 use crossh_terminal::{ProgramStatus, RecordStore, StatusUpdate};
-
-/// Process-wide flag set by headless hosts (e.g. the eval CLI) that have no
-/// controlling TTY. In such sandboxes PTY allocation and acquiring a
-/// controlling terminal fail with `ENOTTY`, so when this is set terminals run
-/// their command as a plain subprocess with piped output instead of through a
-/// PTY. The normal editor leaves it unset to preserve the interactive PTY
-/// experience.
-#[derive(Clone, Copy, Default)]
-pub struct HeadlessTerminal(pub bool);
-
-impl gpui::Global for HeadlessTerminal {}
-
-impl HeadlessTerminal {
-    pub fn is_enabled(cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|headless| headless.0)
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 enum Scroll {
@@ -492,7 +459,7 @@ impl SelectionRange {
     }
 }
 
-// TODO: Un-pub
+// Content 保持 pub：经 `Terminal::last_content()` 被 crossh-terminal-view 公开读取，收窄会破坏跨 crate 访问。
 #[derive(Clone)]
 pub struct Content {
     pub cells: Vec<IndexedCell>,
@@ -833,565 +800,9 @@ fn normalize_terminal_bounds(mut bounds: TerminalBounds) -> TerminalBounds {
     bounds
 }
 
-#[derive(Error, Debug)]
-pub struct TerminalError {
-    pub directory: Option<PathBuf>,
-    pub program: Option<String>,
-    pub args: Option<Vec<String>>,
-    pub title_override: Option<String>,
-    pub source: std::io::Error,
-}
-
-impl TerminalError {
-    fn fmt_directory(&self) -> String {
-        self.directory
-            .clone()
-            .map(|path| {
-                match path
-                    .into_os_string()
-                    .into_string()
-                    .map_err(|os_str| format!("<non-utf8 path> {}", os_str.to_string_lossy()))
-                {
-                    Ok(s) => s,
-                    Err(s) => s,
-                }
-            })
-            .unwrap_or_else(|| "<none specified>".to_string())
-    }
-
-    fn fmt_shell(&self) -> String {
-        if let Some(title_override) = &self.title_override {
-            format!(
-                "{} {} ({})",
-                self.program.as_deref().unwrap_or("<system defined shell>"),
-                self.args.as_ref().into_iter().flatten().format(" "),
-                title_override
-            )
-        } else {
-            format!(
-                "{} {}",
-                self.program.as_deref().unwrap_or("<system defined shell>"),
-                self.args.as_ref().into_iter().flatten().format(" ")
-            )
-        }
-    }
-}
-
-impl Display for TerminalError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let dir_string: String = self.fmt_directory();
-        let shell = self.fmt_shell();
-
-        write!(
-            f,
-            "Working directory: {} Shell command: `{}`, IOError: {}",
-            dir_string, shell, self.source
-        )
-    }
-}
-
 // https://github.com/alacritty/alacritty/blob/cb3a79dbf6472740daca8440d5166c1d4af5029e/extra/man/alacritty.5.scd?plain=1#L207-L213
 const DEFAULT_SCROLL_HISTORY_LINES: usize = 10_000;
 pub const MAX_SCROLL_HISTORY_LINES: usize = 100_000;
-static NEXT_INIT_COMMAND_STARTUP_MARKER_ID: AtomicU64 = AtomicU64::new(1);
-
-const INIT_COMMAND_STARTUP_MARKER_PREFIX: &str = "__zed_init_command_ready_";
-const INIT_COMMAND_STARTUP_MARKER_SUFFIX: &str = "__";
-const INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES: usize = 64;
-
-fn init_command_startup_marker(marker_id: u64) -> String {
-    format!("{INIT_COMMAND_STARTUP_MARKER_PREFIX}{marker_id}{INIT_COMMAND_STARTUP_MARKER_SUFFIX}")
-}
-
-fn init_command_startup_marker_command(shell_kind: ShellKind, marker_id: u64) -> String {
-    // Split the marker across the command so its echo can't satisfy the
-    // handshake; only the command's output contains the contiguous marker.
-    match shell_kind {
-        ShellKind::PowerShell | ShellKind::Pwsh => format!(
-            "Write-Output ('{INIT_COMMAND_STARTUP_MARKER_PREFIX}' + '{marker_id}' + '{INIT_COMMAND_STARTUP_MARKER_SUFFIX}')"
-        ),
-        ShellKind::Cmd => {
-            format!(
-                "<nul set /p zed_init_ready={INIT_COMMAND_STARTUP_MARKER_PREFIX}&echo {marker_id}{INIT_COMMAND_STARTUP_MARKER_SUFFIX}"
-            )
-        }
-        ShellKind::Nushell => {
-            format!(
-                "print $\"{INIT_COMMAND_STARTUP_MARKER_PREFIX}({marker_id}){INIT_COMMAND_STARTUP_MARKER_SUFFIX}\""
-            )
-        }
-        ShellKind::Posix
-        | ShellKind::Csh
-        | ShellKind::Tcsh
-        | ShellKind::Rc
-        | ShellKind::Fish
-        | ShellKind::Xonsh
-        | ShellKind::Elvish => format!(
-            "printf '%s%s%s\\n' {INIT_COMMAND_STARTUP_MARKER_PREFIX} {marker_id} {INIT_COMMAND_STARTUP_MARKER_SUFFIX}"
-        ),
-    }
-}
-
-/// Configures whether a terminal runs an interactive shell or a tracked task.
-///
-/// Task modes must be created with [`TerminalMode::task`] so their completion
-/// sender and receiver remain paired.
-pub struct TerminalMode(TerminalModeKind);
-
-enum TerminalModeKind {
-    Interactive,
-    InteractiveWithCompletion(Sender<Option<ExitStatus>>),
-    Task {
-        state: TaskState,
-        completion_tx: Sender<Option<ExitStatus>>,
-    },
-}
-
-impl TerminalMode {
-    /// Creates a terminal for an interactive shell.
-    pub fn interactive() -> Self {
-        Self(TerminalModeKind::Interactive)
-    }
-
-    /// Creates an interactive terminal that reports when its shell exits.
-    pub fn interactive_with_completion(completion_tx: Sender<Option<ExitStatus>>) -> Self {
-        Self(TerminalModeKind::InteractiveWithCompletion(completion_tx))
-    }
-
-    /// Creates a running task terminal with an internally paired completion channel.
-    pub fn task(spawned_task: SpawnInTerminal) -> Self {
-        let (completion_tx, completion_rx) = async_channel::bounded(1);
-        Self(TerminalModeKind::Task {
-            state: TaskState {
-                status: TaskStatus::Running,
-                completion_rx,
-                spawned_task,
-            },
-            completion_tx,
-        })
-    }
-}
-
-#[derive(Default)]
-struct ShellParams {
-    program: String,
-    args: Option<Vec<String>>,
-    title_override: Option<String>,
-}
-
-impl ShellParams {
-    fn new(program: String, args: Option<Vec<String>>, title_override: Option<String>) -> Self {
-        log::debug!("Using {program} as shell");
-        Self {
-            program,
-            args,
-            title_override,
-        }
-    }
-}
-
-fn shell_params(shell: &Shell) -> Option<ShellParams> {
-    match shell.clone() {
-        Shell::System => {
-            if cfg!(windows) {
-                Some(ShellParams::new(
-                    shell::get_windows_system_shell(),
-                    None,
-                    None,
-                ))
-            } else {
-                None
-            }
-        }
-        Shell::Program(program) => Some(ShellParams::new(program, None, None)),
-        Shell::WithArguments {
-            program,
-            args,
-            title_override,
-        } => Some(ShellParams::new(program, Some(args), title_override)),
-    }
-}
-
-struct ShellSetup {
-    params: Option<ShellParams>,
-    title_override: Option<String>,
-    kind: ShellKind,
-    #[cfg(windows)]
-    program: Option<String>,
-}
-
-fn prepare_shell(shell: &Shell, env: &mut HashMap<String, String>, version: &str) -> ShellSetup {
-    prepare_terminal_env(env, version);
-    let params = shell_params(shell);
-    let title_override = params.as_ref().and_then(|e| e.title_override.clone());
-    #[cfg(windows)]
-    let program = resolve_shell_program(&params);
-
-    // Note: when remoting, this shell_kind will scrutinize `ssh` or
-    // `wsl.exe` as a shell and fall back to posix or powershell based on
-    // the compilation target. This is fine right now due to the restricted
-    // way we use the return value, but would become incorrect if we
-    // supported remoting into windows.
-    let kind = shell.shell_kind(cfg!(windows));
-    ShellSetup {
-        params,
-        title_override,
-        kind,
-        #[cfg(windows)]
-        program,
-    }
-}
-
-fn prepare_terminal_env(env: &mut HashMap<String, String>, version: &str) {
-    // Remove SHLVL so the spawned shell initializes it to 1, matching
-    // the behavior of standalone terminal emulators like iTerm2/Kitty/Alacritty.
-    env.remove("SHLVL");
-
-    // If the parent environment doesn't have a locale set
-    // (As is the case when launched from a .app on MacOS),
-    // and the Project doesn't have a locale set, then
-    // set a fallback for our child environment to use.
-    if std::env::var("LANG").is_err() {
-        env.entry("LANG".to_string())
-            .or_insert_with(|| "en_US.UTF-8".to_string());
-    }
-
-    insert_zed_terminal_env(env, &version);
-}
-
-fn scrolling_history(task_is_some: bool, max_scroll_history_lines: Option<usize>) -> usize {
-    if task_is_some {
-        // Tasks like `cargo build --all` may produce a lot of output, ergo allow maximum scrolling.
-        // After the task finishes, we do not allow appending to that terminal, so small tasks output should not
-        // cause excessive memory usage over time.
-        MAX_SCROLL_HISTORY_LINES
-    } else {
-        max_scroll_history_lines
-            .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
-            .min(MAX_SCROLL_HISTORY_LINES)
-    }
-}
-
-struct TermSetup {
-    config: AlacrittyTermConfig,
-    term: Arc<AlacrittyTermLock>,
-    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
-    events_rx: UnboundedReceiver<PtyEvent>,
-    reply_gate: Arc<AtomicBool>,
-}
-
-fn setup_term(
-    scrolling_history: usize,
-    cursor_shape: SettingsCursorShape,
-    alternate_scroll: AlternateScroll,
-) -> TermSetup {
-    let config = pty_term_config(scrolling_history, cursor_shape);
-    // Spawn a task so the Alacritty EventLoop (or the subprocess reader) can communicate with us
-    // TODO: Remove with a bounded sender which can be dispatched on &self
-    let (events_tx, events_rx) = unbounded();
-    let reply_gate = Arc::new(AtomicBool::new(false));
-    // Set up the terminal...
-    let term = new_term(
-        &config,
-        TerminalBounds::default(),
-        events_tx.clone(),
-        alternate_scroll,
-        reply_gate.clone(),
-    );
-    TermSetup {
-        config,
-        term,
-        events_tx,
-        events_rx,
-        reply_gate,
-    }
-}
-
-struct BackendContext {
-    shell_params: Option<ShellParams>,
-    working_directory: Option<PathBuf>,
-    env: HashMap<String, String>,
-    window_id: u64,
-    #[cfg(windows)]
-    shell_kind: ShellKind,
-    #[cfg(not(windows))]
-    child_signal_mask: Option<tty::SignalMask>,
-}
-
-fn spawn_headless_backend(
-    context: BackendContext,
-    title_override: &Option<String>,
-    term: Arc<AlacrittyTermLock>,
-    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
-    background_executor: &BackgroundExecutor,
-) -> Result<(TerminalType, Option<SubprocessHandle>)> {
-    let (program, args) = match &context.shell_params {
-        Some(params) => (
-            params.program.clone(),
-            params.args.clone().unwrap_or_default(),
-        ),
-        None => (shell::get_system_shell(), Vec::new()),
-    };
-    let subprocess = match spawn_task_subprocess(
-        program,
-        args,
-        context.env.clone(),
-        context.working_directory.clone(),
-        term,
-        events_tx,
-        background_executor,
-    ) {
-        Ok(subprocess) => subprocess,
-        Err(error) => {
-            bail!(TerminalError {
-                directory: context.working_directory,
-                program: context
-                    .shell_params
-                    .as_ref()
-                    .map(|params| params.program.clone()),
-                args: context
-                    .shell_params
-                    .as_ref()
-                    .and_then(|params| params.args.clone()),
-                title_override: title_override.clone(),
-                source: std::io::Error::other(format!("{error:#}")),
-            });
-        }
-    };
-    Ok((TerminalType::DisplayOnly, Some(subprocess)))
-}
-
-fn spawn_pty_backend(
-    context: BackendContext,
-    title_override: &Option<String>,
-    term: Arc<AlacrittyTermLock>,
-    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
-) -> Result<TerminalType> {
-    let alacritty_shell = context.shell_params.as_ref().map(|params| {
-        (
-            params.program.clone(),
-            params.args.clone().unwrap_or_default(),
-        )
-    });
-    let pty_options = pty_options(
-        alacritty_shell,
-        context.working_directory.clone(),
-        context.env.clone(),
-        // We pass in the foreground thread's signal mask to the child process via pty_options,
-        // so terminal construction can run on a background thread without breaking Ctrl-C and other signals
-        // otherwise the terminal would inherit the background executor's signal mask which blocks
-        // some terminal signals
-        #[cfg(not(windows))]
-        context.child_signal_mask,
-        #[cfg(windows)]
-        context.shell_kind.tty_escape_args(),
-    );
-
-    // Setup the pty...
-    let pty = match open_pty(&pty_options, TerminalBounds::default(), context.window_id) {
-        Ok(pty) => pty,
-        Err(error) => {
-            bail!(TerminalError {
-                directory: context.working_directory,
-                program: context
-                    .shell_params
-                    .as_ref()
-                    .map(|params| params.program.clone()),
-                args: context
-                    .shell_params
-                    .as_ref()
-                    .and_then(|params| params.args.clone()),
-                title_override: title_override.clone(),
-                source: error,
-            });
-        }
-    };
-
-    let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
-
-    // And connect them together
-    let pty_tx = spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
-
-    Ok(TerminalType::Pty {
-        resources: PtyResources::Active(pty_tx),
-        info: Arc::new(pty_info),
-    })
-}
-
-fn spawn_backend(
-    no_pty: bool,
-    context: BackendContext,
-    title_override: &Option<String>,
-    term: Arc<AlacrittyTermLock>,
-    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
-    background_executor: &BackgroundExecutor,
-) -> Result<(TerminalType, Option<SubprocessHandle>)> {
-    // When `no_pty` is set (headless hosts), run the task as a plain
-    // subprocess and pump its piped output into the same emulator the
-    // PTY path would feed.
-    if no_pty {
-        spawn_headless_backend(
-            context,
-            title_override,
-            term,
-            events_tx,
-            background_executor,
-        )
-    } else {
-        Ok((
-            spawn_pty_backend(context, title_override, term, events_tx)?,
-            None,
-        ))
-    }
-}
-
-fn terminal_cwd_history(
-    is_remote_terminal: bool,
-    working_directory: Option<&PathBuf>,
-) -> Vec<CwdHistoryEntry> {
-    if is_remote_terminal {
-        Vec::new()
-    } else {
-        working_directory
-            .map(|working_directory| {
-                vec![CwdHistoryEntry {
-                    scrollback_position: i32::MIN,
-                    working_directory: working_directory.clone(),
-                }]
-            })
-            .unwrap_or_default()
-    }
-}
-
-struct TerminalBuildOptions {
-    task: Option<TaskState>,
-    terminal_type: TerminalType,
-    subprocess: Option<SubprocessHandle>,
-    completion_tx: Option<Sender<Option<ExitStatus>>>,
-    term: Arc<AlacrittyTermLock>,
-    config: AlacrittyTermConfig,
-    terminal_title_override: Option<String>,
-    path_hyperlink_regexes: Vec<String>,
-    path_hyperlink_timeout: Duration,
-    is_remote_terminal: bool,
-    shell: Shell,
-    reply_gate: Arc<AtomicBool>,
-    background_executor: BackgroundExecutor,
-    path_style: PathStyle,
-    cwd_history: Vec<CwdHistoryEntry>,
-    #[cfg(windows)]
-    shell_program: Option<String>,
-}
-
-fn assemble_terminal(options: TerminalBuildOptions) -> Terminal {
-    Terminal {
-        task: options.task,
-        terminal_type: options.terminal_type,
-        subprocess: options.subprocess,
-        completion_tx: options.completion_tx,
-        term: options.term,
-        term_config: options.config,
-        output_processor: Processor::<StdSyncHandler>::new(),
-        title_override: options.terminal_title_override,
-        events: VecDeque::with_capacity(10), //Should never get this high.
-        last_content: Default::default(),
-        last_mouse: None,
-        mouse_down_position: None,
-        matches: Vec::new(),
-
-        selection_head: None,
-        breadcrumb_text: String::new(),
-        program_store: RecordStore::new(),
-        program_status: None,
-        scroll_px: px(0.),
-        next_link_id: 0,
-        selection_phase: SelectionPhase::Ended,
-        hyperlink_regex_searches: RegexSearches::new(
-            &options.path_hyperlink_regexes,
-            options.path_hyperlink_timeout,
-        ),
-        vi_mode_enabled: false,
-        is_remote_terminal: options.is_remote_terminal,
-        remote_working_directory: None,
-        replaying_remote: false,
-        reply_gate: options.reply_gate,
-        last_mouse_move_time: Instant::now(),
-        last_hyperlink_search_position: None,
-        mouse_down_hyperlink: None,
-        #[cfg(windows)]
-        shell_program: options.shell_program,
-        template: CopyTemplate {
-            shell: options.shell,
-        },
-        child_exited: None,
-        keyboard_input_sent: false,
-        init_command_startup_marker: None,
-        init_command_startup_tx: None,
-        event_loop_task: Task::ready(Ok(())),
-        background_executor: options.background_executor,
-        path_style: options.path_style,
-        cwd_history: options.cwd_history,
-        pending_cwd_boundary: None,
-        #[cfg(any(test, feature = "test-support"))]
-        input_log: Vec::new(),
-        #[cfg(test)]
-        suppress_hyperlink_throttle_once: false,
-        #[cfg(any(test, feature = "test-support"))]
-        pty_write_log: Default::default(),
-    }
-}
-
-fn write_activation_script(terminal: &Terminal, scripts: Vec<String>, shell_kind: ShellKind) {
-    for activation_script in scripts {
-        terminal.write_to_pty(activation_script.into_bytes());
-        // Simulate enter key press
-        // NOTE(PowerShell): using `\r\n` will put PowerShell in a continuation mode (infamous >> character)
-        // and generally mess up the rendering.
-        terminal.write_to_pty(b"\x0d");
-    }
-    // In order to clear the screen at this point, we have two options:
-    // 1. We can send a shell-specific command such as "clear" or "cls"
-    // 2. We can "echo" a marker message that we will then catch when handling a Wakeup event
-    //    and clear the screen using `terminal.clear()` method
-    // We cannot issue a `terminal.clear()` command at this point as alacritty is evented
-    // and while we have sent the activation script to the pty, it will be executed asynchronously.
-    // Therefore, we somehow need to wait for the activation script to finish executing before we
-    // can proceed with clearing the screen.
-    terminal.write_to_pty(shell_kind.clear_screen_command().as_bytes());
-    // Simulate enter key press
-    terminal.write_to_pty(b"\x0d");
-}
-
-fn terminal_mode_parts(
-    mode: TerminalMode,
-) -> (Option<TaskState>, Option<Sender<Option<ExitStatus>>>) {
-    match mode.0 {
-        TerminalModeKind::Interactive => (None, None),
-        TerminalModeKind::InteractiveWithCompletion(completion_tx) => (None, Some(completion_tx)),
-        TerminalModeKind::Task {
-            state,
-            completion_tx,
-        } => (Some(state), Some(completion_tx)),
-    }
-}
-
-#[cfg(not(windows))]
-fn capture_child_signal_mask() -> Result<Option<tty::SignalMask>> {
-    current_child_signal_mask()
-        .map(Some)
-        .context("failed to capture terminal child signal mask")
-}
-
-#[cfg(windows)]
-fn resolve_shell_program(shell_params: &Option<ShellParams>) -> Option<String> {
-    use crate::result_ext::ResultExt;
-
-    shell_params.as_ref().map(|params| {
-        TerminalBuilder::resolve_path(&params.program)
-            .log_err()
-            .unwrap_or(params.program.clone())
-    })
-}
 
 pub struct TerminalBuilder {
     terminal: Terminal,
@@ -1399,31 +810,12 @@ pub struct TerminalBuilder {
 }
 
 impl TerminalBuilder {
-    pub fn new_display_only(
-        cursor_shape: SettingsCursorShape,
-        alternate_scroll: AlternateScroll,
-        max_scroll_history_lines: Option<usize>,
-        window_id: u64,
-        background_executor: &BackgroundExecutor,
-        path_style: PathStyle,
-    ) -> TerminalBuilder {
-        Self::new_display_only_with_bounds(
-            cursor_shape,
-            alternate_scroll,
-            max_scroll_history_lines,
-            window_id,
-            background_executor,
-            path_style,
-            TerminalBounds::default(),
-        )
-    }
-
     pub fn new_display_only_with_bounds(
         cursor_shape: SettingsCursorShape,
         alternate_scroll: AlternateScroll,
         max_scroll_history_lines: Option<usize>,
         _window_id: u64,
-        background_executor: &BackgroundExecutor,
+        _background_executor: &BackgroundExecutor,
         path_style: PathStyle,
         terminal_bounds: TerminalBounds,
     ) -> TerminalBuilder {
@@ -1445,10 +837,7 @@ impl TerminalBuilder {
         );
 
         let terminal = Terminal {
-            task: None,
             terminal_type: TerminalType::DisplayOnly,
-            subprocess: None,
-            completion_tx: None,
             term,
             term_config: config,
             output_processor: Processor::<StdSyncHandler>::new(),
@@ -1471,27 +860,14 @@ impl TerminalBuilder {
             selection_phase: SelectionPhase::Ended,
             hyperlink_regex_searches: RegexSearches::default(),
             vi_mode_enabled: false,
-            is_remote_terminal: false,
             remote_working_directory: None,
             replaying_remote: false,
             reply_gate,
             last_mouse_move_time: Instant::now(),
             last_hyperlink_search_position: None,
             mouse_down_hyperlink: None,
-            #[cfg(windows)]
-            shell_program: None,
-            template: CopyTemplate {
-                shell: Shell::System,
-            },
-            child_exited: None,
-            keyboard_input_sent: false,
-            init_command_startup_marker: None,
-            init_command_startup_tx: None,
             event_loop_task: Task::ready(Ok(())),
-            background_executor: background_executor.clone(),
             path_style,
-            cwd_history: Vec::new(),
-            pending_cwd_boundary: None,
             #[cfg(any(test, feature = "test-support"))]
             input_log: Vec::new(),
             #[cfg(test)]
@@ -1529,105 +905,7 @@ impl TerminalBuilder {
             terminal_bounds,
         );
         builder.terminal.terminal_type = TerminalType::Remote { tx };
-        builder.terminal.is_remote_terminal = true;
         builder
-    }
-
-    // 14 args is the upstream builder shape; callers pass whole config rows
-    // positionally, so a struct would only move the arity elsewhere.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        working_directory: Option<PathBuf>,
-        mode: TerminalMode,
-        shell: Shell,
-        mut env: HashMap<String, String>,
-        cursor_shape: SettingsCursorShape,
-        alternate_scroll: AlternateScroll,
-        max_scroll_history_lines: Option<usize>,
-        path_hyperlink_regexes: Vec<String>,
-        path_hyperlink_timeout: Duration,
-        is_remote_terminal: bool,
-        window_id: u64,
-        cx: &App,
-        activation_script: Vec<String>,
-        path_style: PathStyle,
-    ) -> Task<Result<TerminalBuilder>> {
-        let version = env!("CARGO_PKG_VERSION");
-        let background_executor = cx.background_executor().clone();
-        // Headless hosts (e.g. the eval CLI) have no controlling TTY, so PTY
-        // allocation / acquiring a controlling terminal fails with `ENOTTY`.
-        // When set, run the command as a plain subprocess instead.
-        let no_pty = HeadlessTerminal::is_enabled(cx);
-        #[cfg(not(windows))]
-        let child_signal_mask = match capture_child_signal_mask() {
-            Ok(signal_mask) => signal_mask,
-            Err(error) => return Task::ready(Err(error)),
-        };
-        let fut = async move {
-            let (task, completion_tx) = terminal_mode_parts(mode);
-
-            let shell_setup = prepare_shell(&shell, &mut env, version);
-
-            let scrolling_history = scrolling_history(task.is_some(), max_scroll_history_lines);
-            let TermSetup {
-                config,
-                term,
-                events_tx,
-                events_rx,
-                reply_gate,
-            } = setup_term(scrolling_history, cursor_shape, alternate_scroll);
-            let cwd_history = terminal_cwd_history(is_remote_terminal, working_directory.as_ref());
-            let backend = BackendContext {
-                shell_params: shell_setup.params,
-                working_directory,
-                env,
-                window_id,
-                #[cfg(windows)]
-                shell_kind: shell_setup.kind,
-                #[cfg(not(windows))]
-                child_signal_mask,
-            };
-
-            let (terminal_type, subprocess) = spawn_backend(
-                no_pty,
-                backend,
-                &shell_setup.title_override,
-                term.clone(),
-                events_tx,
-                &background_executor,
-            )?;
-
-            let no_task = task.is_none();
-            let terminal = assemble_terminal(TerminalBuildOptions {
-                task,
-                terminal_type,
-                subprocess,
-                completion_tx,
-                term,
-                config,
-                terminal_title_override: shell_setup.title_override,
-                path_hyperlink_regexes,
-                path_hyperlink_timeout,
-                is_remote_terminal,
-                shell,
-                reply_gate,
-                background_executor,
-                path_style,
-                cwd_history,
-                #[cfg(windows)]
-                shell_program: shell_setup.program,
-            });
-
-            if !activation_script.is_empty() && no_task {
-                write_activation_script(&terminal, activation_script, shell_setup.kind);
-            }
-
-            Ok(TerminalBuilder {
-                terminal,
-                events_rx,
-            })
-        };
-        cx.background_spawn(fut)
     }
 
     pub fn subscribe(mut self, cx: &Context<Terminal>) -> Terminal {
@@ -1714,18 +992,7 @@ impl TerminalBuilder {
     }
 }
 
-/// Separates retained PTY process metadata from resources needed only while
-/// the terminal is live.
-enum PtyResources {
-    Active(PtySender),
-    Released,
-}
-
 enum TerminalType {
-    Pty {
-        resources: PtyResources,
-        info: Arc<PtyProcessInfo>,
-    },
     DisplayOnly,
     /// Daemon 会话远端：无本地 PTY，出向字节经 `tx` 交 daemon 连接转发。
     Remote {
@@ -1735,10 +1002,6 @@ enum TerminalType {
 
 pub struct Terminal {
     terminal_type: TerminalType,
-    /// Set for non-PTY terminals (see [`HeadlessTerminal`]); owns the spawned
-    /// subprocess and the task pumping its output into the grid.
-    subprocess: Option<SubprocessHandle>,
-    completion_tx: Option<Sender<Option<ExitStatus>>>,
     term: Arc<AlacrittyTermLock>,
     term_config: AlacrittyTermConfig,
     output_processor: Processor<StdSyncHandler>,
@@ -1762,9 +1025,7 @@ pub struct Terminal {
     next_link_id: usize,
     selection_phase: SelectionPhase,
     hyperlink_regex_searches: RegexSearches,
-    task: Option<TaskState>,
     vi_mode_enabled: bool,
-    is_remote_terminal: bool,
     /// daemon 下发的当前工作目录（仅 `Remote` 有意义，见 `working_directory`）。
     remote_working_directory: Option<PathBuf>,
     /// 正在喂回放字节：抑制副作用回写（查询应答、剪贴板、响铃），
@@ -1777,71 +1038,14 @@ pub struct Terminal {
     last_mouse_move_time: Instant,
     last_hyperlink_search_position: Option<GpuiPoint<Pixels>>,
     mouse_down_hyperlink: Option<HyperlinkMatch>,
-    #[cfg(windows)]
-    shell_program: Option<String>,
-    template: CopyTemplate,
-    child_exited: Option<ExitStatus>,
-    keyboard_input_sent: bool,
-    init_command_startup_marker: Option<String>,
-    init_command_startup_tx: Option<Sender<()>>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
-    background_executor: BackgroundExecutor,
     path_style: PathStyle,
-    cwd_history: Vec<CwdHistoryEntry>,
-    pending_cwd_boundary: Option<i32>,
     #[cfg(any(test, feature = "test-support"))]
     input_log: Vec<Vec<u8>>,
     #[cfg(test)]
     suppress_hyperlink_throttle_once: bool,
     #[cfg(any(test, feature = "test-support"))]
     pty_write_log: std::cell::RefCell<Vec<Vec<u8>>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct CwdHistoryEntry {
-    /// Line offset in the retained scrollback buffer.
-    scrollback_position: i32,
-    working_directory: PathBuf,
-}
-
-struct CopyTemplate {
-    shell: Shell,
-}
-
-/// Runtime state for a task-backed terminal.
-#[derive(Debug)]
-pub struct TaskState {
-    pub status: TaskStatus,
-    /// Kept private so it can only be paired by [`TerminalMode::task`] with the
-    /// sender that reports this task's completion.
-    completion_rx: Receiver<Option<ExitStatus>>,
-    pub spawned_task: SpawnInTerminal,
-}
-
-/// A status of the current terminal tab's task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskStatus {
-    /// The task had been started, but got cancelled or somehow otherwise it did not
-    /// report its exit code before the terminal event loop was shut down.
-    Unknown,
-    /// The task is started and running currently.
-    Running,
-    /// After the start, the task stopped running and reported its error code back.
-    Completed { success: bool },
-}
-
-impl TaskStatus {
-    fn register_terminal_exit(&mut self) {
-        if self == &Self::Running {
-            *self = Self::Unknown;
-        }
-    }
-
-    fn register_task_exit(&mut self, error_code: i32) {
-        *self = TaskStatus::Completed {
-            success: error_code == 0,
-        };
-    }
 }
 
 const FIND_HYPERLINK_THROTTLE_PX: Pixels = px(5.0);
@@ -1863,18 +1067,6 @@ impl Terminal {
     fn process_event(&mut self, event: TerminalBackendEvent, cx: &mut Context<Self>) {
         match event {
             TerminalBackendEvent::Title(title) => {
-                // ignore default shell program title change as windows always sends those events
-                // and it would end up showing the shell executable path in breadcrumbs
-                #[cfg(windows)]
-                if self
-                    .shell_program
-                    .as_ref()
-                    .map(|e| *e == title)
-                    .unwrap_or(false)
-                {
-                    return;
-                }
-
                 self.breadcrumb_text = title;
                 cx.emit(Event::BreadcrumbsChanged);
             }
@@ -1942,17 +1134,12 @@ impl Terminal {
                     }
                 }
             },
-            TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
+            TerminalBackendEvent::Exit => {}
             TerminalBackendEvent::MouseCursorDirty => {
                 //NOOP, Handled in render
             }
             TerminalBackendEvent::Wakeup => {
-                self.detect_init_command_startup_marker();
                 cx.emit(Event::Wakeup);
-
-                if let TerminalType::Pty { info, .. } = &self.terminal_type {
-                    info.emit_title_changed_if_changed(cx);
-                }
             }
             TerminalBackendEvent::ColorRequest(index, format) => {
                 // It's important that the color request is processed here to retain relative order
@@ -1971,9 +1158,7 @@ impl Terminal {
                     self.write_to_pty(format(color).into_bytes());
                 }
             }
-            TerminalBackendEvent::ChildExit(exit_status) => {
-                self.register_task_finished(Some(exit_status), cx);
-            }
+            TerminalBackendEvent::ChildExit(_) => {}
         }
     }
 
@@ -2020,24 +1205,10 @@ impl Terminal {
         let new_bounds = normalize_terminal_bounds(new_bounds);
         trace!("Resizing: new_bounds={new_bounds:?}");
 
-        let columns_changed =
-            self.last_content.terminal_bounds.num_columns() != new_bounds.num_columns();
         self.last_content.terminal_bounds = new_bounds;
 
-        // 本地 PTY 才需要内核 resize；Remote 的尺寸由服务端 PTY 持有，
-        // 视图侧上报后等 daemon 回流（D8）。
-        if let TerminalType::Pty {
-            resources: PtyResources::Active(pty_tx),
-            ..
-        } = &self.terminal_type
-        {
-            pty_tx.resize(new_bounds);
-        }
-
+        // 本地 PTY 已移除；Remote 尺寸由服务端持有，视图侧上报后等回流。
         resize(term, new_bounds);
-        if columns_changed {
-            self.reset_cwd_history();
-        }
         // If there are matches we need to emit a wake up event to
         // invalidate the matches and recalculate their locations
         // in the new terminal layout
@@ -2049,7 +1220,6 @@ impl Terminal {
     fn handle_clear_event(&mut self, term: &mut AlacrittyTerm, cx: &mut Context<Self>) {
         trace!("Clearing");
         clear_saved_screen(term);
-        self.reset_cwd_history();
         cx.emit(Event::Wakeup);
     }
 
@@ -2216,7 +1386,7 @@ impl Terminal {
         &mut self,
         hyperlink: HyperlinkMatch,
         open: Option<LinkOpenKind>,
-        history_size: usize,
+        _history_size: usize,
         cx: &mut Context<Self>,
     ) {
         let HyperlinkMatch {
@@ -2225,8 +1395,7 @@ impl Terminal {
             range,
         } = hyperlink;
         let prev_hovered_word = self.last_content.last_hovered_word.take();
-        let match_line = range.start().line;
-        let working_directory = self.cwd_at_line(match_line, history_size);
+        let working_directory = self.working_directory();
 
         let target = if is_url {
             if let Some(path) = maybe_url_or_path.strip_prefix("file://") {
@@ -2320,7 +1489,6 @@ impl Terminal {
         let mut term = self.term.lock();
         self.output_processor.advance(&mut *term, &converted);
         drop(term);
-        self.detect_init_command_startup_marker();
         cx.emit(Event::Wakeup);
     }
 
@@ -2332,7 +1500,6 @@ impl Terminal {
         let mut term = self.term.lock();
         self.output_processor.advance(&mut *term, bytes);
         drop(term);
-        self.detect_init_command_startup_marker();
         cx.emit(Event::Wakeup);
     }
 
@@ -2480,144 +1647,19 @@ impl Terminal {
         let input = input.into();
         #[cfg(any(test, feature = "test-support"))]
         self.pty_write_log.borrow_mut().push(input.to_vec());
-        match &self.terminal_type {
-            TerminalType::Pty {
-                resources: PtyResources::Active(pty_tx),
-                ..
-            } => {
-                if log::log_enabled!(log::Level::Debug) {
-                    if let Ok(str) = str::from_utf8(&input) {
-                        log::debug!("Writing to PTY: {:?}", str);
-                    } else {
-                        log::debug!("Writing to PTY: {:?}", input);
-                    }
-                }
-                pty_tx.notify(input);
-            }
-            TerminalType::Remote { tx } => {
-                // 视图侧排空进 daemon socket；背压不阻塞按键处理。
-                let _ = tx.try_send(input.into_owned());
-            }
-            _ => {}
+        // 本地 PTY 已移除；仅 Remote 经 channel 交 daemon，其余 no-op。
+        if let TerminalType::Remote { tx } = &self.terminal_type {
+            // 视图侧排空进 daemon socket；背压不阻塞按键处理。
+            let _ = tx.try_send(input.into_owned());
         }
     }
 
     pub fn input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
-        self.keyboard_input_sent = true;
-        self.complete_init_command_startup_handshake();
         self.write_input(input);
-    }
-
-    /// Sends a shell-level marker command and returns a task that completes when
-    /// the marker appears in terminal output. Already complete for non-PTY
-    /// terminals or those whose child has exited.
-    ///
-    /// Call at most once per terminal: a second handshake drops the previous
-    /// `Sender`, which would write the init command twice.
-    pub fn start_init_command_startup_handshake(&mut self) -> Task<()> {
-        if !self.is_pty() || self.child_exited.is_some() {
-            return Task::ready(());
-        }
-
-        debug_assert!(
-            self.init_command_startup_tx.is_none(),
-            "start_init_command_startup_handshake called while a handshake is already in flight"
-        );
-
-        let (startup_tx, startup_rx) = async_channel::bounded(1);
-        let startup_task = self.background_executor.spawn(async move {
-            match startup_rx.recv().await {
-                Ok(()) | Err(_) => {}
-            }
-        });
-
-        let marker_id = NEXT_INIT_COMMAND_STARTUP_MARKER_ID.fetch_add(1, Ordering::Relaxed);
-        self.init_command_startup_marker = Some(init_command_startup_marker(marker_id));
-        self.init_command_startup_tx = Some(startup_tx);
-
-        let shell_kind = self.template.shell.shell_kind(self.path_style.is_windows());
-        let mut input = init_command_startup_marker_command(shell_kind, marker_id).into_bytes();
-        input.push(b'\x0d');
-        self.write_to_pty(input);
-
-        startup_task
-    }
-
-    fn detect_init_command_startup_marker(&mut self) {
-        let Some(marker) = self.init_command_startup_marker.as_deref() else {
-            return;
-        };
-
-        let has_marker = {
-            let term = self.term.lock_unfair();
-            last_non_empty_lines(&term, INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES)
-                .iter()
-                .any(|line| line.contains(marker))
-        };
-
-        if has_marker {
-            self.complete_init_command_startup_handshake();
-        }
-    }
-
-    fn complete_init_command_startup_handshake(&mut self) {
-        self.init_command_startup_marker = None;
-        if let Some(startup_tx) = self.init_command_startup_tx.take() {
-            match startup_tx.try_send(()) {
-                Ok(()) | Err(async_channel::TrySendError::Full(())) => {}
-                Err(async_channel::TrySendError::Closed(())) => {}
-            }
-        }
-    }
-
-    /// Write a programmatically-generated command to the PTY as if it had been
-    /// typed, without marking the terminal as having received user keyboard
-    /// input.
-    pub fn write_init_command(&mut self, input: impl Into<Cow<'static, [u8]>>) {
-        self.write_input(input);
-    }
-
-    pub fn is_pty(&self) -> bool {
-        matches!(self.terminal_type, TerminalType::Pty { .. })
-    }
-
-    pub fn write_init_command_after_startup(
-        &mut self,
-        input: impl Into<Cow<'static, [u8]>>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        // Ends the handshake even if the marker was never seen (timeout
-        // fallback), so detection stops scanning on every wakeup.
-        self.complete_init_command_startup_handshake();
-
-        if self.keyboard_input_sent || self.child_exited.is_some() {
-            return false;
-        }
-
-        self.clear_for_init_command(cx);
-        self.write_init_command(input);
-        true
-    }
-
-    fn clear_for_init_command(&mut self, cx: &mut Context<Self>) {
-        let mut term = self.term.lock_unfair();
-        clear_saved_screen(&mut term);
-        self.last_content = make_content(&term, &self.last_content);
-        drop(term);
-        self.reset_cwd_history();
-        cx.emit(Event::Wakeup);
     }
 
     fn write_input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
         let input = input.into();
-        if !self.is_remote_terminal && input.contains(&b'\r') {
-            let term = self.term.lock_unfair();
-            self.pending_cwd_boundary = Some(Self::scrollback_position(
-                term.grid().cursor.point.line.0,
-                term.history_size(),
-            ));
-        }
-
         self.events.push_back(InternalEvent::Scroll(Scroll::Bottom));
         self.events.push_back(InternalEvent::SetSelection(None));
         #[cfg(any(test, feature = "test-support"))]
@@ -2627,18 +1669,8 @@ impl Terminal {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn take_input_log(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.input_log)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub fn take_pty_write_log(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(self.pty_write_log.get_mut())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn keyboard_input_sent(&self) -> bool {
-        self.keyboard_input_sent
     }
 
     pub fn toggle_vi_mode(&mut self) {
@@ -3255,19 +2287,11 @@ impl Terminal {
     }
 
     pub fn working_directory(&self) -> Option<PathBuf> {
-        if self.is_remote_terminal {
-            // daemon 远端：返回服务端下发的 cwd（D2 通道 3）；
-            // SSH 远端沿用旧行为（不可靠嗅探直接给 `None`）。
-            if matches!(self.terminal_type, TerminalType::Remote { .. }) {
-                return self.remote_working_directory.clone();
-            }
-            // We can't yet reliably detect the working directory of a shell on the
-            // SSH host. Until we can do that, it doesn't make sense to display
-            // the working directory on the client and persist that.
-            None
-        } else {
-            self.client_side_working_directory()
+        // daemon 远端：返回服务端下发的 cwd；本地 display-only 无 cwd。
+        if matches!(self.terminal_type, TerminalType::Remote { .. }) {
+            return self.remote_working_directory.clone();
         }
+        None
     }
 
     /// daemon 下发 cwd（D2 通道 3）：视图侧收到会话元数据更新时调用。
@@ -3284,307 +2308,18 @@ impl Terminal {
         self.reply_gate.store(replaying, Ordering::Relaxed);
     }
 
-    /// Normalizes the command name of the foreground process, if one is known.
-    pub fn foreground_process_command_name(&self) -> Option<String> {
-        match &self.terminal_type {
-            TerminalType::Pty { info, .. } => info
-                .current
-                .read()
-                .as_ref()
-                .and_then(|process| foreground_process_command_from_argv(&process.argv)),
-            TerminalType::DisplayOnly | TerminalType::Remote { .. } => None,
-        }
-    }
-
-    /// Returns the working directory of the process that's connected to the PTY.
-    /// That means it returns the working directory of the local shell or program
-    /// that's running inside the terminal.
-    ///
-    /// This does *not* return the working directory of the shell that runs on the
-    /// remote host, in case Zed is connected to a remote host.
-    fn client_side_working_directory(&self) -> Option<PathBuf> {
-        match &self.terminal_type {
-            TerminalType::Pty { info, .. } => info
-                .current
-                .read()
-                .as_ref()
-                .map(|process| process.cwd.clone()),
-            TerminalType::DisplayOnly | TerminalType::Remote { .. } => None,
-        }
-    }
-
-    pub(crate) fn record_cwd_change(&mut self, new_working_directory: PathBuf) {
-        if self.is_remote_terminal {
-            return;
-        }
-
-        let scrollback_position = self.pending_cwd_boundary.take().unwrap_or_else(|| {
-            let term = self.term.lock_unfair();
-            Self::scrollback_position(term.grid().cursor.point.line.0, term.history_size())
-        });
-        self.cwd_history.push(CwdHistoryEntry {
-            scrollback_position,
-            working_directory: new_working_directory,
-        });
-    }
-
-    fn reset_cwd_history(&mut self) {
-        self.pending_cwd_boundary = None;
-        self.cwd_history = self
-            .working_directory()
-            .map(|working_directory| {
-                vec![CwdHistoryEntry {
-                    scrollback_position: i32::MIN,
-                    working_directory,
-                }]
-            })
-            .unwrap_or_default();
-    }
-
-    fn cwd_at_line(&self, line: i32, history_size: usize) -> Option<PathBuf> {
-        // Once the scrollback cap is reached, evictions move retained lines without changing
-        // `history_size`, so stored row offsets no longer identify their original lines.
-        if self.is_remote_terminal
-            || self.cwd_history.is_empty()
-            || history_size >= self.term_config.scrolling_history
-        {
-            return self.working_directory();
-        }
-        let scrollback_position = Self::scrollback_position(line, history_size);
-        self.cwd_history
-            .iter()
-            .rev()
-            .find(|entry| entry.scrollback_position <= scrollback_position)
-            .map(|entry| entry.working_directory.clone())
-            .or_else(|| self.working_directory())
-    }
-
-    fn scrollback_position(line: i32, history_size: usize) -> i32 {
-        let history_size = i32::try_from(history_size).unwrap_or(i32::MAX);
-        history_size.saturating_add(line)
-    }
-
     pub fn title(&self, truncate: bool) -> String {
+        // 本地 PTY/任务标题已移除；远端与 display-only 仅用覆盖标题或默认名。
+        // ponytail: truncate 仅用于覆盖标题截断，无任务/进程分支。
         const MAX_CHARS: usize = 25;
-        match &self.task {
-            Some(task_state) => {
-                if truncate {
-                    truncate_and_trailoff(&task_state.spawned_task.label, MAX_CHARS)
-                } else {
-                    task_state.spawned_task.full_label.clone()
-                }
+        if let Some(title_override) = self.title_override.as_ref() {
+            if truncate {
+                truncate_and_trailoff(title_override, MAX_CHARS)
+            } else {
+                title_override.clone()
             }
-            None => self
-                .title_override
-                .as_ref()
-                .map(|title_override| title_override.to_string())
-                .unwrap_or_else(|| match &self.terminal_type {
-                    TerminalType::Pty { info, .. } => info
-                        .current
-                        .read()
-                        .as_ref()
-                        .map(|fpi| {
-                            let process_file = fpi
-                                .cwd
-                                .file_name()
-                                .map(|name| name.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-
-                            let argv = fpi.argv.as_slice();
-                            let process_name = format!(
-                                "{}{}",
-                                fpi.name,
-                                if !argv.is_empty() {
-                                    format!(" {}", (argv[1..]).join(" "))
-                                } else {
-                                    "".to_string()
-                                }
-                            );
-                            let (process_file, process_name) = if truncate {
-                                (
-                                    truncate_and_trailoff(&process_file, MAX_CHARS),
-                                    truncate_and_trailoff(&process_name, MAX_CHARS),
-                                )
-                            } else {
-                                (process_file, process_name)
-                            };
-                            format!("{process_file} — {process_name}")
-                        })
-                        .unwrap_or_else(|| "Terminal".to_string()),
-                    TerminalType::DisplayOnly | TerminalType::Remote { .. } => {
-                        "Terminal".to_string()
-                    }
-                }),
-        }
-    }
-
-    pub fn kill_active_task(&mut self) {
-        if let Some(task) = self.task()
-            && task.status == TaskStatus::Running
-        {
-            match &self.terminal_type {
-                TerminalType::Pty { info, .. } => {
-                    // First kill the foreground process group (the command running in the shell)
-                    info.kill_current_process();
-                    // Then kill the shell itself so that the terminal exits properly
-                    // and wait_for_completed_task can complete
-                    info.kill_child_process();
-                }
-                TerminalType::DisplayOnly | TerminalType::Remote { .. } => {
-                    // Non-PTY task terminals own their subprocess directly.
-                    if let Some(subprocess) = &self.subprocess {
-                        subprocess.kill();
-                    }
-                }
-            }
-        }
-    }
-
-    /// Returns whether this terminal still owns its live PTY sender.
-    pub fn has_active_pty_resources(&self) -> bool {
-        matches!(
-            self.terminal_type,
-            TerminalType::Pty {
-                resources: PtyResources::Active(_),
-                ..
-            }
-        )
-    }
-
-    /// Releases live PTY resources while retaining process metadata and buffered output.
-    ///
-    /// Calling this method after the resources have already been released is a no-op.
-    pub fn release_pty_resources(&mut self) {
-        let TerminalType::Pty { resources, info } = &mut self.terminal_type else {
-            return;
-        };
-        let PtyResources::Active(pty_tx) = std::mem::replace(resources, PtyResources::Released)
-        else {
-            return;
-        };
-        let info = info.clone();
-
-        pty_tx.shutdown();
-        info.terminate_child_process();
-
-        let timer = self.background_executor.timer(Duration::from_millis(100));
-        self.background_executor
-            .spawn(async move {
-                timer.await;
-                info.kill_child_process();
-            })
-            .detach();
-    }
-
-    pub fn pid(&self) -> Option<sysinfo::Pid> {
-        match &self.terminal_type {
-            TerminalType::Pty { info, .. } => info.pid(),
-            TerminalType::DisplayOnly | TerminalType::Remote { .. } => None,
-        }
-    }
-
-    pub fn pid_getter(&self) -> Option<&ProcessIdGetter> {
-        match &self.terminal_type {
-            TerminalType::Pty { info, .. } => Some(info.pid_getter()),
-            TerminalType::DisplayOnly | TerminalType::Remote { .. } => None,
-        }
-    }
-
-    pub fn task(&self) -> Option<&TaskState> {
-        self.task.as_ref()
-    }
-
-    pub fn wait_for_completed_task(&self, cx: &App) -> Task<Option<ExitStatus>> {
-        if let Some(task) = self.task() {
-            if task.status == TaskStatus::Running {
-                let completion_receiver = task.completion_rx.clone();
-                return cx.spawn(async move |_| completion_receiver.recv().await.ok().flatten());
-            } else if let Ok(status) = task.completion_rx.try_recv() {
-                return Task::ready(status);
-            }
-        }
-        Task::ready(None)
-    }
-
-    fn register_task_finished(
-        &mut self,
-        exit_status: Option<ExitStatus>,
-        cx: &mut Context<Terminal>,
-    ) {
-        // 规范：进程退出时丢弃 working/blocked 记录；done/error 存活
-        let before = self.program_status.clone();
-        self.program_store.clear_exited();
-        let after = self.program_store.aggregated();
-        if before != after {
-            self.program_status = after;
-            cx.emit(Event::ProgramStatusChanged);
-        }
-        if let Some(tx) = &self.completion_tx {
-            tx.try_send(exit_status).ok();
-        }
-        if let Some(e) = exit_status {
-            self.child_exited = Some(e);
-        }
-        self.complete_init_command_startup_handshake();
-        let task = match &mut self.task {
-            Some(task) => task,
-            None => {
-                // For interactive shells (no task), we need to differentiate:
-                // 1. User-initiated exits (typed "exit", Ctrl+D, etc.) - always close,
-                //    even if the shell exits with a non-zero code (e.g. after `false`).
-                // 2. Shell spawn failures (bad $SHELL) - don't close, so the user sees
-                //    the error. Spawn failures never receive keyboard input.
-                let should_close = if self.keyboard_input_sent {
-                    true
-                } else {
-                    self.child_exited.is_none_or(|e| e.code() == Some(0))
-                };
-                if should_close {
-                    cx.emit(Event::CloseTerminal);
-                }
-                return;
-            }
-        };
-        if task.status != TaskStatus::Running {
-            return;
-        }
-        match exit_status.and_then(|e| e.code()) {
-            Some(error_code) => {
-                task.status.register_task_exit(error_code);
-            }
-            None => {
-                task.status.register_terminal_exit();
-            }
-        };
-
-        let (finished_successfully, task_line, command_line) = task_summary(task, exit_status);
-        let mut lines_to_show = Vec::new();
-        if task.spawned_task.show_summary {
-            lines_to_show.push(task_line.as_str());
-        }
-        if task.spawned_task.show_command {
-            lines_to_show.push(command_line.as_str());
-        }
-        let hide = task.spawned_task.hide;
-
-        if !lines_to_show.is_empty() {
-            // SAFETY: the invocation happens on non `TaskStatus::Running` tasks, once,
-            // after either `AlacTermEvent::Exit` or `AlacTermEvent::ChildExit` events that are spawned
-            // when Zed task finishes and no more output is made.
-            // After the task summary is output once, no more text is appended to the terminal.
-            unsafe { append_text_to_term(&mut self.term.lock(), &lines_to_show) };
-        }
-
-        match hide {
-            HideStrategy::Never => {}
-            HideStrategy::Always => {
-                cx.emit(Event::CloseTerminal);
-            }
-            HideStrategy::OnSuccess => {
-                if finished_successfully {
-                    cx.emit(Event::CloseTerminal);
-                }
-            }
+        } else {
+            "Terminal".to_string()
         }
     }
 
@@ -3613,46 +2348,6 @@ impl Terminal {
     }
 }
 
-const TASK_DELIMITER: &str = "⏵ ";
-fn task_summary(task: &TaskState, exit_status: Option<ExitStatus>) -> (bool, String, String) {
-    let escaped_full_label = task
-        .spawned_task
-        .full_label
-        .replace("\r\n", "\r")
-        .replace('\n', "\r");
-    let task_label = |suffix: &str| format!("{TASK_DELIMITER}Task `{escaped_full_label}` {suffix}");
-    let (success, task_line) = match exit_status {
-        Some(status) => {
-            let code = status.code();
-            #[cfg(unix)]
-            let signal = status.signal();
-            #[cfg(not(unix))]
-            let signal: Option<i32> = None;
-
-            match (code, signal) {
-                (Some(0), _) => (true, task_label("finished successfully")),
-                (Some(code), _) => (
-                    false,
-                    task_label(&format!("finished with exit code: {code}")),
-                ),
-                (None, Some(signal)) => (
-                    false,
-                    task_label(&format!("terminated by signal: {signal}")),
-                ),
-                (None, None) => (false, task_label("finished")),
-            }
-        }
-        None => (false, task_label("finished")),
-    };
-    let escaped_command_label = task
-        .spawned_task
-        .command_label
-        .replace("\r\n", "\r")
-        .replace('\n', "\r");
-    let command_line = format!("{TASK_DELIMITER}Command: {escaped_command_label}");
-    (success, task_line, command_line)
-}
-
 /// Converts bare LFs into CRLFs so output captured from a pipe (rather than a
 /// PTY) wraps correctly in Alacritty. A PTY's line discipline performs this
 /// `ONLCR` translation for us; piped output (e.g. `ls` run outside a PTY) only
@@ -3671,43 +2366,6 @@ fn convert_lf_to_crlf(bytes: &[u8], previous_byte_was_cr: &mut bool) -> Vec<u8> 
     converted
 }
 
-/// Owns a non-PTY task subprocess and the background task pumping its output
-/// into the terminal emulator. Used by headless hosts (e.g. the eval CLI) where
-/// PTY allocation fails with `ENOTTY`. Dropping this kills the child.
-///
-/// ponytail: plain `smol` spawn, no process-group/job-object containment like
-/// upstream's `util::process::Child` had — killing stops the direct child,
-/// grandchildren it spawned may outlive it. Upgrade path: re-add setsid on
-/// unix + job objects on Windows if orphans show up.
-struct SubprocessHandle {
-    child: Arc<parking_lot::Mutex<Option<smol::process::Child>>>,
-    _reader: Task<()>,
-}
-
-impl SubprocessHandle {
-    fn kill(&self) {
-        if let Some(child) = self.child.lock().as_mut() {
-            child.kill().log_err();
-        }
-    }
-}
-
-/// Builds a std command that hides the console window on Windows, matching
-/// what `gpui_util::new_std_command` did for the removed `util` dependency.
-fn new_std_command(program: &str) -> std::process::Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let mut command = std::process::Command::new(program);
-        command.creation_flags(0x0800_0000);
-        command
-    }
-    #[cfg(not(windows))]
-    {
-        std::process::Command::new(program)
-    }
-}
-
 /// Truncates `s` to `max_chars` characters, appending `…` when truncated.
 fn truncate_and_trailoff(s: &str, max_chars: usize) -> String {
     debug_assert!(max_chars >= 5);
@@ -3720,194 +2378,7 @@ fn truncate_and_trailoff(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Spawns `program`/`args` as a plain subprocess with piped stdout/stderr and
-/// drives its output into `term`, mirroring what the Alacritty event loop does
-/// for a PTY but without one. Used when [`HeadlessTerminal`] is enabled.
-fn spawn_task_subprocess(
-    program: String,
-    args: Vec<String>,
-    env: HashMap<String, String>,
-    working_directory: Option<PathBuf>,
-    term: Arc<AlacrittyTermLock>,
-    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
-    executor: &BackgroundExecutor,
-) -> Result<SubprocessHandle> {
-    use futures::io::AsyncReadExt as _;
-    use std::process::Stdio;
-
-    let mut command = new_std_command(&program);
-    command.args(&args);
-    command.envs(&env);
-    if let Some(directory) = &working_directory {
-        command.current_dir(directory);
-    }
-
-    let mut command = smol::process::Command::from(command);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| anyhow::anyhow!("failed to spawn subprocess {program:?}: {error}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let child = Arc::new(parking_lot::Mutex::new(Some(child)));
-
-    let reader = executor.spawn({
-        let child = child.clone();
-        let executor = executor.clone();
-        async move {
-            // stdout and stderr are pumped concurrently, each through its own
-            // parser; the shared term mutex serializes grid mutation.
-            type BoxedReader = Box<dyn futures::io::AsyncRead + Unpin + Send>;
-            let pump = |reader: Option<BoxedReader>| {
-                let term = term.clone();
-                let events_tx = events_tx.clone();
-                async move {
-                    let Some(mut reader) = reader else { return };
-                    let mut processor = Processor::<StdSyncHandler>::new();
-                    let mut buffer = [0u8; 8192];
-                    let mut previous_byte_was_cr = false;
-                    loop {
-                        match reader.read(&mut buffer).await {
-                            Ok(0) => return,
-                            Err(error) => {
-                                log::warn!("failed to read subprocess output: {error}");
-                                return;
-                            }
-                            Ok(count) => {
-                                let converted =
-                                    convert_lf_to_crlf(&buffer[..count], &mut previous_byte_was_cr);
-                                {
-                                    let mut term = term.lock();
-                                    processor.advance(&mut *term, &converted);
-                                }
-                                events_tx
-                                    .unbounded_send(PtyEvent::Event(TerminalBackendEvent::Wakeup))
-                                    .ok();
-                            }
-                        }
-                    }
-                }
-            };
-            let stdout = stdout.map(|reader| Box::new(reader) as BoxedReader);
-            let stderr = stderr.map(|reader| Box::new(reader) as BoxedReader);
-            futures::future::join(pump(stdout), pump(stderr)).await;
-
-            // Both pipes are closed, so the child has exited or is about to.
-            // Poll for its status without holding the lock across an await.
-            let status = loop {
-                let status = match child.lock().as_mut() {
-                    Some(child) => match child.try_status() {
-                        Ok(status) => status,
-                        Err(error) => {
-                            log::warn!("failed to get subprocess exit status: {error}");
-                            break None;
-                        }
-                    },
-                    None => Some(ExitStatus::default()),
-                };
-                match status {
-                    Some(status) => break Some(status),
-                    None => executor.timer(Duration::from_millis(20)).await,
-                }
-            };
-            child.lock().take();
-            let event = match status {
-                Some(status) => TerminalBackendEvent::ChildExit(status),
-                None => TerminalBackendEvent::Exit,
-            };
-            events_tx.unbounded_send(PtyEvent::Event(event)).ok();
-        }
-    });
-
-    Ok(SubprocessHandle {
-        child,
-        _reader: reader,
-    })
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        if let Some(subprocess) = self.subprocess.take() {
-            subprocess.kill();
-        }
-        self.release_pty_resources();
-    }
-}
-
 impl EventEmitter<Event> for Terminal {}
-
-fn normalize_path_command_name(command: &str) -> Option<String> {
-    const MAX_COMMAND_NAME_LENGTH: usize = 64;
-
-    let command = command.trim();
-    if command.is_empty()
-        || command.len() > MAX_COMMAND_NAME_LENGTH
-        || command.starts_with('.')
-        || command.starts_with('-')
-        || command.contains('/')
-        || command.contains('\\')
-    {
-        return None;
-    }
-
-    let mut command = command.to_ascii_lowercase();
-    for suffix in [".exe", ".cmd", ".bat", ".ps1"] {
-        if command.ends_with(suffix) {
-            command.truncate(command.len() - suffix.len());
-            break;
-        }
-    }
-
-    if command.is_empty()
-        || !command.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
-        })
-    {
-        return None;
-    }
-
-    Some(command)
-}
-
-fn foreground_process_command_from_argv(argv: &[String]) -> Option<String> {
-    let command = argv
-        .first()
-        .and_then(|command| normalize_path_command_name(command));
-
-    if !matches!(
-        command.as_deref(),
-        Some("node" | "python" | "python3" | "bun" | "deno")
-    ) {
-        return command;
-    }
-
-    argv.iter()
-        .skip(1)
-        .filter_map(|argument| normalize_script_command_name(argument))
-        .next()
-        .or(command)
-}
-
-fn normalize_script_command_name(argument: &str) -> Option<String> {
-    let path = Path::new(argument);
-    let file_stem = path
-        .file_stem()
-        .and_then(|file_stem| file_stem.to_str())
-        .and_then(normalize_path_command_name)?;
-
-    if file_stem != "index" {
-        return Some(file_stem);
-    }
-
-    path.parent()
-        .and_then(|parent| parent.parent())
-        .and_then(|package_path| package_path.file_name())
-        .and_then(|package_name| package_name.to_str())
-        .and_then(|package_name| package_name.strip_suffix("-cli").or(Some(package_name)))
-        .and_then(normalize_path_command_name)
-}
 
 fn content_index_for_mouse(pos: GpuiPoint<Pixels>, terminal_bounds: &TerminalBounds) -> usize {
     let col = (pos.x / terminal_bounds.cell_width()).round() as usize;
@@ -4009,10 +2480,7 @@ pub fn rgba_color(r: u8, g: u8, b: u8) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
-    use crate::shell::{Shell, ShellBuilder};
     use crate::{
         Cell, Content, IndexedCell, TerminalBounds, TerminalBuilder, content_index_for_mouse,
         rgb_for_index,
@@ -4020,208 +2488,12 @@ mod tests {
     use gpui::{
         ClipboardItem, Entity, Pixels, TestAppContext, VisualTestContext, bounds, point, size,
     };
-    use parking_lot::Mutex;
     use rand::{RngExt as _, distr, rngs::StdRng};
-    use std::collections::HashMap;
-
-    #[test]
-    fn test_init_command_startup_marker_commands_do_not_contain_marker() {
-        let marker_id = 42;
-        let marker = init_command_startup_marker(marker_id);
-
-        for shell_kind in [
-            ShellKind::Posix,
-            ShellKind::Csh,
-            ShellKind::Tcsh,
-            ShellKind::Rc,
-            ShellKind::Fish,
-            ShellKind::PowerShell,
-            ShellKind::Pwsh,
-            ShellKind::Nushell,
-            ShellKind::Cmd,
-            ShellKind::Xonsh,
-            ShellKind::Elvish,
-        ] {
-            let command = init_command_startup_marker_command(shell_kind, marker_id);
-            assert!(
-                !command.contains(&marker),
-                "startup marker command for {shell_kind:?} should not contain the full marker, got {command:?}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    async fn test_init_command_startup_marker_ignores_echoed_command(cx: &mut TestAppContext) {
-        let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
-                SettingsCursorShape::default(),
-                AlternateScroll::On,
-                None,
-                0,
-                cx.background_executor(),
-                PathStyle::local(),
-            )
-            .subscribe(cx)
-        });
-        let marker_id = 4242;
-        let marker = init_command_startup_marker(marker_id);
-        let command = init_command_startup_marker_command(ShellKind::Posix, marker_id);
-        let (startup_tx, startup_rx) = async_channel::bounded(1);
-
-        terminal.update(cx, |terminal, cx| {
-            terminal.init_command_startup_marker = Some(marker.clone());
-            terminal.init_command_startup_tx = Some(startup_tx);
-            terminal.write_output(command.as_bytes(), cx);
-        });
-        assert!(matches!(
-            startup_rx.try_recv(),
-            Err(async_channel::TryRecvError::Empty)
-        ));
-
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(marker.as_bytes(), cx);
-        });
-        assert!(startup_rx.try_recv().is_ok());
-    }
-
-    #[test]
-    fn test_normalize_path_command_name() {
-        assert_eq!(normalize_path_command_name("claude"), Some("claude".into()));
-        assert_eq!(normalize_path_command_name("Cargo"), Some("cargo".into()));
-        assert_eq!(normalize_path_command_name("node.exe"), Some("node".into()));
-        assert_eq!(
-            normalize_path_command_name("my-agent_cli.1"),
-            Some("my-agent_cli.1".into())
-        );
-        assert_eq!(normalize_path_command_name("./local-agent"), None);
-        assert_eq!(normalize_path_command_name("../local-agent"), None);
-        assert_eq!(normalize_path_command_name("/usr/local/bin/cargo"), None);
-        assert_eq!(
-            normalize_path_command_name("target\\debug\\agent.exe"),
-            None
-        );
-        assert_eq!(normalize_path_command_name(".hidden-agent"), None);
-        assert_eq!(normalize_path_command_name("agent with spaces"), None);
-        assert_eq!(normalize_path_command_name("zsh"), Some("zsh".into()));
-        assert_eq!(normalize_path_command_name("-zsh"), None);
-        assert_eq!(normalize_path_command_name("pwsh.exe"), Some("pwsh".into()));
-    }
-
-    #[test]
-    fn test_foreground_process_command_from_interpreter_wrapper() {
-        assert_eq!(
-            foreground_process_command_from_argv(&[
-                "node".to_string(),
-                "/opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js".to_string(),
-            ]),
-            Some("gemini".to_string())
-        );
-        assert_eq!(
-            foreground_process_command_from_argv(&[
-                "python3".to_string(),
-                "/Users/me/.local/bin/codex.py".to_string(),
-            ]),
-            Some("codex".to_string())
-        );
-        assert_eq!(
-            foreground_process_command_from_argv(&[
-                "node".to_string(),
-                "/Users/me/private-project/scripts/customer-data-export.js".to_string(),
-            ]),
-            Some("customer-data-export".to_string())
-        );
-    }
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(crate::terminal_settings::TerminalSettings::default());
         });
-    }
-
-    /// Helper to build a test terminal running a shell command.
-    async fn build_test_terminal(
-        cx: &mut TestAppContext,
-        command: &str,
-        args: &[&str],
-    ) -> Entity<Terminal> {
-        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let (program, args) =
-            ShellBuilder::new(&Shell::System, false).build(Some(command.to_owned()), &args);
-        build_test_terminal_with_arguments(cx, program, args).await
-    }
-
-    async fn build_test_terminal_with_arguments(
-        cx: &mut TestAppContext,
-        program: String,
-        args: Vec<String>,
-    ) -> Entity<Terminal> {
-        let mode = TerminalMode::task(SpawnInTerminal::default());
-        let builder = cx
-            .update(|cx| {
-                TerminalBuilder::new(
-                    None,
-                    mode,
-                    Shell::WithArguments {
-                        program,
-                        args,
-                        title_override: None,
-                    },
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
-                    cx,
-                    vec![],
-                    PathStyle::local(),
-                )
-            })
-            .await
-            .unwrap();
-        cx.new(|cx| builder.subscribe(cx))
-    }
-
-    /// Builds a non-PTY (`no_pty`) task terminal, exercising the path used by
-    /// headless hosts (e.g. the eval CLI) where PTY allocation fails with
-    /// `ENOTTY`. The command runs as a plain subprocess whose piped output is
-    /// pumped into the emulator.
-    #[cfg(not(target_os = "windows"))]
-    async fn build_test_subprocess_terminal(
-        cx: &mut TestAppContext,
-        program: String,
-        args: Vec<String>,
-    ) -> Entity<Terminal> {
-        let mode = TerminalMode::task(SpawnInTerminal::default());
-        let builder = cx
-            .update(|cx| {
-                cx.set_global(HeadlessTerminal(true));
-                TerminalBuilder::new(
-                    None,
-                    mode,
-                    Shell::WithArguments {
-                        program,
-                        args,
-                        title_override: None,
-                    },
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
-                    cx,
-                    vec![],
-                    PathStyle::local(),
-                )
-            })
-            .await
-            .unwrap();
-        cx.new(|cx| builder.subscribe(cx))
     }
 
     #[test]
@@ -4245,43 +2517,20 @@ mod tests {
         );
         assert!(!previous_byte_was_cr);
     }
-
-    /// Regression test for the agent terminal failing with `Not a tty (os error
-    /// 25)` in headless/eval sandboxes: a `no_pty` task terminal must run
-    /// without a PTY, capture stdout, and report its exit status.
-    #[cfg(not(target_os = "windows"))]
-    #[gpui::test]
-    async fn test_no_pty_task_terminal_captures_output(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (program, args) = ShellBuilder::new(&Shell::System, false)
-            .non_interactive()
-            .build(Some("echo hello-from-subprocess".to_owned()), &[]);
-        let terminal = build_test_subprocess_terminal(cx, program, args).await;
-
-        assert!(
-            !terminal.update(cx, |term, _| term.is_pty()),
-            "no_pty terminal should not be PTY-backed"
-        );
-        let exit_status =
-            terminal.read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx));
-        assert_eq!(exit_status.await, Some(ExitStatus::default()));
-        assert_content_eventually(&terminal, "hello-from-subprocess", cx).await;
-    }
-
     fn init_terminal_test(cx: &mut TestAppContext, output: &[u8]) -> Entity<Terminal> {
         cx.update(|cx| {
             cx.set_global(crate::terminal_settings::TerminalSettings::default());
         });
 
         let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
+            TerminalBuilder::new_display_only_with_bounds(
                 SettingsCursorShape::default(),
                 AlternateScroll::On,
                 None,
                 0,
                 cx.background_executor(),
                 PathStyle::local(),
+                TerminalBounds::default(),
             )
             .subscribe(cx)
         });
@@ -4322,13 +2571,14 @@ mod tests {
 
         let window = cx.add_empty_window();
         let builder = window.update(|window, cx| {
-            TerminalBuilder::new_display_only(
+            TerminalBuilder::new_display_only_with_bounds(
                 SettingsCursorShape::default(),
                 AlternateScroll::On,
                 None,
                 window.window_handle().window_id().as_u64(),
                 cx.background_executor(),
                 PathStyle::local(),
+                TerminalBounds::default(),
             )
         });
         let terminal = window.new(|cx| builder.subscribe(cx));
@@ -4539,249 +2789,6 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    async fn test_basic_terminal(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let terminal = build_test_terminal(cx, "echo", &["hello"]).await;
-        let exit_status =
-            terminal.read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx));
-        assert_eq!(exit_status.await, Some(ExitStatus::default()));
-        assert_content_eventually(&terminal, "hello", cx).await;
-
-        // Inject additional output directly into the emulator (display-only path)
-        terminal.update(cx, |term, cx| {
-            term.write_output(b"\nfrom_injection", cx);
-        });
-
-        let content_after = terminal.update(cx, |term, _| term.get_content());
-        assert!(
-            content_after.contains("from_injection"),
-            "expected injected output to appear, got: {content_after}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
-    async fn test_foreground_process_command_tracks_path_command(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let terminal =
-            build_test_terminal_with_arguments(cx, "sleep".to_string(), vec!["1".to_string()])
-                .await;
-
-        assert_foreground_process_command_eventually(&terminal, "sleep", cx).await;
-
-        let exit_status =
-            terminal.read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx));
-        assert!(
-            exit_status.await.is_some(),
-            "expected terminal completion after sleep exits"
-        );
-    }
-
-    // TODO should be tested on Linux too, but does not work there well
-    #[cfg(target_os = "macos")]
-    #[gpui::test(iterations = 10)]
-    async fn test_terminal_eof(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        cx.executor().allow_parking();
-
-        let (completion_tx, completion_rx) = async_channel::unbounded();
-        let builder = cx
-            .update(|cx| {
-                TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive_with_completion(completion_tx),
-                    Shell::System,
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
-                    cx,
-                    Vec::new(),
-                    PathStyle::local(),
-                )
-            })
-            .await
-            .unwrap();
-        // Build an empty command, which will result in a tty shell spawned.
-        let terminal = cx.new(|cx| builder.subscribe(cx));
-
-        let (event_tx, event_rx) = async_channel::unbounded::<Event>();
-        cx.update(|cx| {
-            cx.subscribe(&terminal, move |_, e, _| {
-                event_tx.send_blocking(e.clone()).unwrap();
-            })
-        })
-        .detach();
-        cx.background_spawn(async move {
-            assert_eq!(
-                completion_rx.recv().await.unwrap(),
-                Some(ExitStatus::default()),
-                "EOF should result in the tty shell exiting successfully",
-            );
-        })
-        .detach();
-
-        let first_event = event_rx.recv().await.expect("No wakeup event received");
-
-        terminal.update(cx, |terminal, _| {
-            let success = terminal.try_keystroke(&Keystroke::parse("ctrl-d").unwrap(), false);
-            assert!(success, "Should have registered ctrl-d sequence");
-        });
-
-        let mut all_events = vec![first_event];
-        while let Ok(new_event) = event_rx.recv().await {
-            all_events.push(new_event.clone());
-            if new_event == Event::CloseTerminal {
-                break;
-            }
-        }
-        assert!(
-            all_events.contains(&Event::CloseTerminal),
-            "EOF command sequence should have triggered a TTY terminal exit, but got events: {all_events:?}",
-        );
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[gpui::test(iterations = 10)]
-    async fn test_terminal_closes_after_nonzero_exit(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        cx.executor().allow_parking();
-
-        let builder = cx
-            .update(|cx| {
-                TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive(),
-                    Shell::System,
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    vec![],
-                    Duration::ZERO,
-                    false,
-                    0,
-                    cx,
-                    Vec::new(),
-                    PathStyle::local(),
-                )
-            })
-            .await
-            .unwrap();
-        let terminal = cx.new(|cx| builder.subscribe(cx));
-
-        let (event_tx, event_rx) = async_channel::unbounded::<Event>();
-        cx.update(|cx| {
-            cx.subscribe(&terminal, move |_, e, _| {
-                event_tx.send_blocking(e.clone()).unwrap();
-            })
-        })
-        .detach();
-
-        let first_event = event_rx.recv().await.expect("No wakeup event received");
-
-        terminal.update(cx, |terminal, _| {
-            terminal.input(b"false\r".to_vec());
-        });
-        cx.executor().timer(Duration::from_millis(500)).await;
-        terminal.update(cx, |terminal, _| {
-            terminal.input(b"exit\r".to_vec());
-        });
-
-        let mut all_events = vec![first_event];
-        while let Ok(new_event) = event_rx.recv().await {
-            all_events.push(new_event.clone());
-            if new_event == Event::CloseTerminal {
-                break;
-            }
-        }
-        assert!(
-            all_events.contains(&Event::CloseTerminal),
-            "Shell exiting after `false && exit` should close terminal, but got events: {all_events:?}",
-        );
-    }
-
-    #[gpui::test(iterations = 10)]
-    async fn test_terminal_no_exit_on_spawn_failure(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (completion_tx, completion_rx) = async_channel::unbounded();
-        let (program, args) = ShellBuilder::new(&Shell::System, false)
-            .build(Some("asdasdasdasd".to_owned()), &["@@@@@".to_owned()]);
-        let builder = cx
-            .update(|cx| {
-                TerminalBuilder::new(
-                    None,
-                    TerminalMode::interactive_with_completion(completion_tx),
-                    Shell::WithArguments {
-                        program,
-                        args,
-                        title_override: None,
-                    },
-                    HashMap::default(),
-                    SettingsCursorShape::default(),
-                    AlternateScroll::On,
-                    None,
-                    Vec::new(),
-                    Duration::ZERO,
-                    false,
-                    0,
-                    cx,
-                    Vec::new(),
-                    PathStyle::local(),
-                )
-            })
-            .await
-            .unwrap();
-        let terminal = cx.new(|cx| builder.subscribe(cx));
-
-        let all_events: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(Vec::new()));
-        cx.update({
-            let all_events = all_events.clone();
-            |cx| {
-                cx.subscribe(&terminal, move |_, e, _| {
-                    all_events.lock().push(e.clone());
-                })
-            }
-        })
-        .detach();
-        let completion_check_task = cx.background_spawn(async move {
-            // The channel may be closed if the terminal is dropped before sending
-            // the completion signal, which can happen with certain task scheduling orders.
-            let exit_status = completion_rx.recv().await.ok().flatten();
-            if let Some(exit_status) = exit_status {
-                assert!(
-                    !exit_status.success(),
-                    "Wrong shell command should result in a failure"
-                );
-                #[cfg(target_os = "windows")]
-                assert_eq!(exit_status.code(), Some(1));
-                #[cfg(not(target_os = "windows"))]
-                assert_eq!(exit_status.code(), Some(127)); // code 127 means "command not found" on Unix
-            }
-        });
-
-        completion_check_task.await;
-        cx.executor().timer(Duration::from_millis(500)).await;
-
-        assert!(
-            !all_events
-                .lock()
-                .iter()
-                .any(|event| event == &Event::CloseTerminal),
-            "Wrong shell command should update the title but not should not close the terminal to show the error message, but got events: {all_events:?}",
-        );
-    }
-
     #[test]
     fn test_rgb_for_index() {
         // Test every possible value in the color cube.
@@ -4875,13 +2882,14 @@ mod tests {
     #[gpui::test]
     async fn test_set_size_coalesces_pixel_only_changes(cx: &mut TestAppContext) {
         let builder = cx.update(|cx| {
-            TerminalBuilder::new_display_only(
+            TerminalBuilder::new_display_only_with_bounds(
                 SettingsCursorShape::Block,
                 AlternateScroll::On,
                 None,
                 0,
                 cx.background_executor(),
                 PathStyle::local(),
+                TerminalBounds::default(),
             )
         });
         let mut terminal = builder.terminal;
@@ -4953,126 +2961,16 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_write_init_command_after_startup_clears_without_shell_command(
-        cx: &mut TestAppContext,
-    ) {
-        let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
-                SettingsCursorShape::default(),
-                AlternateScroll::On,
-                None,
-                0,
-                cx.background_executor(),
-                PathStyle::local(),
-            )
-            .subscribe(cx)
-        });
-
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(b"startup output\nprompt", cx);
-        });
-
-        let wrote = terminal.update(cx, |terminal, cx| {
-            terminal.cwd_history.push(CwdHistoryEntry {
-                scrollback_position: 42,
-                working_directory: PathBuf::from("/stale/cwd"),
-            });
-            terminal.write_init_command_after_startup(b"agent\r".to_vec(), cx)
-        });
-        assert!(wrote);
-        let (content, cwd_history) = terminal.update(cx, |terminal, _| {
-            (terminal.get_content(), terminal.cwd_history.clone())
-        });
-        assert!(cwd_history.is_empty());
-        assert!(
-            !content.contains("startup output"),
-            "startup output should be cleared internally before writing the init command"
-        );
-        let input_log = terminal.update(cx, |terminal, _| terminal.take_input_log());
-        assert_eq!(input_log, vec![b"agent\r".to_vec()]);
-    }
-
-    #[gpui::test]
-    async fn test_write_init_command_after_startup_skips_after_keyboard_input(
-        cx: &mut TestAppContext,
-    ) {
-        let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
-                SettingsCursorShape::default(),
-                AlternateScroll::On,
-                None,
-                0,
-                cx.background_executor(),
-                PathStyle::local(),
-            )
-            .subscribe(cx)
-        });
-
-        let wrote = terminal.update(cx, |terminal, cx| {
-            terminal.write_output(b"startup output\nprompt", cx);
-            terminal.input(b"user input".to_vec());
-            terminal.write_init_command_after_startup(b"agent\r".to_vec(), cx)
-        });
-        assert!(!wrote);
-        let content = terminal.update(cx, |terminal, _| terminal.get_content());
-        assert!(
-            content.contains("startup output"),
-            "startup output should be left alone when the init command is skipped"
-        );
-        let input_log = terminal.update(cx, |terminal, _| terminal.take_input_log());
-        assert_eq!(input_log, vec![b"user input".to_vec()]);
-    }
-
-    #[gpui::test]
-    async fn test_write_init_command_after_startup_skips_after_child_exit(cx: &mut TestAppContext) {
-        let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
-                SettingsCursorShape::default(),
-                AlternateScroll::On,
-                None,
-                0,
-                cx.background_executor(),
-                PathStyle::local(),
-            )
-            .subscribe(cx)
-        });
-
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(b"shell failed to start\nprompt", cx);
-            #[cfg(unix)]
-            let exit_status =
-                <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(1 << 8);
-            #[cfg(windows)]
-            let exit_status = <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(1);
-            terminal.register_task_finished(Some(exit_status), cx);
-        });
-
-        let wrote = terminal.update(cx, |terminal, cx| {
-            terminal.write_init_command_after_startup(b"agent\r".to_vec(), cx)
-        });
-        assert!(!wrote);
-        let content = terminal.update(cx, |terminal, _| terminal.get_content());
-        assert!(
-            content.contains("shell failed to start"),
-            "startup failure output should be preserved when the init command is skipped"
-        );
-        let input_log = terminal.update(cx, |terminal, _| terminal.take_input_log());
-        assert!(
-            input_log.is_empty(),
-            "init command should not be written after the child has exited, got {input_log:?}"
-        );
-    }
-
-    #[gpui::test]
     async fn test_write_output_converts_lf_to_crlf(cx: &mut TestAppContext) {
         let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
+            TerminalBuilder::new_display_only_with_bounds(
                 SettingsCursorShape::default(),
                 AlternateScroll::On,
                 None,
                 0,
                 cx.background_executor(),
                 PathStyle::local(),
+                TerminalBounds::default(),
             )
             .subscribe(cx)
         });
@@ -5113,13 +3011,14 @@ mod tests {
     #[gpui::test]
     async fn test_write_output_preserves_existing_crlf(cx: &mut TestAppContext) {
         let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
+            TerminalBuilder::new_display_only_with_bounds(
                 SettingsCursorShape::default(),
                 AlternateScroll::On,
                 None,
                 0,
                 cx.background_executor(),
                 PathStyle::local(),
+                TerminalBounds::default(),
             )
             .subscribe(cx)
         });
@@ -5154,13 +3053,14 @@ mod tests {
     #[gpui::test]
     async fn test_write_output_preserves_bare_cr(cx: &mut TestAppContext) {
         let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
+            TerminalBuilder::new_display_only_with_bounds(
                 SettingsCursorShape::default(),
                 AlternateScroll::On,
                 None,
                 0,
                 cx.background_executor(),
                 PathStyle::local(),
+                TerminalBounds::default(),
             )
             .subscribe(cx)
         });
@@ -5201,13 +3101,14 @@ mod tests {
         });
 
         let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only(
+            TerminalBuilder::new_display_only_with_bounds(
                 SettingsCursorShape::default(),
                 AlternateScroll::On,
                 None,
                 0,
                 cx.background_executor(),
                 PathStyle::local(),
+                TerminalBounds::default(),
             )
             .subscribe(cx)
         });
@@ -5231,6 +3132,7 @@ mod tests {
             Context, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
             Pixels, Subscription, TestAppContext, VisualContext, VisualTestContext, point,
         };
+        use itertools::Itertools;
         use std::ops::RangeInclusive;
 
         fn ctrl_mouse_down_at(
@@ -6070,129 +3972,6 @@ mod tests {
             }
         }
     }
-
-    /// Polls the terminal content until `expected` appears, or panics after ~1s.
-    /// The PTY IO thread writes into the terminal grid independently of the
-    /// GPUI executor, so we need a real-time polling loop to synchronize.
-    async fn assert_content_eventually(
-        terminal: &Entity<Terminal>,
-        expected: &str,
-        cx: &mut TestAppContext,
-    ) {
-        let mut content = String::new();
-        for _ in 0..100 {
-            content = terminal.update(cx, |term, _| term.get_content());
-            if content.contains(expected) {
-                return;
-            }
-            cx.background_executor
-                .timer(Duration::from_millis(10))
-                .await;
-        }
-        panic!("Expected terminal content to contain {expected:?}, got: {content}");
-    }
-
-    #[cfg(unix)]
-    async fn assert_foreground_process_command_eventually(
-        terminal: &Entity<Terminal>,
-        expected: &str,
-        cx: &mut TestAppContext,
-    ) {
-        let mut command_name = None;
-        for _ in 0..100 {
-            terminal.update(cx, |terminal, _| {
-                if let TerminalType::Pty { info, .. } = &terminal.terminal_type {
-                    info.load_for_test();
-                }
-            });
-            command_name =
-                terminal.update(cx, |terminal, _| terminal.foreground_process_command_name());
-            if command_name.as_deref() == Some(expected) {
-                return;
-            }
-            cx.background_executor
-                .timer(Duration::from_millis(10))
-                .await;
-        }
-        let process_info = terminal.update(cx, |terminal, _| match &terminal.terminal_type {
-            TerminalType::Pty { info, .. } => format!(
-                "pid={:?}, fallback_pid={:?}, has_current_info={}",
-                info.pid(),
-                info.pid_getter().fallback_pid(),
-                info.current.read().is_some()
-            ),
-            TerminalType::DisplayOnly | TerminalType::Remote { .. } => "display-only".to_string(),
-        });
-        panic!(
-            "Expected foreground process command name to be {expected:?}, got {command_name:?}; process info: {process_info:?}"
-        );
-    }
-
-    /// Test that kill_active_task properly terminates both the foreground process
-    /// and the shell, allowing wait_for_completed_task to complete and output to be captured.
-    #[cfg(unix)]
-    #[gpui::test]
-    async fn test_kill_active_task_completes_and_captures_output(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        // Run a command that prints output then sleeps for a long time
-        // The echo ensures we have output to capture before killing
-        let terminal =
-            build_test_terminal(cx, "echo", &["test_output_before_kill; sleep 60"]).await;
-
-        assert_content_eventually(&terminal, "test_output_before_kill", cx).await;
-
-        let wait_for_completion =
-            terminal.read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx));
-
-        // Kill the active task
-        terminal.update(cx, |term, _cx| {
-            term.kill_active_task();
-        });
-
-        // The exit status should indicate the process was killed (not a clean exit)
-        let exit_status = wait_for_completion.await;
-        assert!(
-            exit_status.is_some(),
-            "Should have received an exit status after killing"
-        );
-
-        // Verify that output captured before killing is still available
-        let content = terminal.update(cx, |term, _| term.get_content());
-        assert!(
-            content.contains("test_output_before_kill"),
-            "Output from before kill should be captured, got: {content}"
-        );
-    }
-
-    /// Test that kill_active_task on a task that's not running is a no-op
-    #[gpui::test]
-    async fn test_kill_active_task_on_completed_task_is_noop(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        // Run a command that exits immediately
-        let terminal = build_test_terminal(cx, "echo", &["done"]).await;
-
-        // Wait for the command to complete naturally
-        let exit_status =
-            terminal.read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx));
-        assert_eq!(exit_status.await, Some(ExitStatus::default()));
-
-        assert_content_eventually(&terminal, "done", cx).await;
-
-        // Now try to kill - should be a no-op since task already completed
-        terminal.update(cx, |term, _cx| {
-            term.kill_active_task();
-        });
-
-        // Content should still be there
-        let content = terminal.update(cx, |term, _| term.get_content());
-        assert!(
-            content.contains("done"),
-            "Output should still be present after no-op kill, got: {content}"
-        );
-    }
-
     mod perf {
         use super::{super::*, init_terminal_test_with_window};
         use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualContext, point};
@@ -6297,20 +4076,6 @@ mod tests {
         }
     }
 
-    fn make_display_only_terminal() -> Terminal {
-        let dispatcher = gpui::TestDispatcher::new(rand::random());
-        let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(dispatcher));
-        TerminalBuilder::new_display_only(
-            SettingsCursorShape::default(),
-            AlternateScroll::On,
-            None,
-            0,
-            &executor,
-            PathStyle::local(),
-        )
-        .terminal
-    }
-
     fn make_remote_terminal() -> (Terminal, async_channel::Receiver<Vec<u8>>) {
         let dispatcher = gpui::TestDispatcher::new(rand::random());
         let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(dispatcher));
@@ -6333,7 +4098,10 @@ mod tests {
     #[test]
     fn remote_outbound_input_and_focus_go_to_channel() {
         let (mut terminal, rx) = make_remote_terminal();
-        assert!(!terminal.is_pty());
+        assert!(matches!(
+            terminal.terminal_type,
+            TerminalType::Remote { .. }
+        ));
         terminal.input(b"hello".to_vec());
         assert_eq!(rx.try_recv().unwrap(), b"hello".to_vec());
         // 焦点进出只有开了 FOCUS_IN_OUT 才上报。
@@ -6525,137 +4293,5 @@ mod tests {
             rx.try_recv().unwrap(),
             crossh_terminal::FEATURE_DETECTION_REPLY.as_bytes().to_vec()
         );
-    }
-    #[test]
-    fn test_cwd_at_line_empty_history_returns_none() {
-        let terminal = make_display_only_terminal();
-        assert_eq!(terminal.cwd_at_line(0, 0), None);
-    }
-
-    #[test]
-    fn test_cwd_at_line_returns_cwd_for_line_at_or_after_recorded_position() {
-        let mut terminal = make_display_only_terminal();
-        let working_directory_a = PathBuf::from("/home/user/project_a");
-        terminal.cwd_history.push(CwdHistoryEntry {
-            scrollback_position: 5,
-            working_directory: working_directory_a.clone(),
-        });
-
-        // click_pos = history_size(5) + line(3) = 8 >= 5
-        assert_eq!(
-            terminal.cwd_at_line(3, 5),
-            Some(working_directory_a.clone())
-        );
-        // click_pos = history_size(5) + line(0) = 5 == 5 (exact match)
-        assert_eq!(terminal.cwd_at_line(0, 5), Some(working_directory_a));
-    }
-
-    #[test]
-    fn test_cwd_at_line_ignores_history_at_scrollback_cap() {
-        let mut terminal = make_display_only_terminal();
-        terminal.term_config.scrolling_history = 10;
-        terminal.cwd_history.push(CwdHistoryEntry {
-            scrollback_position: 0,
-            working_directory: PathBuf::from("/stale/cwd"),
-        });
-
-        assert_eq!(terminal.cwd_at_line(-5, 10), None);
-    }
-
-    #[test]
-    fn test_cwd_at_line_returns_none_when_line_is_before_any_recorded_cwd() {
-        let mut terminal = make_display_only_terminal();
-        terminal.cwd_history.push(CwdHistoryEntry {
-            scrollback_position: 10,
-            working_directory: PathBuf::from("/home/user/project_a"),
-        });
-
-        // click_pos = 0 + 3 = 3 < 10, no match, falls back to working_directory (None)
-        assert_eq!(terminal.cwd_at_line(3, 0), None);
-    }
-
-    #[test]
-    fn test_cwd_at_line_selects_most_recent_cwd_before_click() {
-        let mut terminal = make_display_only_terminal();
-        let working_directory_a = PathBuf::from("/home/user/project_a");
-        let working_directory_b = PathBuf::from("/home/user/project_b");
-        let working_directory_c = PathBuf::from("/home/user/project_c");
-        terminal.cwd_history.push(CwdHistoryEntry {
-            scrollback_position: 0,
-            working_directory: working_directory_a.clone(),
-        });
-        terminal.cwd_history.push(CwdHistoryEntry {
-            scrollback_position: 10,
-            working_directory: working_directory_b.clone(),
-        });
-        terminal.cwd_history.push(CwdHistoryEntry {
-            scrollback_position: 20,
-            working_directory: working_directory_c.clone(),
-        });
-
-        // click_pos=5: between 0 and 10, working_directory_a
-        assert_eq!(terminal.cwd_at_line(5, 0), Some(working_directory_a));
-        // click_pos=15: between 10 and 20, working_directory_b
-        assert_eq!(terminal.cwd_at_line(15, 0), Some(working_directory_b));
-        // click_pos=25: after 20, working_directory_c
-        assert_eq!(terminal.cwd_at_line(25, 0), Some(working_directory_c));
-    }
-
-    #[test]
-    fn test_record_cwd_change_stores_entry_at_current_cursor_position() {
-        let mut terminal = make_display_only_terminal();
-        let working_directory = PathBuf::from("/tmp/test");
-        terminal.record_cwd_change(working_directory.clone());
-
-        assert_eq!(terminal.cwd_history.len(), 1);
-        let entry = &terminal.cwd_history[0];
-        assert_eq!(entry.scrollback_position, 0);
-        assert_eq!(entry.working_directory, working_directory);
-    }
-
-    #[test]
-    fn test_record_cwd_change_uses_command_boundary() {
-        let mut terminal = make_display_only_terminal();
-        terminal.write_input(b"\r".to_vec());
-        assert_eq!(terminal.pending_cwd_boundary, Some(0));
-
-        let working_directory = PathBuf::from("/tmp/test");
-        terminal.record_cwd_change(working_directory.clone());
-
-        assert_eq!(terminal.pending_cwd_boundary, None);
-        assert_eq!(
-            terminal.cwd_history,
-            vec![CwdHistoryEntry {
-                scrollback_position: 0,
-                working_directory,
-            }]
-        );
-    }
-
-    #[test]
-    fn test_remote_terminal_does_not_record_local_cwd() {
-        let mut terminal = make_display_only_terminal();
-        terminal.is_remote_terminal = true;
-        terminal.write_input(b"\r".to_vec());
-        terminal.record_cwd_change(PathBuf::from("/local/ssh/cwd"));
-
-        assert_eq!(terminal.pending_cwd_boundary, None);
-        assert!(terminal.cwd_history.is_empty());
-        assert_eq!(terminal.cwd_at_line(0, 0), None);
-    }
-
-    #[test]
-    fn test_reset_cwd_history_discards_stale_coordinates() {
-        let mut terminal = make_display_only_terminal();
-        terminal.cwd_history.push(CwdHistoryEntry {
-            scrollback_position: 42,
-            working_directory: PathBuf::from("/tmp/test"),
-        });
-        terminal.pending_cwd_boundary = Some(43);
-
-        terminal.reset_cwd_history();
-
-        assert!(terminal.cwd_history.is_empty());
-        assert_eq!(terminal.pending_cwd_boundary, None);
     }
 }

@@ -369,7 +369,7 @@ fn spawn_program_poller(sessions: Sessions, commands: mpsc::UnboundedSender<Work
 }
 
 /// 连接级可变状态：当前绑定会话、输出转发任务与工作区订阅。
-struct ConnState {
+struct DaemonConn {
     client_id: ControllerId,
     bound: Option<Handle>,
     /// 当前接入的转发任务（切换绑定/断开时 abort）。
@@ -378,7 +378,7 @@ struct ConnState {
     workspace_forward: Option<tokio::task::JoinHandle<()>>,
 }
 
-impl ConnState {
+impl DaemonConn {
     /// 读帧失败（对端断开）后的清理：解绑 → 结束工作区接入 → 停快照转发。
     async fn disconnect(&mut self, commands: &mpsc::UnboundedSender<WorkspaceCommand>) {
         detach_conn(&mut self.bound, &mut self.fwd, self.client_id).await;
@@ -405,7 +405,7 @@ async fn handle_conn(
     // 握手必须是第一帧。
     handshake(&mut reader, &writer, &token, client_id).await?;
 
-    let mut state = ConnState {
+    let mut state = DaemonConn {
         client_id,
         bound: None,
         fwd: None,
@@ -513,7 +513,7 @@ async fn handle_list(
 }
 
 async fn handle_create(
-    state: &mut ConnState,
+    state: &mut DaemonConn,
     writer: &Arc<Mutex<OwnedWriteHalf>>,
     sessions: &Sessions,
     runtime: &WorkspaceRuntime,
@@ -550,7 +550,7 @@ async fn handle_create(
 }
 
 async fn handle_attach(
-    state: &mut ConnState,
+    state: &mut DaemonConn,
     writer: &Arc<Mutex<OwnedWriteHalf>>,
     sessions: &Sessions,
     runtime: &WorkspaceRuntime,
@@ -585,7 +585,7 @@ async fn handle_attach(
 }
 
 async fn handle_input(
-    state: &ConnState,
+    state: &DaemonConn,
     writer: &Arc<Mutex<OwnedWriteHalf>>,
     payload: &[u8],
 ) -> io::Result<()> {
@@ -636,7 +636,7 @@ async fn handle_input(
 }
 
 async fn handle_resize(
-    state: &ConnState,
+    state: &DaemonConn,
     runtime: &WorkspaceRuntime,
     payload: &[u8],
 ) -> io::Result<()> {
@@ -748,7 +748,7 @@ async fn handle_workspace_get(
 }
 
 async fn handle_workspace_attach(
-    state: &mut ConnState,
+    state: &mut DaemonConn,
     writer: &Arc<Mutex<OwnedWriteHalf>>,
     runtime: &WorkspaceRuntime,
 ) -> io::Result<()> {

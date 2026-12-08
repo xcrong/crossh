@@ -3,7 +3,6 @@
 //! 从 `crates/terminal/src/shell.rs` 下沉（见 tasks 2.1）：`Shell` / `ShellKind` /
 //! `get_system_shell` / `ShellBuilder` + `insert_zed_terminal_env`。
 //! `crates/terminal` 保留 re-export，5974 行文件的调用点不扩散。
-//! `HideStrategy` / `SpawnInTerminal` 是任务面板渲染的本地概念，留在上层。
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -57,7 +56,7 @@ pub enum ShellKind {
     Tcsh,
     Rc,
     Fish,
-    /// Pre-installed "legacy" powershell for windows
+    /// Windows 自带的 powershell（powershell.exe，5.x）
     PowerShell,
     /// PowerShell 7.x
     Pwsh,

@@ -2543,7 +2543,7 @@ mod tests {
     #[gpui::test]
     fn active_dnd_does_not_move_a_text_selection_cursor(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, cx| WindowSelectionView {
-            selection: TextSelectionHandle::new("unused", cx),
+            selection: TextSelectionHandle::new("test-fallback-text", cx),
         });
         window
             .update(cx, |_, window, cx| {
@@ -2921,7 +2921,7 @@ mod tests {
     #[gpui::test]
     fn drag_auto_scroll_stops_when_the_content_mask_collapses(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, cx| WindowSelectionView {
-            selection: TextSelectionHandle::new("unused", cx),
+            selection: TextSelectionHandle::new("test-fallback-text", cx),
         });
         window
             .update(cx, |_, window, cx| {

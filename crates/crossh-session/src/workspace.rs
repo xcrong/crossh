@@ -71,14 +71,6 @@ pub struct Workspace {
     pub next_id: u64,
     pub active_project: Option<ProjectId>,
     pub projects: Vec<Project>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub legacy_imported: Option<LegacyImport>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LegacyImport {
-    pub imported_at: u64,
-    pub source: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -453,7 +445,6 @@ impl Workspace {
             next_id: 1,
             active_project: None,
             projects: Vec::new(),
-            legacy_imported: None,
         }
     }
 
@@ -1862,7 +1853,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_2x2_shape_is_expressible() {
+    fn two_by_two_shape_is_expressible() {
         let root = temp_dir("2x2");
         let mut ws = Workspace::new();
         let created = open(&mut ws, &root);

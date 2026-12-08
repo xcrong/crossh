@@ -5,6 +5,7 @@
 
 rust_i18n::i18n!("../../locales", fallback = "en");
 
+pub mod bin_boot;
 pub mod config;
 pub mod connection;
 pub mod editor_launcher;

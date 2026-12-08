@@ -7,7 +7,7 @@ use gpui::{Context, EntityId};
 
 use crossh_session::WorkspaceConnection;
 use crossh_session::workspace::{PaneId, ProjectId, TabId, WorkspaceOp};
-use crossh_terminal::ConnState;
+use crossh_terminal::ConnectionState;
 use crossh_terminal_view::{TerminalEvent, TerminalItem as _, TerminalView};
 
 use crate::features::workspace::projection;
@@ -26,7 +26,7 @@ impl AppShell {
             loop {
                 let connecting = weak
                     .update(cx, |this, cx| {
-                        this.workspace.connection = ConnState::Connecting;
+                        this.workspace.connection = ConnectionState::Connecting;
                         this.status = Some(crossh_core::i18n::text("workspace.connecting"));
                         cx.notify();
                         !this.shutdown_in_progress
@@ -46,7 +46,7 @@ impl AppShell {
                         let snapshot = connection.current();
                         let applied = weak
                             .update(cx, |this, cx| {
-                                this.workspace.connection = ConnState::Connected;
+                                this.workspace.connection = ConnectionState::Connected;
                                 this.workspace_ready = true;
                                 this.workspace_connection = Some(connection.clone());
                                 this.status = None;
@@ -59,7 +59,7 @@ impl AppShell {
                     Some(Err(error)) => {
                         let message = error.to_string();
                         let _ = weak.update(cx, |this, cx| {
-                            this.workspace.connection = ConnState::Error(message.clone());
+                            this.workspace.connection = ConnectionState::Error(message.clone());
                             this.workspace_connection = None;
                             this.status = Some(
                                 rust_i18n::t!(
@@ -89,7 +89,7 @@ impl AppShell {
                     }
                     let _ = weak.update(cx, |this, cx| {
                         this.workspace.connection =
-                            ConnState::Error("workspace connection closed".into());
+                            ConnectionState::Error("workspace connection closed".into());
                         this.workspace_connection = None;
                         this.status = Some(crossh_core::i18n::text("workspace.reconnecting"));
                         cx.notify();
