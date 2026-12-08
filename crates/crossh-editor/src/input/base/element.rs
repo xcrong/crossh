@@ -922,7 +922,6 @@ impl<M: InputModeKind> TextElement<M> {
         _bounds: &Bounds<Pixels>,
         _cx: &mut App,
     ) -> Option<Path> {
-        // 悬停高亮已删。
         None
     }
 
@@ -1342,7 +1341,7 @@ impl<M: InputModeKind> TextElement<M> {
 
     /// Compute inline completion ghost lines for rendering.
     ///
-    /// 内联补全已删：恒返回空。
+    /// 内联补全恒返回空。
     fn layout_inline_completion(
         _state: &InputBaseState<M>,
         _visible_range: &Range<usize>,
@@ -1484,7 +1483,7 @@ impl<M: InputModeKind> TextElement<M> {
         window: &mut Window,
         cx: &App,
     ) -> (Vec<(Range<usize>, Hsla)>, Pixels) {
-        // 文档颜色已删：无色块。
+        // 文档颜色：无色块。
         let document_colors: Vec<(Range<usize>, Hsla)> = vec![];
 
         // Create shaped lines for whitespace indicators before layout
@@ -1601,7 +1600,7 @@ impl<M: InputModeKind> TextElement<M> {
         _visible_byte_range: Range<usize>,
         _cx: &mut App,
     ) -> Option<Vec<(Range<usize>, HighlightStyle)>> {
-        // 高亮/诊断/装饰已删：纯文本无附加样式。
+        // 纯文本无附加样式（无高亮/诊断/装饰）。
         None
     }
 }
@@ -2531,7 +2530,6 @@ mod tests {
 
     #[test]
     fn element_layout_and_runs_cover_scrollbar_gutter_autogrow_and_range() {
-        // 合并 17 个元素单测为 1：只留布局/行段切分核心回归，其余 IME/占位/边距已删。
         let input_bounds = Bounds::new(point(px(10.), px(20.)), size(px(300.), px(80.)));
         let paddings = Edges {
             top: px(2.),
@@ -2588,7 +2586,6 @@ mod tests {
         );
         assert_eq!(lens(runs_for_range(&runs, 0, &(0..6))), vec![3, 1, 2]);
         assert_eq!(lens(runs_for_range(&runs, 3, &(0..3))), vec![1, 2]);
-        // 已删：其余 13 个 IME/占位/对齐/背景/空高/边距单测，不做回归。
     }
 
     #[test]

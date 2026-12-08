@@ -484,7 +484,6 @@ mod tests {
         assert_eq!(cjk.to_string(), "New文");
         let word_rope = Rope::from("Hello\nWorld\r\nThis is a test 中文 世界\nRope");
         assert_eq!(word_rope.word_at(31), "中文");
-        // 已删：其余行列/迭代/边界枚举，不做回归。
     }
 
     #[test]

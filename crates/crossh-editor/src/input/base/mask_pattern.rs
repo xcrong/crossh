@@ -489,7 +489,6 @@ mod tests {
         assert_eq!(leading.mask(".5"), ".5");
         assert_eq!(super::normalize_number_input("＋1．5"), "+1.5");
         assert_eq!(super::normalize_number_input("−1.5"), "-1.5");
-        // 已删：其余数字分组/小数位/符号边缘用例，不做回归。
     }
 
     #[test]

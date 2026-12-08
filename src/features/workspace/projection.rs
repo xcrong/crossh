@@ -122,7 +122,7 @@ pub(crate) fn project_has_live_session(project: &ProjectSnapshot) -> bool {
 }
 
 /// 项目显示名唯一入口：自定义名优先，回落为路径末段。
-/// 侧栏 / 空态 / rail 内联 fallback 已删，只调这里。
+/// 侧栏 / 空态 / rail 统一调这里。
 pub(crate) fn project_display_name(project: &ProjectSnapshot) -> String {
     project
         .name
@@ -628,8 +628,6 @@ mod tests {
             },
         }
     }
-
-    // 已删：tab_title_prefers_program_app_over_cwd 与首个合并测试重复，idle 已覆盖。
 
     #[test]
     fn tab_title_with_terminal_covers_app_terminal_cwd_and_running() {

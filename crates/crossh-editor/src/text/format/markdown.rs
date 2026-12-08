@@ -126,7 +126,7 @@ fn merge_children_with_mark(
     text
 }
 
-/// 内联 HTML 已删：原样返回源码，由纯文本渲染。
+/// 内联 HTML 原样返回源码，由纯文本渲染。
 fn parse_html_inline(
     val: &mdast::Html,
     _paragraph: &mut Paragraph,
@@ -258,7 +258,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
                 .push(InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default())]));
         }
         Node::Html(val) => {
-            // HTML 解析已删：标签不再产出图片/样式节点，原样保留为字面文本，
+            // HTML 标签不产出图片/样式节点，原样保留为字面文本，
             // 避免预览里静默丢字（`parse_html_inline` 只返回值不 push）。
             text = parse_html_inline(val, paragraph, cx);
             paragraph.push_str(&text);
@@ -304,7 +304,7 @@ fn new_span(pos: Option<markdown::unist::Position>, cx: &NodeContext) -> Option<
 }
 
 fn ast_html(val: mdast::Html, _cx: &mut NodeContext) -> BlockNode {
-    // HTML 块已删：回退为纯文本段落。
+    // HTML 块回退为纯文本段落。
     BlockNode::Paragraph(Paragraph::new(val.value))
 }
 
@@ -528,8 +528,7 @@ mod tests {
 
     #[test]
     fn test_inline_html_image_stays_as_literal_text() {
-        // 合并 2 个 img 字面量单测为 1：HTML 解析已删，行内 <img> 只留字面文本（信任边界）。
-        // HTML 解析已删：行内 <img> 不再产出图片节点，标签原样保留为字面文本。
+        // 行内 <img> 只留字面文本（信任边界）：标签原样保留，不产出图片节点。
         for html in [
             r#"Before <img src="https://example.com/avatar.png" alt="Avatar" width="32" height="32" /> after."#,
             r#"Before <img src="https://avatars.githubusercontent.com/u/5518"> after."#,

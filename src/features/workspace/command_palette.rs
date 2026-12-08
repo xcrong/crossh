@@ -691,8 +691,6 @@ mod tests {
         }
     }
 
-    // 已删：palette_labels_resolve_in_both_locales 已收敛至 status i18n 主测试，不再重复。
-
     #[test]
     fn palette_matches_query_covers_zoom_split_git_notes() {
         // 合并 3 个 matches_query 单测为 1 张表：只留关键词检索核心回归。

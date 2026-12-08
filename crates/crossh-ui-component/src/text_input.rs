@@ -729,8 +729,6 @@ mod tests {
         px(text.chars().count() as f32 * 10.)
     }
 
-    // 已删：text_input 5 个构建器/默认值单测（defaults/builder/text_xs/layout/selection）为烟雾，不做回归。
-
     #[test]
     fn byte_offset_for_x_handles_empty_and_out_of_range_x() {
         assert_eq!(byte_offset_for_x("", px(0.), ascii_measure), 0);
@@ -777,6 +775,4 @@ mod tests {
         assert_eq!(byte_offset_for_x("😀a", px(10.), wide_measure), 4);
         assert_eq!(byte_offset_for_x("😀a", px(25.), wide_measure), 5);
     }
-
-    // 已删：text_xs/layout/selection 3 个构建器单测为烟雾，不做回归。
 }

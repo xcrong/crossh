@@ -566,8 +566,6 @@ mod domain_tests {
             ]
         );
     }
-
-    // 注：`Cell` 克隆共享由 `alacritty::terminal_cell_shares_extra_storage` 覆盖，此份已删。
 }
 
 actions!(
@@ -1200,7 +1198,7 @@ impl Terminal {
 
         self.last_content.terminal_bounds = new_bounds;
 
-        // 本地 PTY 已移除；Remote 尺寸由服务端持有，视图侧上报后等回流。
+        // Remote 尺寸由服务端持有，视图侧上报后等回流。
         resize(term, new_bounds);
         // If there are matches we need to emit a wake up event to
         // invalidate the matches and recalculate their locations
@@ -1640,7 +1638,7 @@ impl Terminal {
         let input = input.into();
         #[cfg(any(test, feature = "test-support"))]
         self.pty_write_log.borrow_mut().push(input.to_vec());
-        // 本地 PTY 已移除；仅 Remote 经 channel 交 daemon，其余 no-op。
+        // 仅 Remote 经 channel 交 daemon，其余 no-op。
         if let TerminalType::Remote { tx } = &self.terminal_type {
             // 视图侧排空进 daemon socket；背压不阻塞按键处理。
             let _ = tx.try_send(input.into_owned());
@@ -2302,7 +2300,7 @@ impl Terminal {
     }
 
     pub fn title(&self, truncate: bool) -> String {
-        // 本地 PTY/任务标题已移除；远端与 display-only 仅用覆盖标题或默认名。
+        // 远端与 display-only 仅用覆盖标题或默认名。
         // ponytail: truncate 仅用于覆盖标题截断，无任务/进程分支。
         const MAX_CHARS: usize = 25;
         if let Some(title_override) = self.title_override.as_ref() {
@@ -3885,8 +3883,6 @@ mod tests {
     }
     mod perf {
         use super::super::*;
-
-        // 注：长行滚动基准已删（CI 只保正确性，不保吞吐；回归由滚轮单测覆盖）。
 
         #[test]
         fn test_terminal_bounds_float_precision() {

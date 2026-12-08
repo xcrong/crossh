@@ -876,8 +876,6 @@ mod tests {
         assert_eq!(normalize_address("   "), None);
     }
 
-    // 已删：reload_and_stop_tooltips 已收敛至 status i18n 主测试。
-
     #[test]
     fn explicit_foreign_schemes_are_not_taken_over() {
         assert_eq!(normalize_address("file:///tmp/a.html"), None);

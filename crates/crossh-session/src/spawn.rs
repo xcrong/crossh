@@ -473,9 +473,6 @@ mod tests {
         (code, total, out)
     }
 
-    // 注：`real_pty_output` 烟雾与 `ring_truncation` PTY 版已删
-    //（环截断由 `session::ring_*` 覆盖；PTY 烟雾由环境透传用例覆盖）。
-
     #[test]
     fn caller_env_replaces_daemon_env() {
         // 复现：Finder 拉起的 daemon（PATH=/usr/bin:/bin:…）污染所有会话；
@@ -495,8 +492,6 @@ mod tests {
         // cargo test 必然带 CARGO_*：出现即基线替换失败。
         assert!(!text.contains("cargo=/"), "daemon env leaked: {text:?}");
     }
-
-    // 注：PTY 版截断已删（见上）。
 
     #[test]
     fn exit_code_propagates() {

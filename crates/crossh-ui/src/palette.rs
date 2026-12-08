@@ -111,8 +111,3 @@ pub const fn diff_del_bg() -> Rgb {
 pub const fn diff_del_fg() -> Rgb {
     Rgb::from_hex(0xf2a2a2)
 }
-
-#[cfg(test)]
-mod tests {
-    // 已删：palette_tokens_expose_expected_channels 为 hex 快照，不做回归。
-}

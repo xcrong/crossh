@@ -271,8 +271,3 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
         input
     }
 }
-
-#[cfg(test)]
-mod tests {
-    // 已删：modal_field shared_state_selection_bounds 与 ui-base 重复，不做回归。
-}

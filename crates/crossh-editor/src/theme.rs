@@ -90,8 +90,3 @@ impl ScrollbarTheme {
         &self.styles
     }
 }
-
-#[cfg(test)]
-mod tests {
-    // 已删：scrollbar_theme_supports_builder_construction 为构建器回读烟雾，不做回归。
-}

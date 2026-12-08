@@ -1968,11 +1968,6 @@ mod tests {
         assert!(!settled.running);
     }
 
-    // 已删：entrance_fades_linearly_while_position_eases_out 已合并。
-    // 已删：fade_entrance_snaps_position_and_animates_opacity 已合并。
-    // 已删：active_visibility_adopts_a_changed_entrance_policy 已合并。
-    // 已删：a_zero_duration_settles_a_transition_already_in_flight 已合并。
-
     #[test]
     fn motionless_base_covers_defaults_snaps_and_width() {
         // 合并 4 个无障碍/零动效单测为 1：默认零時長 + 快照 + 宽度展开/吸附，只留信任边界。
@@ -2012,11 +2007,6 @@ mod tests {
         let (halfway, _) = expanding.sample(start + EXPAND / 2);
         assert!(halfway > px(7.));
     }
-
-    // 已删：base_ships_no_motion_of_its_own 已合并。
-    // 已删：a_zero_duration_settles_a_transition_already_in_flight 已合并至可见性。
-    // 已删：thumb_expansion_animates_in_both_directions 已合并为一句（下方恢复全双向）。
-    // 已删：reduced_motion_snaps_thumb_expansion 已合并。
 
     #[test]
     fn thumb_expansion_animates_in_both_directions() {
@@ -2064,14 +2054,6 @@ mod tests {
         assert!(hover_keeps_visible(ScrollbarMode::Scrolling, true, true));
         assert!(hover_keeps_visible(ScrollbarMode::Hover, true, false));
     }
-
-    // 已删：已合并至 motionless_base_covers_defaults_snaps_and_width。
-
-    // 已删：已合并至 motionless_base_covers_defaults_snaps_and_width。
-
-    // 已删：已合并至 motionless_base_covers_defaults_snaps_and_width。
-
-    // 已删：已合并至 motionless_base_covers_defaults_snaps_and_width。
 
     #[test]
     fn visibility_translation_moves_toward_the_nearest_edge() {

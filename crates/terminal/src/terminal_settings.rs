@@ -65,8 +65,7 @@ impl From<String> for FontFamilyName {
 
 // 收敛后的形状：只保留有读者的渲染/交互键（`terminal.rs` 读
 // `keep_selection_on_copy`/`open_links_in_mouse_mode`/`copy_on_select`，
-// 视图侧读字体/行高/光标/滚轮/对比度/链接规则），其余 Zed 全量字段
-// （`shell`/`working_directory`/`env`/`dock`/`starts_open` 等）已删。
+// 视图侧读字体/行高/光标/滚轮/对比度/链接规则）。
 // Crossh 的用户旋钮来自 `crossh_terminal::TerminalSettings`，经 `from_crossh`
 // 桥接后由 `TerminalView` 应用。
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]

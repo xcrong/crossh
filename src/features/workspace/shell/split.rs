@@ -330,8 +330,6 @@ impl AppShell {
 mod tests {
     use super::*;
 
-    // 已删：pane_rects 几何 helper 与覆盖断言，只留导航/目标核心回归。
-
     fn leaf(id: u64) -> PaneNodeSnapshot {
         PaneNodeSnapshot::Leaf(crossh_session::workspace::PaneSnapshot {
             id: PaneId(id),
@@ -418,6 +416,4 @@ mod tests {
         assert_eq!(split_target(&layout, None), Some(PaneId(1)));
         assert_eq!(split_target(&leaf(9), None), Some(PaneId(9)));
     }
-
-    // 已删：pane_rects_cover_the_container_without_overlap 几何快照，不做回归。
 }

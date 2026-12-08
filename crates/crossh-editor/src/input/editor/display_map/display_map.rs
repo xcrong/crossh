@@ -1,4 +1,4 @@
-// DisplayMap：纯换行映射门面（折叠已删，wrap 即 display）。
+// DisplayMap：纯换行映射门面（wrap 即 display）。
 use std::ops::Range;
 
 use gpui::{App, Font, Pixels};

@@ -206,8 +206,6 @@ mod tests {
         assert!(!BaseButton::new("a").disabled(false).is_disabled());
     }
 
-    // 已删：builders_and_readers 为 setter 回读烟雾，不做回归。
-
     // ── 行为契约（GPUI harness）：鼠标与原生键盘合成点击走同一通路，
     // 每次激活触发 on_click（若设）后触发 on_activate（若设）一次 ──
 

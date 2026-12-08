@@ -139,8 +139,6 @@ mod tests {
         assert_eq!(s.selection_or_cursor(), ("hello".len(), "hello".len()));
     }
 
-    // 已删：builders_set_every_field 为 setter 回读烟雾，不做回归。
-
     #[test]
     fn with_value_clamps_cursor_and_drops_oob_anchor() {
         let s = SharedTextState::new("hello")

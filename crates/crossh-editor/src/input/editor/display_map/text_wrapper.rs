@@ -1110,8 +1110,6 @@ mod tests {
         }
     }
 
-    // 合并：其余 12 个 wrap/indent/offset 单测已删，只留 test_update 增量更新核心回归（下方恢复边界真值）。
-
     /// 最长行摘要在原最长行收缩后仍精确。
     #[test]
     fn test_longest_row_after_shrink() {

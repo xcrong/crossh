@@ -9,8 +9,3 @@
 pub fn next_state(on: bool) -> bool {
     !on
 }
-
-#[cfg(test)]
-mod tests {
-    // 已删：toggle 2 个取反单测（!bool 恒等）不做回归。
-}

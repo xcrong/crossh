@@ -116,6 +116,4 @@ mod tests {
         assert_eq!(clamp_scratch_height(420.), 420.);
         assert_eq!(clamp_scratch_height(900.), 900.);
     }
-
-    // 已删：visible 取反两次属于同义反复，不做回归。
 }

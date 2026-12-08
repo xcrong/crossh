@@ -180,7 +180,6 @@ impl WorkspaceState {
 mod tests {
     use super::*;
 
-    // 已删：空态初始断言为烟雾测试，保留按 pane 键控的 compose 回归。
     #[test]
     fn compose_drafts_are_keyed_by_pane() {
         let mut workspace = WorkspaceState::new();

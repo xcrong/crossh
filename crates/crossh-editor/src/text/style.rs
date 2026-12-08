@@ -323,9 +323,6 @@ mod tests {
         assert!(base != base.clone().with_dark(true));
     }
 
-    // 已删：cloning_preserves… 为 Clone 回读烟雾，不做回归。
-    // 已删：default_style_is_readable… 为默认值快照，不做回归。
-
     #[test]
     fn heading_font_size_resolves_through_the_installed_callback() {
         let style = TextViewStyle::default();

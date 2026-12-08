@@ -98,6 +98,5 @@ mod tests {
         assert_eq!(state.active().unwrap().notice.message, "second");
         assert!(!state.dismiss(first));
         assert!(state.active().is_some());
-        // 已删：2s 时长魔数断言不做回归。
     }
 }

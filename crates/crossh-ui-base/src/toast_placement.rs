@@ -9,8 +9,3 @@
 pub fn toaster_bottom_offset(status_bar_height: f32, gap: f32) -> f32 {
     status_bar_height + gap
 }
-
-#[cfg(test)]
-mod tests {
-    // 已删：toast_placement 3 个加法单测不做回归。
-}

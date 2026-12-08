@@ -1571,8 +1571,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    // 注：三窗嵌套由 `two_by_two_shape_is_expressible` 覆盖，此影子已删。
-
     #[test]
     fn close_tab_activates_neighbor() {
         let root = temp_dir("close-tab");

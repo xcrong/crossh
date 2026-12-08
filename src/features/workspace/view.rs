@@ -1296,8 +1296,6 @@ mod tests {
         assert_eq!(copied, Some(path.to_string_lossy().into_owned()));
     }
 
-    // 已删：分屏两列阈值属于布局魔数，不做信任断言。
-
     fn update_candidate() -> UpdateCandidate {
         UpdateCandidate {
             version: semver::Version::new(0, 2, 0),
@@ -1358,6 +1356,4 @@ mod tests {
         assert_eq!(failed.icon, icons::IconName::CircleX);
         assert_eq!(failed.color, theme::danger());
     }
-
-    // 已删：update_indicator_copy 已收敛至 status i18n 主测试。
 }

@@ -35,8 +35,3 @@ fn list_empty(state: ListStatus) -> AnyElement {
     };
     Hint::new(text).padded().into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    // 已删：list_state_body_dispatches_to_rows_or_hint 为渲染烟雾，不做回归。
-}

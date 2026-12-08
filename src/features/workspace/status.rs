@@ -295,8 +295,6 @@ mod tests {
         assert_eq!(program_status_dot_color(&None), None);
     }
 
-    // 已删：program_status_dot_overrides_command_running 与 dot_maps_states 重复。
-
     #[test]
     fn program_status_badge_maps_icons() {
         assert_eq!(

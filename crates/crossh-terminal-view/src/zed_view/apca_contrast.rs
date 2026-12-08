@@ -372,8 +372,6 @@ mod tests {
         );
     }
 
-    // 注：`srgb_to_y` 数值抽查已删（由对比度端到端覆盖；NaN 回归保留）。
-
     #[test]
     fn test_srgb_to_y_nan_issue() {
         let dark_red = hsla_from_hex(0x5f0000);
@@ -420,6 +418,4 @@ mod tests {
         let adjusted = ensure_minimum_contrast(black, white_bg, 45.0);
         assert_eq!(adjusted, black); // Should remain unchanged
     }
-
-    // 注：One Light 同色用例已删（同色零对比由 `test_apca_contrast` 覆盖）。
 }

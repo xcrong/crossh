@@ -1,4 +1,4 @@
-// 制表符宽度：编辑器缩进逻辑已删，仅保留布局所需的 Tab 宽度。
+// 制表符宽度：仅保留布局所需的 Tab 宽度。
 use ropey::RopeSlice;
 
 #[derive(Debug, Copy, Clone)]

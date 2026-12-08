@@ -218,6 +218,4 @@ mod tests {
         cursor.set_count(0);
         assert!(!cursor.move_next());
     }
-
-    // 已删：status_readers 为枚举回读烟雾，不做回归。
 }

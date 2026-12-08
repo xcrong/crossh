@@ -58,8 +58,3 @@ pub fn filter_text_input<V>(
         .flex_1()
         .suffix_icon(icons::IconName::Search)
 }
-
-#[cfg(test)]
-mod tests {
-    // 已删：filter_text_color_tracks_emptiness 为颜色分支烟雾，不做回归。
-}

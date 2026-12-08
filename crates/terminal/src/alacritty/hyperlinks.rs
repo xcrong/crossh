@@ -1283,9 +1283,6 @@ mod tests {
                 test_path!("─[‹«/👉test/cool.rs»:«4»:«2»›]");
                 test_path!("┬‹«/👉test/cool.rs»:«4»:«2»›┬");
             }
-
-            // 注：3 个 `should_panic` 锁行为的用例已删（已知解析截断/溢出，
-            // 属上游待修 noto+回归，不在信任边界内）。
         }
 
         /// Minor issues arguably not important enough to fix/workaround...
@@ -1299,8 +1296,6 @@ mod tests {
                 // Python
                 test_path!("‹«awe👉some.py»›");
             }
-
-            // 注：2 个溢出/冒号堆积的 `should_panic` 已删（同上）。
 
             #[test]
             // Filenames with balanced parentheses are preserved as a single path.
