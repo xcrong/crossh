@@ -971,7 +971,7 @@ mod tests {
             .iter()
             .map(|n| n.id)
             .collect();
-        let mut via_cmp = vec![a, b];
+        let mut via_cmp = [a, b];
         via_cmp.sort_by(note_cmp);
         assert_eq!(ranked, via_cmp.iter().map(|n| n.id).collect::<Vec<_>>());
         assert_eq!(ranked, vec![9, 6]);

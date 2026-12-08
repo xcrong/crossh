@@ -996,10 +996,13 @@ mod tests {
         assert_eq!(last, Some(now), "命中即记录时间，突发重连只请一次");
     }
 
+    /// 单个静默用例：(只翻转一个输入位的变异函数, 用例名)。
+    type QuietCase = (fn(&mut RedrawNudgeInput), &'static str);
+
     #[test]
     fn nudge_quiet_states_stay_silent() {
         // 真值表合一：四位任一不满足即静默（死会话/无前台/主屏/首画仍在）。
-        let cases: [(fn(&mut RedrawNudgeInput), &str); 4] = [
+        let cases: [QuietCase; 4] = [
             (|i: &mut RedrawNudgeInput| i.alive = false, "死会话"),
             (
                 |i: &mut RedrawNudgeInput| i.foreground_program = false,

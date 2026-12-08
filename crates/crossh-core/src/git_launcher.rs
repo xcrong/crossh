@@ -51,14 +51,17 @@ mod tests {
 
     use super::{GitCliCommand, git_process_command, parse_cli};
 
+    /// 单个 `parse_cli` 用例：(命令行参数, 当前目录, 期望结果)。
+    type ParseCliCase<'a> = (
+        Vec<&'a str>,
+        Result<PathBuf, String>,
+        Result<GitCliCommand, String>,
+    );
+
     #[test]
     fn parse_cli_routes_known_inputs() {
         let current = Ok(PathBuf::from("/repo"));
-        let cases: Vec<(
-            Vec<&str>,
-            Result<PathBuf, String>,
-            Result<GitCliCommand, String>,
-        )> = vec![
+        let cases: Vec<ParseCliCase<'_>> = vec![
             (
                 vec![],
                 current.clone(),

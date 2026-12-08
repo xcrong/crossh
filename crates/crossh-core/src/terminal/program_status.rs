@@ -128,6 +128,74 @@ fn is_valid_id(id: &str) -> bool {
     true
 }
 
+/// OSC 7501 的 `state` 字面量。
+#[derive(Clone, Copy, PartialEq)]
+enum ParsedState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+    Clear,
+}
+
+/// base64 解码并校验字节上限与控制字符；`None` 表示整条报告丢弃。
+fn decode_bounded(encoded: &str, max: usize) -> Option<String> {
+    let bytes = BASE64.decode(encoded).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    if text.len() > max || text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(text)
+}
+
+/// `state` 字面量 → 协议状态；未识别返回 `None`，整条报告忽略。
+fn parsed_state_of(value: &str) -> Option<ParsedState> {
+    Some(match value {
+        "idle" => ParsedState::Idle,
+        "working" => ParsedState::Working,
+        "done" => ParsedState::Done,
+        "blocked" => ParsedState::Blocked,
+        "error" => ParsedState::Error,
+        "clear" => ParsedState::Clear,
+        _ => return None,
+    })
+}
+
+/// `id` 校验：空或字符合集非法 → 外层 `None` 表示整条丢弃（含 `clear(id)` 形态）。
+fn parse_id(raw: Option<&str>) -> Option<Option<String>> {
+    match raw {
+        Some(raw) if raw.is_empty() || !is_valid_id(raw) => None,
+        Some(raw) => Some(Some(raw.to_string())),
+        None => Some(None),
+    }
+}
+
+/// `ParsedState` → [`ProgramState`]；`Clear` 在调用前已返回，故不可达。
+fn program_state_of(state: ParsedState) -> ProgramState {
+    match state {
+        ParsedState::Idle => ProgramState::Idle,
+        ParsedState::Working => ProgramState::Working,
+        ParsedState::Done => ProgramState::Done,
+        ParsedState::Blocked => ProgramState::Blocked,
+        ParsedState::Error => ProgramState::Error,
+        ParsedState::Clear => unreachable!(),
+    }
+}
+
+/// `kind` 仅对 `blocked` 有效，未知视为缺失且不影响 `state` 生效。
+fn parsed_kind(state: ProgramState, raw: Option<&str>) -> Option<ProgramKind> {
+    if state != ProgramState::Blocked {
+        return None;
+    }
+    match raw {
+        Some("permission") => Some(ProgramKind::Permission),
+        Some("question") => Some(ProgramKind::Question),
+        Some("auth") => Some(ProgramKind::Auth),
+        _ => None,
+    }
+}
+
 /// 解析一条 OSC 7501 的 body（`7501;` 与终止符之间的部分）。
 ///
 /// 规则：`state` 缺失或未识别 → 整条忽略；畸形 pair（无 `=`、空 key、非法字节）
@@ -140,16 +208,6 @@ pub fn parse_program_status(body: &str) -> Option<StatusUpdate> {
     // body 整体为 `?` 是特性探测
     if body.trim() == "?" {
         return Some(StatusUpdate::Query);
-    }
-
-    #[derive(Clone, Copy, PartialEq)]
-    enum ParsedState {
-        Idle,
-        Working,
-        Done,
-        Blocked,
-        Error,
-        Clear,
     }
 
     let mut state: Option<ParsedState> = None;
@@ -179,18 +237,8 @@ pub fn parse_program_status(body: &str) -> Option<StatusUpdate> {
             continue; // 值字符集外：pair 跳过
         }
         match key {
-            "state" => {
-                state = Some(match value {
-                    "idle" => ParsedState::Idle,
-                    "working" => ParsedState::Working,
-                    "done" => ParsedState::Done,
-                    "blocked" => ParsedState::Blocked,
-                    "error" => ParsedState::Error,
-                    "clear" => ParsedState::Clear,
-                    // 未识别的 state：整条报告忽略，避免降级成 idle
-                    _ => return None,
-                });
-            }
+            // 未识别的 state：整条报告忽略，避免降级成 idle
+            "state" => state = Some(parsed_state_of(value)?),
             "id" => id_raw = Some(value),
             "app" => {
                 app = if !value.is_empty() && value.len() <= 32 && value.bytes().all(is_app_byte) {
@@ -209,15 +257,7 @@ pub fn parse_program_status(body: &str) -> Option<StatusUpdate> {
     }
 
     // `id` 非法整条丢弃（含 `clear(id)` 形态）
-    let id = match id_raw {
-        Some(raw) => {
-            if raw.is_empty() || !is_valid_id(raw) {
-                return None;
-            }
-            Some(raw.to_string())
-        }
-        None => None,
-    };
+    let id = parse_id(id_raw)?;
     let state = state?;
 
     if state == ParsedState::Clear {
@@ -228,59 +268,24 @@ pub fn parse_program_status(body: &str) -> Option<StatusUpdate> {
         });
     }
 
-    let state = match state {
-        ParsedState::Idle => ProgramState::Idle,
-        ParsedState::Working => ProgramState::Working,
-        ParsedState::Done => ProgramState::Done,
-        ParsedState::Blocked => ProgramState::Blocked,
-        ParsedState::Error => ProgramState::Error,
-        ParsedState::Clear => unreachable!(),
-    };
+    let state = program_state_of(state);
 
     let msg = match msg_raw {
-        Some(encoded) => {
-            let Ok(bytes) = BASE64.decode(encoded) else {
-                return None; // base64 解码失败：整条丢弃
-            };
-            let Ok(text) = String::from_utf8(bytes) else {
-                return None;
-            };
-            if text.len() > MAX_MSG_DECODED_BYTES || text.chars().any(char::is_control) {
-                return None; // 超限或含控制字符：整条丢弃
-            }
-            Some(text)
-        }
+        // 解码失败、超限或含控制字符：整条丢弃
+        Some(encoded) => Some(decode_bounded(encoded, MAX_MSG_DECODED_BYTES)?),
         None => None,
     };
 
     let title = match title_raw {
+        // 解码后 ≤192 字节，含控制字符整条丢弃（明确是解码长）
         Some(encoded) => {
-            let Ok(bytes) = BASE64.decode(encoded) else {
-                return None;
-            };
-            let Ok(text) = String::from_utf8(bytes) else {
-                return None;
-            };
-            // 解码后 ≤192 字节，含控制字符整条丢弃（明确是解码长）
-            if text.len() > MAX_TITLE_DECODED_BYTES || text.chars().any(char::is_control) {
-                return None;
-            }
-            if text.is_empty() { None } else { Some(text) }
+            Some(decode_bounded(encoded, MAX_TITLE_DECODED_BYTES)?).filter(|text| !text.is_empty())
         }
         None => None,
     };
 
     // `kind` 仅对 `blocked` 有效，未知视为缺失且不影响 `state` 生效
-    let kind = if state == ProgramState::Blocked {
-        match kind_raw {
-            Some("permission") => Some(ProgramKind::Permission),
-            Some("question") => Some(ProgramKind::Question),
-            Some("auth") => Some(ProgramKind::Auth),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let kind = parsed_kind(state, kind_raw);
 
     let progress = progress_raw
         .and_then(|v| v.parse::<u8>().ok())
@@ -722,99 +727,129 @@ impl Osc7501Scanner {
                     ScanState::Ground
                 }
             }
-            ScanState::OscNum => match b {
-                b';' => {
-                    if self.num.as_slice() == b"7501" {
-                        self.body.clear();
-                        ScanState::Body
-                    } else if self.num.as_slice() == b"9" {
-                        self.osc94_body.clear();
-                        ScanState::Osc94Body
-                    } else {
-                        ScanState::Bypass
-                    }
-                }
-                0x07 | 0x1b => ScanState::Ground, // 编号后直接终止/中断，无 body
-                _ if b.is_ascii_digit() && self.num.len() < MAX_OSC_NUM_BYTES => {
-                    self.num.push(b);
-                    ScanState::OscNum
-                }
-                _ => ScanState::Ground,
-            },
-            ScanState::Body => match b {
-                0x07 => {
-                    self.finish(updates);
-                    ScanState::Ground
-                }
-                0x1b => ScanState::EscBody,
-                _ => {
-                    // 超限：停止缓冲，继续消费到终止符后整条丢弃
-                    if self.body.len() <= MAX_SEQUENCE_BYTES {
-                        self.body.push(b);
-                    }
-                    ScanState::Body
-                }
-            },
-            ScanState::Osc94Body => match b {
-                0x07 => {
-                    self.finish_osc94(updates);
-                    ScanState::Ground
-                }
-                0x1b => ScanState::EscOsc94,
-                _ => {
-                    if self.osc94_body.len() <= MAX_OSC94_BYTES {
-                        self.osc94_body.push(b);
-                    }
-                    ScanState::Osc94Body
-                }
-            },
-            ScanState::Bypass => match b {
-                0x07 => ScanState::Ground,
-                0x1b => ScanState::EscBypass,
-                _ => ScanState::Bypass,
-            },
-            ScanState::EscBody => {
-                if b == b'\\' {
-                    self.finish(updates);
-                    ScanState::Ground
-                } else if b == 0x1b {
-                    ScanState::EscBody // ESC ESC \ 仍是合法 ST
-                } else {
-                    // ESC 后跟其他字节：本 OSC 被中断，该 ESC 开启新序列
-                    if b == b']' {
-                        self.num.clear();
-                        ScanState::OscNum
-                    } else {
-                        ScanState::Ground
-                    }
-                }
-            }
-            ScanState::EscOsc94 => {
-                if b == b'\\' {
-                    self.finish_osc94(updates);
-                    ScanState::Ground
-                } else if b == 0x1b {
-                    ScanState::EscOsc94
-                } else if b == b']' {
-                    self.num.clear();
-                    ScanState::OscNum
-                } else {
-                    ScanState::Ground
-                }
-            }
-            ScanState::EscBypass => {
-                if b == b'\\' {
-                    ScanState::Ground
-                } else if b == 0x1b {
-                    ScanState::EscBypass
-                } else if b == b']' {
-                    self.num.clear();
-                    ScanState::OscNum
-                } else {
-                    ScanState::Ground
-                }
-            }
+            // 其余各态逐字节规则较多，各自成表，`step` 只留状态跳转骨架
+            ScanState::OscNum => self.step_num(b),
+            ScanState::Body => self.step_body(b, updates),
+            ScanState::Osc94Body => self.step_osc94_body(b, updates),
+            ScanState::Bypass => self.step_bypass(b),
+            ScanState::EscBody => self.step_esc_body(b, updates),
+            ScanState::EscOsc94 => self.step_esc_osc94(b, updates),
+            ScanState::EscBypass => self.step_esc_bypass(b),
         };
+    }
+
+    /// `OscNum`：识别 `7501`/`9` 并转入对应 body 态。
+    fn step_num(&mut self, b: u8) -> ScanState {
+        match b {
+            b';' => {
+                if self.num.as_slice() == b"7501" {
+                    self.body.clear();
+                    ScanState::Body
+                } else if self.num.as_slice() == b"9" {
+                    self.osc94_body.clear();
+                    ScanState::Osc94Body
+                } else {
+                    ScanState::Bypass
+                }
+            }
+            0x07 | 0x1b => ScanState::Ground, // 编号后直接终止/中断，无 body
+            _ if b.is_ascii_digit() && self.num.len() < MAX_OSC_NUM_BYTES => {
+                self.num.push(b);
+                ScanState::OscNum
+            }
+            _ => ScanState::Ground,
+        }
+    }
+
+    /// `Body`：吞咽 7501 body 字节，超限后停止缓冲但继续消费。
+    fn step_body(&mut self, b: u8, updates: &mut Vec<StatusUpdate>) -> ScanState {
+        match b {
+            0x07 => {
+                self.finish(updates);
+                ScanState::Ground
+            }
+            0x1b => ScanState::EscBody,
+            _ => {
+                // 超限：停止缓冲，继续消费到终止符后整条丢弃
+                if self.body.len() <= MAX_SEQUENCE_BYTES {
+                    self.body.push(b);
+                }
+                ScanState::Body
+            }
+        }
+    }
+
+    /// `Osc94Body`：吞咽 `9;4` 后缀字节。
+    fn step_osc94_body(&mut self, b: u8, updates: &mut Vec<StatusUpdate>) -> ScanState {
+        match b {
+            0x07 => {
+                self.finish_osc94(updates);
+                ScanState::Ground
+            }
+            0x1b => ScanState::EscOsc94,
+            _ => {
+                if self.osc94_body.len() <= MAX_OSC94_BYTES {
+                    self.osc94_body.push(b);
+                }
+                ScanState::Osc94Body
+            }
+        }
+    }
+
+    /// `Bypass`：其他 OSC，只在终止符或 `ESC ]` 时离开。
+    fn step_bypass(&mut self, b: u8) -> ScanState {
+        match b {
+            0x07 => ScanState::Ground,
+            0x1b => ScanState::EscBypass,
+            _ => ScanState::Bypass,
+        }
+    }
+
+    /// `EscBody`：body 内的 `ESC` 等待 ST。
+    fn step_esc_body(&mut self, b: u8, updates: &mut Vec<StatusUpdate>) -> ScanState {
+        if b == b'\\' {
+            self.finish(updates);
+            ScanState::Ground
+        } else if b == 0x1b {
+            ScanState::EscBody // ESC ESC \ 仍是合法 ST
+        } else {
+            // ESC 后跟其他字节：本 OSC 被中断，该 ESC 开启新序列
+            if b == b']' {
+                self.num.clear();
+                ScanState::OscNum
+            } else {
+                ScanState::Ground
+            }
+        }
+    }
+
+    /// `EscOsc94`：`9;4` 后缀内的 `ESC` 等待 ST。
+    fn step_esc_osc94(&mut self, b: u8, updates: &mut Vec<StatusUpdate>) -> ScanState {
+        if b == b'\\' {
+            self.finish_osc94(updates);
+            ScanState::Ground
+        } else if b == 0x1b {
+            ScanState::EscOsc94
+        } else if b == b']' {
+            self.num.clear();
+            ScanState::OscNum
+        } else {
+            ScanState::Ground
+        }
+    }
+
+    /// `EscBypass`：被跳过 OSC 内的 `ESC` 等待 ST。
+    fn step_esc_bypass(&mut self, b: u8) -> ScanState {
+        if b == b'\\' {
+            ScanState::Ground
+        } else if b == 0x1b {
+            ScanState::EscBypass
+        } else if b == b']' {
+            self.num.clear();
+            ScanState::OscNum
+        } else {
+            ScanState::Ground
+        }
     }
 
     /// 终止符到达：解析缓冲的 body（超限丢弃）。

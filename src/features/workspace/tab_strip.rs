@@ -249,26 +249,10 @@ fn render_tab_entry(
     // tooltip：hover 卡全量字段优先，退回 `状态名[: msg]`
     let tooltip = program_status_hover_card(&program_status)
         .or_else(|| program_status_tooltip(&program_status));
-    let badge = program_status_badge_icon(&program_status);
-    let leading = badge
-        .map(|icon| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(icons::icon(icon, 8.).text_color(theme::muted_text()))
-                .into_any_element()
-        })
-        .or_else(|| {
-            has_default_command.then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(icons::icon(icons::IconName::Play, 8.).text_color(theme::muted_text()))
-                    .into_any_element()
-            })
-        });
+    let leading = tab_entry_leading(
+        program_status_badge_icon(&program_status),
+        has_default_command,
+    );
     render_tab_chip(
         cx,
         ("tab-container", tab_id.0),
@@ -300,6 +284,32 @@ fn render_tab_entry(
         },
         tab_id,
     )
+}
+
+/// tab 前缀图标：状态徽标优先，否则回退到默认命令的播放图标。
+fn tab_entry_leading(
+    badge: Option<icons::IconName>,
+    has_default_command: bool,
+) -> Option<AnyElement> {
+    badge
+        .map(|icon| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(icons::icon(icon, 8.).text_color(theme::muted_text()))
+                .into_any_element()
+        })
+        .or_else(|| {
+            has_default_command.then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(icons::icon(icons::IconName::Play, 8.).text_color(theme::muted_text()))
+                    .into_any_element()
+            })
+        })
 }
 
 pub(super) fn render_tab_strip(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {

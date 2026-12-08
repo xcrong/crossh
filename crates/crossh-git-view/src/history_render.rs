@@ -7,6 +7,7 @@ use gpui::{
     prelude::FluentBuilder, px, uniform_list,
 };
 
+use crossh_core::git::FileDiff;
 use crossh_core::git_history::{CommitDetail, CommitFileChange, HistoryRef, HistoryRefKind};
 use crossh_core::git_history_graph::{HistoryGraphEdge, HistoryGraphRow};
 use crossh_core::i18n;
@@ -659,84 +660,97 @@ impl GitWindow {
             }
             Some(HistoryFileDiffState::Ready(Some(file_diff))) => {
                 if self.diff_wrap {
-                    let rows = file_diff
-                        .lines
-                        .iter()
-                        .map(|line| render_diff_line(line, px(0.), None, true))
-                        .collect::<Vec<_>>();
-                    return scroll_y(&self.history_file_wrap_scroll)
-                        .id("git-commit-file-diff-wrap")
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_y_scroll()
-                        .overflow_x_hidden()
-                        .font_family("Lilex")
-                        .child(div().flex().flex_col().children(rows))
-                        .into_any_element();
+                    return self.render_diff_wrap(file_diff);
                 }
-                let content_width = diff_content_width(file_diff);
-                let commit_id = detail.summary.id.clone();
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        uniform_list(
-                            "git-commit-file-diff",
-                            file_diff.lines.len(),
-                            cx.processor(
-                                move |this, range: std::ops::Range<usize>, _window, _cx| match this
-                                    .session
-                                    .history
-                                    .file_diffs
-                                    .get(&path)
-                                {
-                                    Some(HistoryFileDiffState::Ready(Some(file_diff)))
-                                        if this.session.history.selected.as_deref()
-                                            == Some(commit_id.as_str())
-                                            && this.session.history.selected_file.as_deref()
-                                                == Some(path.as_str()) =>
-                                    {
-                                        file_diff.lines[range]
-                                            .iter()
-                                            .map(|line| {
-                                                render_diff_line(line, content_width, None, false)
-                                            })
-                                            .collect::<Vec<_>>()
-                                    }
-                                    _ => Vec::new(),
-                                },
-                            ),
-                        )
-                        .track_scroll(&self.history_file_diff_scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .font_family("Lilex")
-                        .with_sizing_behavior(ListSizingBehavior::Auto)
-                        .with_horizontal_sizing_behavior(
-                            ListHorizontalSizingBehavior::Unconstrained,
-                        ),
-                    )
-                    // 常显、加粗的横向滚动条：长行只靠 Shift+滚轮发现不了。
-                    .child(
-                        div().absolute().inset_0().child(
-                            Scrollbar::horizontal(&self.history_file_diff_scroll)
-                                .id("git-commit-file-diff-scrollbar")
-                                .mode(ScrollbarMode::Always)
-                                .styles(|styles| {
-                                    styles.thumb(|thumb| thumb.width(px(6.)).bg(theme::accent()))
-                                })
-                                .viewport_from_layout(),
-                        ),
-                    )
-                    .into_any_element()
+                self.render_diff_rows(file_diff, &path, detail, cx)
             }
         }
+    }
+
+    /// 自动折行视图：每行占一行，纵向滚动。
+    fn render_diff_wrap(&self, file_diff: &FileDiff) -> AnyElement {
+        let rows = file_diff
+            .lines
+            .iter()
+            .map(|line| render_diff_line(line, px(0.), None, true))
+            .collect::<Vec<_>>();
+        scroll_y(&self.history_file_wrap_scroll)
+            .id("git-commit-file-diff-wrap")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .overflow_x_hidden()
+            .font_family("Lilex")
+            .child(div().flex().flex_col().children(rows))
+            .into_any_element()
+    }
+
+    /// 定宽视图：`uniform_list` 虚拟化，横向滚动条常显。
+    fn render_diff_rows(
+        &self,
+        file_diff: &FileDiff,
+        path: &str,
+        detail: &CommitDetail,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content_width = diff_content_width(file_diff);
+        let commit_id = detail.summary.id.clone();
+        let path = path.to_string();
+        div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(
+                uniform_list(
+                    "git-commit-file-diff",
+                    file_diff.lines.len(),
+                    cx.processor(
+                        move |this, range: std::ops::Range<usize>, _window, _cx| match this
+                            .session
+                            .history
+                            .file_diffs
+                            .get(&path)
+                        {
+                            Some(HistoryFileDiffState::Ready(Some(file_diff)))
+                                if this.session.history.selected.as_deref()
+                                    == Some(commit_id.as_str())
+                                    && this.session.history.selected_file.as_deref()
+                                        == Some(path.as_str()) =>
+                            {
+                                file_diff.lines[range]
+                                    .iter()
+                                    .map(|line| render_diff_line(line, content_width, None, false))
+                                    .collect::<Vec<_>>()
+                            }
+                            _ => Vec::new(),
+                        },
+                    ),
+                )
+                .track_scroll(&self.history_file_diff_scroll)
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .font_family("Lilex")
+                .with_sizing_behavior(ListSizingBehavior::Auto)
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained),
+            )
+            // 常显、加粗的横向滚动条：长行只靠 Shift+滚轮发现不了。
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::horizontal(&self.history_file_diff_scroll)
+                        .id("git-commit-file-diff-scrollbar")
+                        .mode(ScrollbarMode::Always)
+                        .styles(|styles| {
+                            styles.thumb(|thumb| thumb.width(px(6.)).bg(theme::accent()))
+                        })
+                        .viewport_from_layout(),
+                ),
+            )
+            .into_any_element()
     }
 }
 
