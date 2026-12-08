@@ -229,13 +229,15 @@ fn spawn_effect_runtime(
         while let Some(effect) = effects.recv().await {
             match effect {
                 Effect::Spawn { pane_id, cwd, size } => {
+                    // 面板切分走 daemon 内 spawn：基线取 daemon 自身快照，
+                    // PATH 同样经唯一来源合并（旧 `env: None` 回落语义保留）。
                     let req = CreateRequest {
                         shell: None,
                         cwd: Some(cwd.to_string_lossy().into_owned()),
                         cols: size.cols,
                         rows: size.rows,
                         command: None,
-                        env: None,
+                        env: Some(crossh_core::env::snapshot()),
                     };
                     match spawn_session(&req).await {
                         Ok(handle) => {
@@ -1143,6 +1145,8 @@ async fn spawn_session(req: &CreateRequest) -> io::Result<Handle> {
             })
             .collect(),
     };
+    // PATH 唯一真相来源：基线再与登录 shell + 回退合并，只增不减。
+    base = crossh_core::env::effective_env(&base);
     // PWD 跟随请求的 cwd（调用方 PWD 是旧的）；OLDPWD 丢弃。
     if let Some(cwd) = &cwd {
         base.insert("PWD".to_string(), cwd.to_string_lossy().into_owned());

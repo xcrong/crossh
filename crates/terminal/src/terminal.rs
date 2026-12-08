@@ -702,6 +702,10 @@ pub(crate) enum TerminalBackendEvent {
     CursorBlinkingChange,
     Wakeup,
     Bell,
+    // PTY 清理第 1 批后本地无发射侧（`ZedListener` 不产出该事件，真相源在
+    // daemon `feed`，GUI 仅经快照渲染）；为 session-daemon-protocol
+    //（`StatusUpdate`）兼容保留，非测试构建零构造，回放门测试仍覆盖。
+    #[allow(dead_code)]
     ProgramStatus(StatusUpdate),
     Exit,
     ChildExit(ExitStatus),

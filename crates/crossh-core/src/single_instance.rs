@@ -33,6 +33,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// 请求行上限（含换行）：绝对路径远小于此值，超限按拒绝处理。
 const MAX_REQUEST_BYTES: usize = 8192;
+/// 第二行 PATH 转发的读取等待：旧客户端只发一行就等回包，
+/// 短超时后按无 PATH 处理，避免按全额 `IO_TIMEOUT` 挂 2s。
+const FORWARDED_PATH_TIMEOUT: Duration = Duration::from_millis(80);
 
 /// 转发结果。
 #[derive(Debug, PartialEq, Eq)]
@@ -141,6 +144,9 @@ fn write_request(mut stream: TcpStream, request: Option<&Path>) -> std::io::Resu
         .map(|path| path.as_os_str().to_string_lossy().into_owned())
         .unwrap_or_default();
     payload.push('\n');
+    // 第二行：发送方合并后 PATH（新协议）；旧服务端只读首行，天然兼容。
+    payload.push_str(&crate::env::effective_path().to_string_lossy());
+    payload.push('\n');
     stream.write_all(payload.as_bytes())?;
     stream.flush()?;
     Ok(stream)
@@ -211,8 +217,22 @@ fn handle_connection(mut stream: TcpStream, on_request: &impl Fn(Option<PathBuf>
 }
 
 /// 读取一行请求并校验：空行表示仅聚焦；非空必须是绝对路径且仍为目录。
+/// 第二行（新客户端才有）是发送方合并后 PATH：合入本进程后再校验首行，
+/// 让常驻首实例也能找到第二实例侧的 brew 路径；旧客户端无第二行，
+/// 短超时后按无 PATH 处理，首行语义不变。
 fn read_and_validate(stream: &TcpStream) -> Result<Option<PathBuf>, String> {
     let line = read_line(stream, MAX_REQUEST_BYTES).ok_or("request read failed")?;
+    let _ = stream.set_read_timeout(Some(FORWARDED_PATH_TIMEOUT));
+    let forwarded = read_line(stream, MAX_REQUEST_BYTES);
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    if let Some(path_value) = forwarded.filter(|s| !s.is_empty()) {
+        let merged = crate::env::effective_path_for(std::ffi::OsStr::new(&path_value));
+        // SAFETY: 同进程多线程只读 PATH（子进程 spawn 时读），短暂写后即恢复一致；
+        // 转发只做合并放大，不删减已有目录。
+        unsafe {
+            std::env::set_var("PATH", merged);
+        }
+    }
     if line.is_empty() {
         return Ok(None);
     }

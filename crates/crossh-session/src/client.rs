@@ -627,15 +627,9 @@ fn client_error(payload: &[u8]) -> io::Error {
 }
 
 /// 调用方环境快照：daemon 侧以此为会话基线，而非 daemon 自身冻结的环境。
+/// PATH 经 [`crossh_core::env`] 合并（登录 shell + 回退），与编辑器侧同一来源。
 fn caller_env() -> Vec<(String, String)> {
-    std::env::vars_os()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            )
-        })
-        .collect()
+    crossh_core::env::snapshot()
 }
 
 /// `run -- <argv...>`：建裸命令会话 → 流式转发输出 → 原样返回退出码。

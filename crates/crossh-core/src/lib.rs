@@ -9,6 +9,7 @@ pub mod bin_boot;
 pub mod config;
 pub mod connection;
 pub mod editor_launcher;
+pub mod env;
 pub mod format;
 pub mod git;
 pub mod git_branch;
