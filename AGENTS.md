@@ -31,7 +31,7 @@
 - Every change under `openspec/changes/<name>/` must be reviewed before implementation. Reading the artifacts does not count as review: the verdict must be written to `openspec/changes/<name>/review.md`.
 - `review.md` records the verdict (`通过` / `带条件通过` / `不通过`), the review date, findings with file-and-line references, and the must-fix conditions for a conditional pass. Keep it in the change directory so it travels with the change into the archive.
 - A missing review, or a `不通过` verdict, blocks the apply workflow and any implementation commit for that change. A `带条件通过` only unblocks apply for the conditions it names; every condition must be closed and marked in `review.md` before archive.
-- The reviewer checks the artifacts against the real code: behavior claims must be verifiable with `rg` / `ast-grep` or a test, specs must state observable behavior instead of implementation steps, and proposal / specs / design / tasks must not restate each other.
+- The reviewer checks the artifacts against the real code: behavior claims must be verifiable with `ast-grep` / `rg` or a test (prefer `ast-grep` for structural search: outline first to narrow scope, then rules for precise search, dry-run before batch edits; fall back to `rg` only when `ast-grep` cannot express the query), specs must state observable behavior instead of implementation steps, and proposal / specs / design / tasks must not restate each other.
 
 ## Engineering Rules (derived from Zed's architecture)
 
@@ -52,7 +52,7 @@
 
 ## Size and Language Discipline
 
-- **Keep source files under 2000 lines.** `scripts/check-architecture.sh` rejects Rust files above this limit under `src/` and `crates/*/src/`. Keep any exception explicit in that script's whitelist and document why it is maintained.
+- **Keep source files under 2000 lines.** `scripts/check-architecture.sh` rejects Rust files above this limit under `src/` and `crates/*/src/`. Keep any exception explicit in that script's whitelist and document why it is maintained. When a file exceeds or approaches the limit, split it into focused modules instead of growing it; do not add new whitelist entries without product-level justification.
 - **Keep functions under 100 lines.** The macOS clippy gate runs with `-D warnings --force-warn clippy::too_many_lines`, so long functions are reported as warnings without failing the build. The 2000-line file limit above remains the hard file-size rule.
 - **Match the surrounding language.** Preserve the existing language of comments and documentation when editing a file. New documentation defaults to Chinese; `AGENTS.md` and `docs/architecture.md` remain in English.
 - **Code is the spec.** Structural decisions are enforced by crate graph + `scripts/check-architecture.sh`, not separate docs.
@@ -71,6 +71,7 @@
 
 ## Test Execution Discipline (Local Resource Saving)
 
+- Add tests only where they guard core behavior (core logic, trust boundaries, regression risks). Do not add useless tests for coverage numbers (no assertion value, duplicate coverage, decorative snapshots).
 - Avoid `cargo test --workspace` full-suite runs on the local machine by default. Full workspace tests are expensive and should be reserved for pre-release or when explicitly requested.
 - For routine changes, run targeted tests only: the crate or module directly affected (`cargo test -p <crate>`, `cargo test --lib <filter>`, or a single test binary). Choose the smallest scope that covers the changed behavior.
 - Documentation-only, formatting, or single-file mechanical refactors do not require a test run; rely on `cargo fmt --check` / `cargo clippy` / `scripts/check-architecture.sh` instead.
