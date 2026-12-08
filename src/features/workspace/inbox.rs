@@ -33,12 +33,9 @@ fn rank(state: ProgramState) -> u8 {
 pub fn inbox_entries(snapshot: &WorkspaceSnapshot) -> Vec<InboxEntry> {
     let mut out = Vec::new();
     for project in &snapshot.projects {
-        for tab in &project.tabs {
-            let title = tab
-                .title
-                .clone()
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| format!("tab {}", tab.id.0));
+        for (tab_index, tab) in project.tabs.iter().enumerate() {
+            // 标题唯一入口：与 tab 条同一 `projection::tab_title`，不留内联 fallback。
+            let title = super::projection::tab_title(tab, tab_index);
             for pane in tab.layout.leaves() {
                 let Some(status) = pane.program_status.clone() else {
                     continue;
@@ -158,5 +155,59 @@ mod tests {
         }
         let entries = inbox_entries(&snapshot);
         assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn inbox_uses_projection_title_with_app_cwd_index_fallback() {
+        // 有意收敛：与 tab 条同一 `projection::tab_title`，无标题时不再回落 `tab {id}`。
+        // 序号基为下标 +1（与 tab 条一致），tab id 只做身份，不做展示。
+        fn untitled_tab(tab_id: u64, pane_id: u64, cwd: &str, st: ProgramStatus) -> TabSnapshot {
+            let mut leaf = pane(pane_id, Some(st), false);
+            leaf.cwd = PathBuf::from(cwd);
+            TabSnapshot {
+                id: TabId(tab_id),
+                title: None,
+                default_command: None,
+                active_pane: Some(PaneId(pane_id)),
+                layout: PaneNodeSnapshot::Leaf(leaf),
+            }
+        }
+        fn working_without_app() -> ProgramStatus {
+            ProgramStatus {
+                state: ProgramState::Working,
+                app: None,
+                msg: None,
+                progress: None,
+                id: None,
+                kind: None,
+                title: None,
+                source: ProgramSource::Osc7501,
+            }
+        }
+        let snapshot = WorkspaceSnapshot {
+            revision: 7,
+            active_project: Some(ProjectId(1)),
+            projects: vec![ProjectSnapshot {
+                id: ProjectId(1),
+                root: PathBuf::from("/tmp"),
+                name: None,
+                available: true,
+                active_tab: None,
+                tabs: vec![
+                    untitled_tab(99, 11, "/tmp/a", status(ProgramState::Working, "opencode")),
+                    untitled_tab(100, 12, "/one/b", working_without_app()),
+                    untitled_tab(101, 13, "", working_without_app()),
+                ],
+            }],
+            storage_error: None,
+        };
+        let entries = inbox_entries(&snapshot);
+        assert_eq!(entries.len(), 3);
+        // 序号 0：有 7501 应用名，显示 app。
+        assert_eq!(entries[0].tab_title, "opencode");
+        // 序号 1：无应用名，回落 cwd 目录名。
+        assert_eq!(entries[1].tab_title, "b");
+        // 序号 2：无应用名且 cwd 为空，回落序号基 index+1，而非 tab id。
+        assert_eq!(entries[2].tab_title, "tab 3");
     }
 }

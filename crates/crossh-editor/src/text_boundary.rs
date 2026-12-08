@@ -1,3 +1,8 @@
+//! `Rope`/`TextView` 侧的词/行边界薄适配层（`String` 真相在 `crossh-core::text_editing`）。
+//!
+//! - 单行 `String` 口径唯一见 `core::word_range_at`/`line_bounds`，改分词只改那两处；
+//! - 本模块只把同一 `CharacterKind` 规则搬到 `char` 流上（`Rope` 无 `&str` 切片），
+//!   `TextSelector::{word,line}_range` 与 `text_selection` 共用，不合并引擎。
 use std::ops::Range;
 
 #[derive(Clone, Copy)]

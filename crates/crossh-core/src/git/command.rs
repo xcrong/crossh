@@ -4,6 +4,36 @@ use std::process::{Command, Stdio};
 
 use crate::git::GitError;
 
+/// `porcelain=v2` 状态扫描共用参数：逐文件列出未追踪（不折叠目录），`-z` 以 NUL 分隔。
+/// `git_status::inspect` 与 `git::scan::scan_changes` 共用，改口径只改一处。
+pub const PORCELAIN_STATUS_ARGS: &[&str] = &[
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "-z",
+    "--untracked-files=all",
+];
+
+/// 按 NUL 切分 git `-z` 输出：空记录由调用方过滤（rename 后的源路径以空 NUL 段呈现）。
+pub fn split_nul(output: &[u8]) -> impl Iterator<Item = &[u8]> + '_ {
+    output.split(|byte| *byte == 0)
+}
+
+/// 从第 `nth` 个分隔符后拆分记录：路径含分隔符时仍正确（只切前 N 个）。
+/// `scan` 的空格切分与 `numstat` 的 TAB 切分共用；rename 的多记录消费仍由调用方特化处理。
+pub fn split_fields(record: &[u8], sep: u8, nth: usize) -> Option<(&[u8], &[u8])> {
+    let mut seen = 0;
+    for (index, byte) in record.iter().enumerate() {
+        if *byte == sep {
+            seen += 1;
+            if seen == nth {
+                return Some((&record[..index], &record[index + 1..]));
+            }
+        }
+    }
+    None
+}
+
 /// 所有 git 调用的唯一入口：`git -C <cwd>`，Windows 上带 CREATE_NO_WINDOW，
 /// 防止 git.exe（控制台子系统）在 GUI 会话里闪出黑窗口。
 pub fn git_command(cwd: &Path) -> Command {

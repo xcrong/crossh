@@ -97,6 +97,23 @@ pub fn commit(cwd: &Path, message: &str) -> Result<(), GitError> {
     run_git(cwd, &["commit", "-m", message])
 }
 
+/// 状态栏 push/pull 的同步原语：viewer 与 workspace 共用，行为不变只收敛入口。
+/// `GitOperation::Push/Pull` 与工作区状态栏只调这里，不直调 `push`/`pull`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitSyncOperation {
+    Push,
+    Pull,
+}
+
+/// 同步操作的统一阻塞入口：viewer `run_git_blocking` 的 Push/Pull 分支与
+/// 工作区 `run_git_sync` 共用，改重试/上游口径只改 `push`/`pull` 本体。
+pub fn run_git_sync_blocking(cwd: &Path, operation: GitSyncOperation) -> Result<(), GitError> {
+    match operation {
+        GitSyncOperation::Push => push(cwd),
+        GitSyncOperation::Pull => pull(cwd),
+    }
+}
+
 /// 推送当前分支到已配置的上游；尚无上游时以 `origin` 为远程并建立跟踪。
 pub fn push(cwd: &Path) -> Result<(), GitError> {
     if has_upstream(cwd)? {

@@ -28,7 +28,9 @@ use crate::features::workspace::view::{
     render_default_command_editor, render_main, render_rename_editor, render_workspace_status_bar,
 };
 use crossh_core::editor_launcher;
-use crossh_core::git::{pull, push};
+/// 工作区侧栏/状态栏复用 core 的同步操作类型（唯一定义见 `crossh_core::git`），
+/// `view.rs` 经本模块路径引用，保持调用点不动。
+pub(crate) use crossh_core::git::{GitSyncOperation, run_git_sync_blocking};
 use crossh_core::git_remote::fetch_all_remotes;
 use crossh_core::git_status::inspect;
 use crossh_core::i18n::{self, LanguagePreference};
@@ -125,6 +127,18 @@ pub(crate) fn init(cx: &mut App) {
 const GIT_STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 /// 后台 fetch 节拍：15s 轮询 × 20 = 约 5min fetch 一次，更新 behind 计数。
 const GIT_FETCH_EVERY_TICKS: u64 = 20;
+/// 聚焦刷新合并窗口：窗口来回切换只刷一次 `RefreshAvailability`，消除 `is_dir` stat 风暴。
+pub(crate) const AVAILABILITY_REFRESH_THROTTLE: Duration = Duration::from_secs(2);
+
+/// 纯逻辑：上次刷新是否已超出合并窗口。`None`（首次聚焦）直接放行；
+/// 边界取 `>=`：恰好 2s 即放行，避免浮点/调度抖动把临界聚焦再压一个窗口。
+/// 供单测锁定节流边界（见 `should_refresh_availability_*`）。
+pub(crate) fn should_refresh_availability(
+    last: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    last.is_none_or(|last| now.duration_since(last) >= AVAILABILITY_REFRESH_THROTTLE)
+}
 
 /// 状态栏 Git 同步操作的一次进行/错误状态；按 pane 独立记录。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,12 +146,6 @@ pub(crate) struct GitSyncState {
     pub operation: GitSyncOperation,
     pub running: bool,
     pub error: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GitSyncOperation {
-    Push,
-    Pull,
 }
 
 pub struct AppShell {
@@ -192,6 +200,8 @@ pub struct AppShell {
     /// 首次 attach 成功后才允许写 settings（旧设置迁移由 daemon 负责）。
     workspace_ready: bool,
     _activation_subscription: Option<Subscription>,
+    /// 聚焦刷新的上次发送时刻：2s 内重复聚焦合并，消除 `is_dir` stat 风暴。
+    last_availability_refresh: Option<std::time::Instant>,
 }
 
 impl AppShell {
@@ -257,6 +267,7 @@ impl AppShell {
                 _workspace_connection_task: None,
                 workspace_ready: false,
                 _activation_subscription: None,
+                last_availability_refresh: None,
             }
         });
         updates.update(cx, |updates, cx| updates.start_startup_check(cx));
@@ -570,7 +581,7 @@ impl AppShell {
     }
 
     /// daemon 快照删 pane 时同步清理外壳侧的 pane 键状态，避免已删 pane 的
-    /// 同步/抓取标记泄漏（`WorkspaceState::retain_panes` 只管注册表内映射）。
+    /// 同步/抓取标记泄漏。唯一入口：生产代码只调这里，不直调 `WorkspaceState::retain_panes`。
     pub(crate) fn retain_live_panes(&mut self, live: &BTreeSet<PaneId>) {
         self.workspace.retain_panes(live);
         self.git_sync.retain(|pane_id, _| live.contains(pane_id));
@@ -744,12 +755,7 @@ impl AppShell {
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    match operation {
-                        GitSyncOperation::Push => push(&cwd),
-                        GitSyncOperation::Pull => pull(&cwd),
-                    }
-                })
+                .spawn(async move { run_git_sync_blocking(&cwd, operation) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match result {
@@ -970,6 +976,23 @@ impl AppShell {
     }
 
     /// 发送布局操作；断开期间禁用并提示重连状态。
+    /// 聚焦 2s 合并：窗口来回切换只刷一次 `RefreshAvailability`，消除 stat 风暴；
+    /// daemon 侧 `RefreshAvailability` 不推 revision（`workspace_actor.rs:307-310` 直接回包，
+    /// `reply_refresh_availability` 只重发快照；同 revision 快照见 `revision` 不变断言），
+    /// 2s 内重复聚焦无布局新信息；运行时字段变化（程序状态/cwd 可用性）仍经快照下发，
+    /// 最多延迟一个窗口，不丢信息（最小改动，不做 project_ids 增量）。
+    fn maybe_refresh_availability(&mut self, cx: &mut Context<Self>) {
+        if !self.workspace.is_connected() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if !should_refresh_availability(self.last_availability_refresh, now) {
+            return;
+        }
+        self.last_availability_refresh = Some(now);
+        self.send_workspace_op(WorkspaceOp::RefreshAvailability, cx);
+    }
+
     pub(crate) fn send_workspace_op(&mut self, op: WorkspaceOp, cx: &mut Context<Self>) {
         if !self.workspace.is_connected() {
             self.show_toast(
@@ -1073,9 +1096,7 @@ pub fn open_main_window(cx: &mut App) {
             });
             let activation = shell.update(cx, |_shell, cx| {
                 cx.observe_window_activation(window, move |shell, _window, cx| {
-                    if shell.workspace.is_connected() {
-                        shell.send_workspace_op(WorkspaceOp::RefreshAvailability, cx);
-                    }
+                    shell.maybe_refresh_availability(cx);
                 })
             });
             shell.update(cx, |shell, _| {
@@ -1094,4 +1115,34 @@ pub fn open_main_window(cx: &mut App) {
         return;
     }
     cx.activate(true);
+}
+
+#[cfg(test)]
+mod availability_tests {
+    use super::*;
+
+    #[test]
+    fn should_refresh_availability_first_focus_passes() {
+        // 首次聚焦无上次时刻，直接放行。
+        let now = std::time::Instant::now();
+        assert!(should_refresh_availability(None, now));
+    }
+
+    #[test]
+    fn should_refresh_availability_throttles_within_window() {
+        // 窗口内重复聚焦合并：2s 未满不刷，恰好 2s 与超窗放行。
+        let base = std::time::Instant::now();
+        assert!(!should_refresh_availability(
+            Some(base),
+            base + Duration::from_millis(1999)
+        ));
+        assert!(should_refresh_availability(
+            Some(base),
+            base + AVAILABILITY_REFRESH_THROTTLE
+        ));
+        assert!(should_refresh_availability(
+            Some(base),
+            base + AVAILABILITY_REFRESH_THROTTLE + Duration::from_millis(1)
+        ));
+    }
 }

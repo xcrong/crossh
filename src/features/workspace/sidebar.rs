@@ -13,11 +13,11 @@ use gpui::{
 };
 
 use crate::features::workspace::projection;
+use crate::features::workspace::projection::project_display_name;
 use crate::features::workspace::shell::AppShell;
 use crate::features::workspace::state::preferred_state;
 use crate::features::workspace::status::conn_state_dot_color;
 use crossh_core::i18n::{self};
-use crossh_core::terminal::path_display_name;
 use crossh_session::workspace::ProjectSnapshot;
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::context_menu::ShellMenuAction;
@@ -343,14 +343,6 @@ fn rail_add_menu_entries(projects: &[ProjectSnapshot]) -> Vec<MenuEntry<ShellMen
         }));
     }
     entries
-}
-
-fn project_display_name(project: &ProjectSnapshot) -> String {
-    project
-        .name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| path_display_name(&project.root))
 }
 
 fn project_label(project: &ProjectSnapshot, duplicate: bool) -> String {

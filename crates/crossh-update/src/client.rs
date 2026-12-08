@@ -146,18 +146,22 @@ fn download_client() -> Result<&'static reqwest::Client, reqwest::Error> {
 }
 
 #[cfg(feature = "network")]
-pub async fn fetch_manifest(url: &str) -> Result<UpdateManifest, UpdateError> {
-    // 加速源优先、GitHub 原站兜底；仅传输类错误触发回退/重试，
-    // 校验类错误（验签失败等）直接返回，不换通道重试。
+/// 加速源优先、GitHub 原站兜底的共用重试：仅传输类错误换通道重试，
+/// 校验类错误（验签/校验和/尺寸不可信）直接返回，不换通道。
+async fn with_accel_retry<T, F, Fut>(url: &str, mut attempt: F) -> Result<T, UpdateError>
+where
+    F: FnMut(&str) -> Fut,
+    Fut: std::future::Future<Output = Result<T, UpdateError>>,
+{
     let candidates = candidate_urls(url);
     let mut last_error = None;
-    for attempt in 0..ATTEMPTS {
-        if attempt > 0 {
-            tokio::time::sleep(RETRY_DELAY * attempt as u32).await;
+    for round in 0..ATTEMPTS {
+        if round > 0 {
+            tokio::time::sleep(RETRY_DELAY * round as u32).await;
         }
         for candidate in &candidates {
-            match fetch_manifest_once(candidate).await {
-                Ok(manifest) => return Ok(manifest),
+            match attempt(candidate).await {
+                Ok(value) => return Ok(value),
                 Err(error) if error.is_transport() => last_error = Some(error),
                 Err(error) => return Err(error),
             }
@@ -170,6 +174,29 @@ pub async fn fetch_manifest(url: &str) -> Result<UpdateManifest, UpdateError> {
         return Err(UpdateError::Disabled);
     };
     Err(error)
+}
+
+#[cfg(any(feature = "network", test))]
+/// 响应头尺寸判定：超限与声明不符走同一函数（前两层：上限 / 与 manifest 声明比对）。
+/// 落盘后实际校验只判 `SizeMismatch`（见 `DownloadVerifier::finish`），上限由
+/// `push` 逐块拦截，`finish` 不重复判 `MAX`，避免同一超限在不同层报不同变体。
+fn check_size(expected: u64, actual: u64) -> Result<(), UpdateError> {
+    if actual > MAX_DOWNLOAD_BYTES {
+        return Err(UpdateError::TooLarge);
+    }
+    if actual != expected {
+        return Err(UpdateError::SizeMismatch { expected, actual });
+    }
+    Ok(())
+}
+
+#[cfg(feature = "network")]
+pub async fn fetch_manifest(url: &str) -> Result<UpdateManifest, UpdateError> {
+    with_accel_retry(url, |candidate| {
+        let candidate = candidate.to_owned();
+        async move { fetch_manifest_once(&candidate).await }
+    })
+    .await
 }
 
 #[cfg(not(feature = "network"))]
@@ -233,39 +260,25 @@ pub async fn download_artifact_with_progress(
 
     // 加速源优先、GitHub 原站兜底；传输类错误按轮重试，
     // 校验类错误（checksum/size 不匹配等）直接返回，不换通道重试。
-    let candidates = candidate_urls(&artifact.url);
-    let mut last_error = None;
-    for attempt in 0..ATTEMPTS {
-        if attempt > 0 {
-            tokio::time::sleep(RETRY_DELAY * attempt as u32).await;
-        }
-        for url in &candidates {
-            match download_from(url, artifact, &temporary, &on_progress).await {
-                Ok(()) => {
-                    if let Err(error) = tokio::fs::rename(&temporary, &destination).await {
-                        let _ = tokio::fs::remove_file(&temporary).await;
-                        return Err(error.into());
-                    }
-                    return Ok(destination);
-                }
-                Err(error) if error.is_transport() => {
-                    let _ = tokio::fs::remove_file(&temporary).await;
-                    last_error = Some(error);
-                }
-                Err(error) => {
-                    let _ = tokio::fs::remove_file(&temporary).await;
-                    return Err(error);
-                }
+    // 只捕获共享引用（`&` 为 Copy），`async move` 每次调用复制引用，不搬走 `temporary` / `on_progress`。
+    let temporary_ref = &temporary;
+    let progress_ref = &on_progress;
+    with_accel_retry(&artifact.url, |url| {
+        let url = url.to_owned();
+        async move {
+            let result = download_from(&url, artifact, temporary_ref, progress_ref).await;
+            if result.is_err() {
+                let _ = tokio::fs::remove_file(temporary_ref).await;
             }
+            result
         }
+    })
+    .await?;
+    if let Err(error) = tokio::fs::rename(&temporary, &destination).await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(error.into());
     }
-    // 候选非空且至少跑一轮：必有传输错误兜底；panic=abort 下不用 expect，不可达则降级。
-    let Some(error) = last_error else {
-        debug_assert!(false, "update candidates must record an error");
-        log::error!("update: no transport error recorded for {}", artifact.url);
-        return Err(UpdateError::Disabled);
-    };
-    Err(error)
+    Ok(destination)
 }
 
 #[cfg(not(feature = "network"))]
@@ -291,15 +304,7 @@ async fn download_from(
     }
     validate_https_url(response.url().as_str())?;
     if let Some(size) = response.content_length() {
-        if size > MAX_DOWNLOAD_BYTES {
-            return Err(UpdateError::TooLarge);
-        }
-        if size != artifact.size {
-            return Err(UpdateError::SizeMismatch {
-                expected: artifact.size,
-                actual: size,
-            });
-        }
+        check_size(artifact.size, size)?;
     }
     write_and_verify(
         response,
@@ -369,6 +374,8 @@ impl<'a> DownloadVerifier<'a> {
     }
 
     fn finish(self) -> Result<(), UpdateError> {
+        // 落盘后只判声明一致：超限已在 `push` 逐块拦截，这里不再判 `MAX`，
+        // 否则同一超限在不同层报不同变体（`TooLarge` vs `SizeMismatch`）。
         if self.downloaded != self.expected_size {
             return Err(UpdateError::SizeMismatch {
                 expected: self.expected_size,
@@ -524,5 +531,52 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let error = client.get("http://127.0.0.1:1/").send().await.unwrap_err();
         assert!(UpdateError::from(error).is_transport());
+    }
+
+    #[test]
+    fn check_size_reports_header_layers_and_finish_stays_size_mismatch() {
+        // 三层分工：响应头走 `check_size`（上限 + 声明比对），逐块 `push` 拦上限，
+        // 落盘 `finish` 只判声明一致，避免同一超限报不同变体。
+        assert!(check_size(10, 10).is_ok());
+        assert!(matches!(
+            check_size(10, 5),
+            Err(UpdateError::SizeMismatch {
+                expected: 10,
+                actual: 5
+            })
+        ));
+        assert!(matches!(
+            check_size(10, MAX_DOWNLOAD_BYTES + 1),
+            Err(UpdateError::TooLarge)
+        ));
+        // `finish` 只判 `SizeMismatch`：短缺即声明不符，不升级为 `TooLarge`。
+        let expected = checksum(b"crossh");
+        let mut short = DownloadVerifier::new(&expected, 7);
+        short.push(b"crossh").unwrap();
+        assert!(matches!(
+            short.finish(),
+            Err(UpdateError::SizeMismatch {
+                expected: 7,
+                actual: 6
+            })
+        ));
+    }
+
+    #[cfg(feature = "network")]
+    #[test]
+    fn check_size_variants_are_not_transport() {
+        // `check_size` 两变体均为校验类错误：换通道重试无意义，直接返回。
+        let too_large = check_size(10, MAX_DOWNLOAD_BYTES + 1).unwrap_err();
+        assert!(matches!(too_large, UpdateError::TooLarge));
+        assert!(!too_large.is_transport());
+        let mismatch = check_size(10, 5).unwrap_err();
+        assert!(matches!(
+            mismatch,
+            UpdateError::SizeMismatch {
+                expected: 10,
+                actual: 5
+            }
+        ));
+        assert!(!mismatch.is_transport());
     }
 }

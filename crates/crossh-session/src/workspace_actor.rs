@@ -641,29 +641,47 @@ impl WorkspaceActor {
     }
 
     fn materialize_tab(&mut self, tab_id: TabId) {
-        let panes: Vec<PaneId> = self
-            .workspace
-            .tab(tab_id)
-            .map(|tab| tab.layout.leaves().map(|pane| pane.id).collect())
-            .unwrap_or_default();
-        for pane_id in panes {
-            self.materialize_pane(pane_id);
-        }
-    }
-
-    fn materialize_pane(&mut self, pane_id: PaneId) {
-        if self.runtime.pane_session.contains_key(&pane_id)
-            || self.runtime.starting.contains(&pane_id)
-        {
-            return;
-        }
-        let Some((project_id, _, pane)) = self.workspace.locate_pane(pane_id) else {
+        // 同 tick 复用：同一 tab 必属同一项目，项目 `is_dir` 只 stat 一次后传参复用，
+        // 与 `Workspace::snapshot` 按项目先算 `available` 再下发 pane 的做法同源，不改语义。
+        let Some(project_id) = self.workspace.tab_project(tab_id) else {
             return;
         };
         let project_available = self
             .workspace
             .project(project_id)
             .is_some_and(|project| project.root.is_dir());
+        let panes: Vec<PaneId> = self
+            .workspace
+            .tab(tab_id)
+            .map(|tab| tab.layout.leaves().map(|pane| pane.id).collect())
+            .unwrap_or_default();
+        for pane_id in panes {
+            self.materialize_pane_with(pane_id, project_available);
+        }
+    }
+
+    fn materialize_pane(&mut self, pane_id: PaneId) {
+        let Some((project_id, _, _)) = self.workspace.locate_pane(pane_id) else {
+            return;
+        };
+        let project_available = self
+            .workspace
+            .project(project_id)
+            .is_some_and(|project| project.root.is_dir());
+        self.materialize_pane_with(pane_id, project_available);
+    }
+
+    /// 物化单 pane 的实际判定：`project_available` 由调用方同 tick 预算后传入，
+    /// 与快照侧同名 `available` 参数同源；`pane.cwd.is_dir` 仍就地判断，不改语义。
+    fn materialize_pane_with(&mut self, pane_id: PaneId, project_available: bool) {
+        if self.runtime.pane_session.contains_key(&pane_id)
+            || self.runtime.starting.contains(&pane_id)
+        {
+            return;
+        }
+        let Some((_, _, pane)) = self.workspace.locate_pane(pane_id) else {
+            return;
+        };
         if !project_available || !pane.cwd.is_dir() {
             return;
         }

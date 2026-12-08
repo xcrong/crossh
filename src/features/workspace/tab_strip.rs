@@ -210,17 +210,8 @@ fn render_tab_entry(
     let state = view.map(|view| view.state(cx));
     let command_running = view.is_some_and(|view| view.is_command_running(cx));
     let local_status = view.and_then(|view| view.program_status(cx));
-    // 快照聚合优先（daemon 侧全量），本地视图兜底（本地 PTY 直连）
-    let snapshot_status = tab
-        .active_pane
-        .and_then(|pane_id| tab.layout.find_pane(pane_id))
-        .and_then(|pane| pane.program_status.clone())
-        .or_else(|| {
-            tab.layout
-                .leaves()
-                .find_map(|pane| pane.program_status.clone())
-        });
-    let program_status = snapshot_status.or(local_status);
+    // 快照优先、本地兜底：唯一入口见 `projection::resolve_program_status`。
+    let program_status = projection::resolve_program_status(tab, local_status);
     // 终端标题（OSC 0/1/2 原文）与前台命令兜底：opencode 等不发 7501 时，
     // shell marker 首词（`running_command`）优先于终端标题，终端标题拿不到
     // 或为路径形态时仍能显示 app 名，退出后随 `PromptReached` 清空回 cwd。

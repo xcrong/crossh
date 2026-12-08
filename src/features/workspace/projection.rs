@@ -6,7 +6,9 @@
 
 use std::path::Path;
 
-use crossh_core::terminal::{ProgramState, ProgramStatus, strip_shell_host_prefix};
+use crossh_core::terminal::{
+    ProgramState, ProgramStatus, path_display_name, strip_shell_host_prefix,
+};
 use crossh_session::workspace::{
     PaneId, PaneNodeSnapshot, PaneSnapshot, PaneStatus, ProjectSnapshot, TabId, TabSnapshot,
     WorkspaceSnapshot,
@@ -117,6 +119,34 @@ pub(crate) fn project_has_live_session(project: &ProjectSnapshot) -> bool {
             .leaves()
             .any(|pane| matches!(pane.status, PaneStatus::Live | PaneStatus::Starting))
     })
+}
+
+/// 项目显示名唯一入口：自定义名优先，回落为路径末段。
+/// 侧栏 / 空态 / rail 内联 fallback 已删，只调这里。
+pub(crate) fn project_display_name(project: &ProjectSnapshot) -> String {
+    project
+        .name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| path_display_name(&project.root))
+}
+
+/// 快照聚合优先、本地视图兜底的唯一入口：daemon 侧全量快照优先，
+/// 本地 PTY 直连（无快照时）兜底。`tab_strip` 只调这里，不再内联 `or`。
+pub(crate) fn resolve_program_status(
+    tab: &TabSnapshot,
+    local: Option<ProgramStatus>,
+) -> Option<ProgramStatus> {
+    let snapshot = tab
+        .active_pane
+        .and_then(|pane_id| tab.layout.find_pane(pane_id))
+        .and_then(|pane| pane.program_status.clone())
+        .or_else(|| {
+            tab.layout
+                .leaves()
+                .find_map(|pane| pane.program_status.clone())
+        });
+    snapshot.or(local)
 }
 
 /// tab 的稳定显示标题：自定义标题 > 7501 app/title（非 idle）> 前台运行命令 >
@@ -704,6 +734,34 @@ mod tests {
         assert!(!set_active_pane(&mut current, PaneId(5)));
         // 不存在的 pane 不改。
         assert!(!set_active_pane(&mut current, PaneId(99)));
+    }
+
+    #[test]
+    fn resolve_program_status_prefers_snapshot_then_local() {
+        // 快照优先、本地兜底的唯一入口：改回退顺序只改 `resolve_program_status`。
+        let snapshot_tab = tab_with_leaves(
+            pane_with_status(4, "/one/a", Some(app_status("claude"))),
+            pane(5, "/one/b"),
+            PaneId(4),
+        );
+        let local = Some(app_status("opencode"));
+        // 快照有值时本地再新也忽略。
+        assert_eq!(
+            resolve_program_status(&snapshot_tab, local.clone())
+                .as_ref()
+                .and_then(|s| s.app.clone()),
+            Some("claude".to_string())
+        );
+        // 快照无值时本地兜底。
+        let bare = tab_with_leaves(pane(4, "/one/a"), pane(5, "/one/b"), PaneId(4));
+        assert_eq!(
+            resolve_program_status(&bare, local.clone())
+                .as_ref()
+                .and_then(|s| s.app.clone()),
+            Some("opencode".to_string())
+        );
+        // 都没有时为 None（调用方回落 cwd/序号）。
+        assert!(resolve_program_status(&bare, None).is_none());
     }
 
     #[test]

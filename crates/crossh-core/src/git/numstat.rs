@@ -1,25 +1,27 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use super::command::{split_fields, split_nul};
+
 /// Parses `--numstat -z` output where each record is `added<TAB>deleted<TAB>path`
 /// and renames are encoded as an empty `path` followed by `old` and `new` NUL records.
 fn parse_numstat_entries<F>(output: &[u8], mut on_entry: F)
 where
     F: FnMut(&[u8], &[u8], &[u8], Option<&[u8]>),
 {
-    let records = output.split(|b| *b == 0).collect::<Vec<_>>();
+    let records = split_nul(output).collect::<Vec<_>>();
     let mut index = 0;
     while let Some(record) = records.get(index) {
         index += 1;
         if record.is_empty() {
             continue;
         }
-        let mut parts = record.splitn(3, |b| *b == b'\t');
-        let Some(added) = parts.next() else { continue };
-        let Some(deleted) = parts.next() else {
+        let Some((added, rest)) = split_fields(record, b'\t', 1) else {
             continue;
         };
-        let Some(path) = parts.next() else { continue };
+        let Some((deleted, path)) = split_fields(rest, b'\t', 1) else {
+            continue;
+        };
         if path.is_empty() {
             let old = records.get(index).copied();
             let new = records.get(index + 1).copied();
@@ -63,6 +65,22 @@ pub fn parse_numstat_vec(output: &[u8]) -> Vec<crate::git_history::CommitFileCha
         });
     });
     out
+}
+
+/// 已追踪 `numstat` 求和（已暂存 + 未暂存）再加未追踪文件新增行数。
+/// `scan_changes` 与 `git_status::inspect` 共用同一函数，口径只改一处。
+pub fn line_totals(
+    staged: &HashMap<Vec<u8>, (usize, usize)>,
+    working: &HashMap<Vec<u8>, (usize, usize)>,
+    untracked_insertions: usize,
+) -> (usize, usize) {
+    let mut insertions = untracked_insertions;
+    let mut deletions = 0;
+    for (_, (added, removed)) in staged.iter().chain(working.iter()) {
+        insertions += added;
+        deletions += removed;
+    }
+    (insertions, deletions)
 }
 
 pub fn parse_count(value: &[u8]) -> usize {

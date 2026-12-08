@@ -513,6 +513,10 @@ impl From<char> for CharacterKind {
 
 /// `offset` 所在词的字节区间；相邻的同类词字符 / 空白互相连接，长度不设上限
 /// （双击长 URL / token 时整段选中）。`offset` 落在文本末尾或空串时返回 `None`。
+///
+/// 单行真相：`String` 文本的词边界唯一实现见本函数；`crossh-editor` 的
+/// `Rope` 侧（`TextSelector::word_range`）与 `TextView` 选区经
+/// `text_boundary::word_range_from_chars` 薄适配，不另起口径、不合并引擎。
 pub fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
     let offset = clip_offset_left(text, offset);
     let character = text[offset..].chars().next()?;
@@ -577,6 +581,9 @@ pub fn selection_bounds(anchor: Option<usize>, cursor: usize) -> Option<(usize, 
 }
 
 /// 当前光标所在行的字节边界 `[start, end)`（不含换行符）。
+///
+/// 行真相与词真相同源：单行 `String` 侧唯一实现见本函数；`Rope` 侧行选区
+/// 走 `RopeExt::line_start/end_offset` 薄适配，不合并引擎。
 pub fn line_bounds(text: &str, cursor: usize) -> (usize, usize) {
     let cursor = clip_offset_left(text, cursor);
     let start = text[..cursor].rfind('\n').map(|idx| idx + 1).unwrap_or(0);

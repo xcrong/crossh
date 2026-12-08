@@ -146,6 +146,8 @@ impl WorkspaceState {
     }
 
     /// 移除已不在快照中的 pane 的客户端状态（视图实体由 AppShell 一并丢弃）。
+    /// 唯一入口是 `AppShell::retain_live_panes`：直接调会漏清 `git_sync`/`git_fetching`，
+    /// 生产代码禁止直调（测试除外）。
     pub(crate) fn retain_panes(&mut self, live: &BTreeSet<PaneId>) {
         self.pane_views.retain(|pane_id, _| live.contains(pane_id));
         self.pane_sessions

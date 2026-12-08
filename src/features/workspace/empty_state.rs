@@ -5,9 +5,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, transparent_black,
 };
 
+use crate::features::workspace::projection::project_display_name;
 use crate::features::workspace::shell::AppShell;
 use crossh_core::i18n;
-use crossh_core::terminal::path_display_name;
 use crossh_session::workspace::ProjectSnapshot;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{Button, ButtonSize, ButtonVariant};
@@ -142,11 +142,8 @@ fn render_continue_entry(
     project: &ProjectSnapshot,
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
-    let label = project
-        .name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| path_display_name(&project.root));
+    // 显示名唯一入口：见 `projection::project_display_name`，不留内联 fallback。
+    let label = project_display_name(project);
     let detail = project.root.to_string_lossy().into_owned();
     let project_id = project.id;
     let icon = icons::IconName::FolderOpen;

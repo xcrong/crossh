@@ -16,8 +16,8 @@ use super::session::{ChangeKey, GitOperation, GitSession, OperationState, select
 #[cfg(feature = "visual-tests")]
 use crossh_core::git::{DiffLine, DiffLineKind, FileDiff};
 use crossh_core::git::{
-    commit, diff, discard_worktree, pull, push, scan_changes, stage, stage_hunk, unstage,
-    unstage_hunk,
+    GitSyncOperation, commit, diff, discard_worktree, run_git_sync_blocking, scan_changes, stage,
+    stage_hunk, unstage, unstage_hunk,
 };
 use crossh_core::git_branch::{list_branches, switch_branch as checkout_branch};
 use crossh_core::git_conflict::{ConflictResolution, resolve_conflict};
@@ -136,8 +136,8 @@ fn run_git_blocking(
         GitOperation::StageHunk { entry, hunk_index } => stage_hunk(cwd, entry, *hunk_index),
         GitOperation::UnstageHunk { entry, hunk_index } => unstage_hunk(cwd, entry, *hunk_index),
         GitOperation::Commit(message) => commit(cwd, message),
-        GitOperation::Push => push(cwd),
-        GitOperation::Pull => pull(cwd),
+        GitOperation::Push => run_git_sync_blocking(cwd, GitSyncOperation::Push),
+        GitOperation::Pull => run_git_sync_blocking(cwd, GitSyncOperation::Pull),
         GitOperation::SwitchBranch(name) => checkout_branch(cwd, name),
         GitOperation::StashPush => push_git_stash(cwd),
         GitOperation::StashApply(selector) => apply_git_stash(cwd, selector),

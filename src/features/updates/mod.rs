@@ -8,12 +8,11 @@ use std::sync::{
 use std::time::Duration;
 
 use gpui::{Context, Task};
-use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::app::bootstrap::runtime;
 use crossh_update::{
-    DEFAULT_MANIFEST_URL, UpdateCandidate, UpdateError, UpdateTarget,
+    DEFAULT_MANIFEST_URL, UpdateCandidate, UpdateError, UpdateTarget, current_version,
     download_artifact_with_progress, fetch_manifest, spawn_updater, take_update_result,
 };
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -121,7 +120,7 @@ impl UpdateController {
             cx.notify();
             return;
         };
-        let Ok(current) = Version::parse(env!("CARGO_PKG_VERSION")) else {
+        let Ok(current) = current_version() else {
             self.status = UpdateStatus::Failed("current version is not valid semver".into());
             cx.notify();
             return;

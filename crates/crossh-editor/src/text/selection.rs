@@ -1,3 +1,7 @@
+//! `TextView` 引擎内局部词边界：与 `crate::text_boundary` 同规则（`CharacterKind`/`CharType`
+//! 覆盖的 Unicode 区间一致），此处保留独立实现、不合并引擎——`TextView` 的尾部
+//! 双击语义（`offset == len` 取末字符）与单行 `core::word_range_at`（尾部 `None`）
+//! 有意不同，统一内核只到 `word_range_from_chars` 一层，见该函数注释。
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

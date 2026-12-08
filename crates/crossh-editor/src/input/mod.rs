@@ -1,5 +1,10 @@
 //! Text input: the shared editing engine and the three states built on it.
 //!
+//! 分工（不合并引擎）：`Textarea`/`TextareaState` 是唯一可编辑入口（Note 编辑器、
+//! 搜索框经 `TextEditingState` 薄转发）；`TextView`/`TextViewState` 只做 Markdown
+//! 预览渲染（只读、可选中复制，不接受输入）。导出面按 README 仅此两者，
+//! 其余（`animation`/`number_input` 等）不对外，残留写路径经 `rg` 确认零调用后删除。
+//!
 //! Nothing here should be `pub` unless it is reachable from outside the crate.
 //! A `pub` on an item behind a private module says something the module path
 //! contradicts, and it hides the real API surface from anyone reading it.
@@ -54,6 +59,7 @@ pub(crate) fn init(cx: &mut App) {
     state::init(cx);
 }
 
+#[cfg(test)]
 pub use crate::number_input::NumberStep;
 pub use base::{InputBase, InputContextMenuCapabilities, InputStyles};
 pub use cursor::Selection;

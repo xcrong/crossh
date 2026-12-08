@@ -15,7 +15,10 @@ use self::diff::parse_diff;
 #[cfg(test)]
 use self::numstat::numstat_map;
 pub use diff::diff;
-pub use ops::{commit, discard_worktree, pull, push, stage, stage_hunk, unstage, unstage_hunk};
+pub use ops::{
+    GitSyncOperation, commit, discard_worktree, pull, push, run_git_sync_blocking, stage,
+    stage_hunk, unstage, unstage_hunk,
+};
 pub use scan::scan_changes;
 pub use types::{
     ChangeScan, ChangeStatus, DiffLine, DiffLineKind, FileChange, FileDiff, GitError,

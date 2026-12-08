@@ -45,7 +45,8 @@ impl<M: InputModeKind> InputBaseState<M> {
 
 struct TextSelector;
 impl TextSelector {
-    /// Select a line in the given text at the specified offset.
+    /// 行选区：`Rope` 薄适配（经 `line_start/end_offset`），口径与
+    /// `core::text_editing::line_bounds` 同源（不含换行符），不合并引擎.
     ///
     /// The offset is the UTF-8 offset.
     ///
@@ -59,7 +60,8 @@ impl TextSelector {
         start..end
     }
 
-    /// Select a word in the given text at the specified offset.
+    /// 词选区：`Rope` 薄适配（经 `core` 同规则的 `word_range_from_chars`），
+    /// 单行真相见 `crossh_core::text_editing::word_range_at`，不合并引擎.
     ///
     /// The offset is the UTF-8 offset.
     ///

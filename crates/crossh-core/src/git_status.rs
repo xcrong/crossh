@@ -7,8 +7,8 @@
 
 use std::path::Path;
 
-use crate::git::command::try_git_output;
-use crate::git::numstat::{numstat_map, untracked_file_insertions};
+use crate::git::command::{PORCELAIN_STATUS_ARGS, split_fields, split_nul, try_git_output};
+use crate::git::numstat::{line_totals, numstat_map, untracked_file_insertions};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitStatus {
@@ -34,57 +34,33 @@ impl GitStatus {
 }
 
 pub fn inspect(cwd: &Path) -> Option<GitStatus> {
-    let output = try_git_output(
-        cwd,
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--untracked-files=all",
-        ],
-    )?;
+    let output = try_git_output(cwd, PORCELAIN_STATUS_ARGS)?;
     let mut status = parse_status(&output)?;
     // 行数摘要：已追踪 `numstat`（已暂存 + 未暂存）+ 未追踪文件新增行；
-    // 冲突文件无行数，与 Git 窗口口径一致。
+    // 冲突文件无行数，与 Git 窗口口径一致（共用 `numstat::line_totals`）。
     // 后台刷新节拍内与 `porcelain` 一起取，不在渲染时每帧跑。
-    let (insertions, deletions) = diff_line_totals(cwd, &output);
+    let staged_counts = try_git_output(cwd, &["diff", "--cached", "--numstat", "-z"])
+        .map(|out| numstat_map(&out))
+        .unwrap_or_default();
+    let working_counts = try_git_output(cwd, &["diff", "--numstat", "-z"])
+        .map(|out| numstat_map(&out))
+        .unwrap_or_default();
+    let (insertions, deletions) = line_totals(
+        &staged_counts,
+        &working_counts,
+        untracked_insertions(cwd, &output),
+    );
     status.insertions = insertions;
     status.deletions = deletions;
     Some(status)
 }
 
-/// 已追踪 `diff --cached --numstat` 与 `diff --numstat` 求和，再加未追踪文件新增行。
-/// 任一失败按 0 计（`try_git_output` 返回 `None`），不让行数缺失拖累分支状态。
-/// ponytail: 未追踪直接读文件计行，不另起 git 进程，一次 `fs::read` 后内存计数。
-fn diff_line_totals(cwd: &Path, status_output: &[u8]) -> (usize, usize) {
-    let mut insertions = untracked_insertions(cwd, status_output);
-    let mut deletions = 0;
-    for args in [
-        &["diff", "--cached", "--numstat", "-z"][..],
-        &["diff", "--numstat", "-z"][..],
-    ] {
-        let Some(output) = try_git_output(cwd, args) else {
-            continue;
-        };
-        for (_, (added, removed)) in numstat_map(&output) {
-            insertions += added;
-            deletions += removed;
-        }
-    }
-    (insertions, deletions)
-}
-
 /// 从 `porcelain -z` 输出里取 `?` 路径，逐文件读行数求和。
 fn untracked_insertions(cwd: &Path, status_output: &[u8]) -> usize {
-    status_output
-        .split(|byte| *byte == 0)
+    split_nul(status_output)
         .filter_map(|record| {
             if record.first() == Some(&b'?') {
-                record
-                    .iter()
-                    .position(|byte| *byte == b' ')
-                    .map(|space| &record[space + 1..])
+                split_fields(record, b' ', 1).map(|(_, path)| path)
             } else {
                 None
             }
@@ -105,10 +81,7 @@ pub fn parse_status(output: &[u8]) -> Option<GitStatus> {
     let mut status = GitStatus::default();
     let mut oid = None;
 
-    for record in output
-        .split(|byte| *byte == 0)
-        .filter(|record| !record.is_empty())
-    {
+    for record in split_nul(output).filter(|record| !record.is_empty()) {
         let record = String::from_utf8_lossy(record);
         if let Some(value) = record.strip_prefix("# branch.head ") {
             if value != "(detached)" {

@@ -60,6 +60,8 @@ fn clamp_list_pane_width(width: f32) -> f32 {
 }
 
 /// 指针事件 → `TextEditingState` 的选区运算；搜索框与查找框共用。
+/// 与 `crossh-git-view` 内同名函数语义一致（Down/Drag/Up 三态），两处不合并引擎：
+/// 单行真相在 `core::text_editing`，本函数只做事件到状态机的薄转发。
 /// 返回渲染是否需要刷新。
 pub(super) fn apply_pointer_selection(
     state: &mut TextEditingState,
@@ -73,16 +75,10 @@ pub(super) fn apply_pointer_selection(
         TextPointerPhase::Up => state.pointer_up(),
     }
 }
-/// 与 `NoteStore::list` 的排序一致：pinned DESC, updated_at DESC, id DESC。
+/// 与 `NoteStore::list` 的排序一致：唯一口径见 `crossh_note::{NOTE_ORDER_BY, note_cmp}`。
 /// 就地插入新笔记时要靠它找出与库同样的位置，否则下一次刷新列表顺序会跳一下。
 fn note_precedes(a: &Note, b: &Note) -> bool {
-    match a.pinned.cmp(&b.pinned) {
-        std::cmp::Ordering::Equal => match a.updated_at.cmp(&b.updated_at) {
-            std::cmp::Ordering::Equal => a.id > b.id,
-            other => other.is_gt(),
-        },
-        other => other.is_gt(),
-    }
+    crossh_note::note_cmp(a, b).is_lt()
 }
 // 搜索防抖时长：输入停止约 200ms 后才查库（与 hover/toast 的 timer 惯例一致）。
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);

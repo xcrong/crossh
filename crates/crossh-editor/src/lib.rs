@@ -5,7 +5,9 @@
 //! `gpui-component` façade.
 
 pub mod actions;
-pub mod animation;
+// 导出面按 README 仅 `Textarea` / `TextView`（文本必需）：`animation` 是滚动条内部曲线，
+// 不对外；`number_input` 仅测试保留（`state.rs` 步进单测），生产代码不用。
+mod animation;
 #[doc(hidden)]
 pub mod async_util;
 mod auto_scroll;
@@ -14,6 +16,7 @@ mod geometry;
 mod global_state;
 mod history;
 pub mod input;
+#[cfg(test)]
 mod number_input;
 mod scrollable_mask;
 mod scrollbar;
@@ -31,6 +34,7 @@ pub use geometry::*;
 pub use global_state::{DeferredPopover, GlobalState};
 pub use history::HistoryItem;
 pub use input::{InputBase, InputStyles, Textarea};
+#[cfg(test)]
 pub use number_input::{NumberStep, StepAction, step_value};
 pub use scrollbar::{
     Scrollbar, ScrollbarAxis, ScrollbarEntrance, ScrollbarHandle, ScrollbarMode, ScrollbarMotion,

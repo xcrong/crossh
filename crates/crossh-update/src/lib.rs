@@ -20,7 +20,7 @@ pub use client::{UpdateError, download_artifact, download_artifact_with_progress
 pub use installer::{InstallerError, run_from_args, spawn_updater};
 pub use model::{
     ArtifactFormat, ManifestError, UpdateArtifact, UpdateCandidate, UpdateManifest, UpdateResult,
-    UpdateTarget, parse_manifest, take_update_result,
+    UpdateTarget, current_version, parse_manifest, take_update_result,
 };
 pub use signature::{
     DEFAULT_PUBLIC_KEY, parse_signing_key, parse_verifying_key, sign_manifest,

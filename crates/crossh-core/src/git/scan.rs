@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::git::command::git_output;
-use crate::git::numstat::{numstat_map, untracked_file_insertions};
+use crate::git::command::{PORCELAIN_STATUS_ARGS, git_output, split_fields, split_nul};
+use crate::git::numstat::{line_totals, numstat_map, untracked_file_insertions};
 use crate::git::types::{ChangeScan, ChangeStatus, FileChange, GitError};
 use crate::git_status::parse_status;
 
@@ -11,20 +11,14 @@ pub fn scan_changes(cwd: &Path) -> Result<ChangeScan, GitError> {
     let output = git_output(
         cwd,
         // 逐个列出未追踪文件（而非折叠成 `dir/`），使其真正可见。
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--untracked-files=all",
-        ],
+        PORCELAIN_STATUS_ARGS,
     )?;
     let staged_counts = numstat_map(&git_output(cwd, &["diff", "--cached", "--numstat", "-z"])?);
     let working_counts = numstat_map(&git_output(cwd, &["diff", "--numstat", "-z"])?);
 
     let mut changes = Vec::new();
     let mut untracked_insertions = 0;
-    let records = output.split(|byte| *byte == 0).collect::<Vec<_>>();
+    let records = split_nul(&output).collect::<Vec<_>>();
     let mut index = 0;
     while index < records.len() {
         let record = records[index];
@@ -43,13 +37,12 @@ pub fn scan_changes(cwd: &Path) -> Result<ChangeScan, GitError> {
                 &working_counts,
             ),
             Some(b'u') => {
-                if let Some((_, path)) = split_after_spaces(record, 10) {
+                if let Some((_, path)) = split_fields(record, b' ', 10) {
                     push_plain_change(path, ChangeStatus::Conflict, 0, &mut changes);
                 }
             }
             Some(b'?') => {
-                if let Some(space) = record.iter().position(|byte| *byte == b' ') {
-                    let raw_path = &record[space + 1..];
+                if let Some((_, raw_path)) = split_fields(record, b' ', 1) {
                     // ponytail: 未追踪无 `numstat`，直接读文件计新增行，一次 `fs::read` 不另起进程。
                     let lines = untracked_file_insertions(cwd, raw_path);
                     untracked_insertions += lines;
@@ -73,22 +66,7 @@ pub fn scan_changes(cwd: &Path) -> Result<ChangeScan, GitError> {
     Ok(ChangeScan { changes, status })
 }
 
-/// 已追踪 `numstat` 求和（已暂存 + 未暂存）再加未追踪文件新增行数。
-fn line_totals(
-    staged: &HashMap<Vec<u8>, (usize, usize)>,
-    working: &HashMap<Vec<u8>, (usize, usize)>,
-    untracked_insertions: usize,
-) -> (usize, usize) {
-    let mut insertions = untracked_insertions;
-    let mut deletions = 0;
-    for (_, (added, removed)) in staged.iter().chain(working.iter()) {
-        insertions += added;
-        deletions += removed;
-    }
-    (insertions, deletions)
-}
-
-/// 解析 porcelain v2 的 `1`/`2` 记录，并在需要时消费其后的 rename 源路径片段。
+/// 解析 porcelain v2 的 `1`/`2` 记录，并在需要时消费其后的 rename 源路径片段.
 fn parse_change_record(
     record: &[u8],
     records: &[&[u8]],
@@ -98,7 +76,7 @@ fn parse_change_record(
     working_counts: &HashMap<Vec<u8>, (usize, usize)>,
 ) {
     let field_count = if record[0] == b'2' { 9 } else { 8 };
-    let Some((prefix, raw_path)) = split_after_spaces(record, field_count) else {
+    let Some((prefix, raw_path)) = split_fields(record, b' ', field_count) else {
         return;
     };
     let mut fields = prefix.split(|byte| *byte == b' ');
@@ -157,20 +135,6 @@ fn push_plain_change(
         insertions,
         deletions: 0,
     });
-}
-
-/// 拆出 v2 状态记录的所有空白字段。
-fn split_after_spaces(record: &[u8], spaces: usize) -> Option<(&[u8], &[u8])> {
-    let mut seen = 0;
-    for (index, byte) in record.iter().enumerate() {
-        if *byte == b' ' {
-            seen += 1;
-            if seen == spaces {
-                return Some((&record[..index], &record[index + 1..]));
-            }
-        }
-    }
-    None
 }
 
 fn is_rename(status: u8) -> bool {

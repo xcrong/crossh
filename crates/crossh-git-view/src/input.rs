@@ -318,6 +318,8 @@ impl GitWindow {
 
 /// 单行输入的通用指针分发：按压 / 拖动 / 松开换算成 `TextEditingState` 的选区运算，
 /// 历史搜索与远端添加表单两字段共用。返回渲染是否需要刷新。
+/// 与 `crossh-note-view` 同名函数语义一致，单行真相在 `core::text_editing`，
+/// 两处只做事件转发、不合并引擎。
 fn apply_pointer_selection(state: &mut TextEditingState, event: &TextPointerEvent) -> bool {
     match event.phase {
         TextPointerPhase::Down => {

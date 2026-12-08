@@ -601,15 +601,67 @@ fn replace_payload_directory(staging: &Path, target: &Path) -> Result<(), Instal
         let entry = entry?;
         entries.push((entry.file_name(), entry.path(), entry.file_type()?));
     }
-    swap_install_tree(&entries, parent)
+    swap_install_tree(&entries, parent, false)
+}
+
+/// 单文件原子替换：与目录分支共用“两次 rename”模式，只是载体是 sibling 文件
+/// 而非同卷暂存目录。是否走本分支由调用方显式决定（`replace_file` 传 true，
+/// 目录载荷一律传 false），不做名猜启发式。
+fn swap_single_file(source: &Path, target: &Path) -> Result<(), InstallerError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| InstallerError::MissingPayload(target.display().to_string()))?;
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| InstallerError::MissingPayload(target.display().to_string()))?;
+    let replacement = parent.join(format!(".{name}.crossh-new"));
+    let backup = parent.join(format!(".{name}.crossh-old"));
+    if let Some(parent) = replacement.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // 跨类型残留清理：同名路径上次可能是目录分支的暂存（或反之），文件/目录各清一次。
+    let _ = fs::remove_file(&replacement);
+    let _ = fs::remove_dir_all(&replacement);
+    let _ = fs::remove_file(&backup);
+    let _ = fs::remove_dir_all(&backup);
+    fs::copy(source, &replacement)?;
+    make_executable(&replacement)?;
+    if target.exists() {
+        fs::rename(target, &backup)?;
+    }
+    if let Err(error) = fs::rename(&replacement, target) {
+        if backup.exists() {
+            let _ = fs::rename(&backup, target);
+        }
+        return Err(error.into());
+    }
+    let _ = fs::remove_file(&backup);
+    let _ = fs::remove_dir_all(&backup);
+    Ok(())
 }
 
 /// 同卷暂存整树 + 两次 rename 切换：建树失败时安装目录 untouched；第二次
 /// rename 失败时尽力把备份换回去，避免新旧混装。
+///
+/// 唯一原子原语：`replace_file`（`is_file=true`）与目录载荷（`is_file=false`）
+/// 共用，`zip`/`tar` 只差包装剥离（`find_named_path` + 快照清单），
+/// 不再各写一套 rename。单文件走文件分支（同目录 sibling 临时文件），
+/// 目录走整树分支（同卷暂存建树后两次 rename）。
 fn swap_install_tree(
     entries: &[(OsString, PathBuf, fs::FileType)],
     install: &Path,
+    is_file: bool,
 ) -> Result<(), InstallerError> {
+    if is_file {
+        // 调用方已确认单文件语义：此处只校验条目数，不再猜目标类型。
+        if entries.len() != 1 || !entries[0].2.is_file() {
+            return Err(InstallerError::MissingPayload(
+                install.display().to_string(),
+            ));
+        }
+        return swap_single_file(&entries[0].1, install);
+    }
     let grandparent = install
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -620,9 +672,12 @@ fn swap_install_tree(
         .ok_or_else(|| InstallerError::MissingPayload(install.display().to_string()))?;
     let replacement = grandparent.join(format!(".{install_name}.crossh-new"));
     let backup = grandparent.join(format!(".{install_name}.crossh-old"));
+    // 跨类型残留清理：同名路径上次可能是单文件分支的临时文件（或反之），文件/目录各清一次。
     let _ = fs::remove_dir_all(&replacement);
+    let _ = fs::remove_file(&replacement);
     let _ = fs::remove_dir_all(&backup);
-    let built = build_replacement_tree(entries, install, &replacement);
+    let _ = fs::remove_file(&backup);
+    let built = build_replacement_tree(entries, &replacement);
     if let Err(error) = built {
         let _ = fs::remove_dir_all(&replacement);
         return Err(error);
@@ -637,37 +692,20 @@ fn swap_install_tree(
         }
         return Err(error.into());
     }
-    let _ = fs::remove_dir_all(backup);
+    let _ = fs::remove_dir_all(&backup);
+    let _ = fs::remove_file(&backup);
     Ok(())
 }
 
-/// 在同卷暂存里建好完整新树：先拷旧安装（跳过历史残留的替换临时目录），
-/// 再把载荷清单逐项覆盖。目录载荷整体替换（与旧逐个 replace_directory 语义一致）。
+/// 在同卷暂存里建好完整新树：只装载荷清单，不拷旧安装（纯覆盖语义）。
+/// 载荷里删掉的文件即已下线，旧安装残留必须消失，否则删文件更新永远清不掉；
+/// 历史替换残留也不再带入新树。安装目录的原子切换仍靠外层两次 rename，
+/// 建树失败时安装目录 untouched。
 fn build_replacement_tree(
     entries: &[(OsString, PathBuf, fs::FileType)],
-    install: &Path,
     replacement: &Path,
 ) -> Result<(), InstallerError> {
     fs::create_dir_all(replacement)?;
-    if install.exists() {
-        for entry in fs::read_dir(install)? {
-            let entry = entry?;
-            let file_name = entry.file_name();
-            if is_swap_temp(&file_name) {
-                continue;
-            }
-            let source = entry.path();
-            let destination = replacement.join(&file_name);
-            if entry.file_type()?.is_dir() {
-                copy_directory(&source, &destination)?;
-            } else if entry.file_type()?.is_file() {
-                fs::copy(&source, &destination)?;
-                make_executable(&destination)?;
-            }
-            // 旧安装里的特殊文件（symlink 等）直接跳过：它们不属于载荷，
-            // 丢下也不影响新树完整性，且避免一次更新失败。
-        }
-    }
     for (file_name, source, file_type) in entries {
         let destination = replacement.join(file_name);
         if file_type.is_dir() {
@@ -692,19 +730,10 @@ fn build_replacement_tree(
     Ok(())
 }
 
-/// 识别历史替换残留的临时目录（`.<name>.crossh-new` / `.<name>.crossh-old`），
-/// 建新树时跳过，避免把垃圾带进新安装。
-fn is_swap_temp(file_name: &std::ffi::OsStr) -> bool {
-    let Some(name) = file_name.to_str() else {
-        return false;
-    };
-    name.starts_with('.') && (name.ends_with(".crossh-new") || name.ends_with(".crossh-old"))
-}
-
 /// Linux tar.gz 的顶层结构（`crossh`、`crossh-git`、`crossh-note`、
 /// `crossh-updater`、`crossh-daemon`、`resources/`、README、LICENSE）与安装目录一一对应，
 /// 见 `scripts/package-linux.sh` 的 tar.gz 小节。只换主程序会让 daemon 等附属二进制
-/// 停在旧版本、协议升级时新旧握手失败，因此与 Windows zip 一样做整树合并替换。
+/// 停在旧版本、协议升级时新旧握手失败，因此与 Windows zip 一样做整树覆盖替换。
 fn install_tar_payload(staging: &Path, target: &Path) -> Result<(), InstallerError> {
     let name = target
         .file_name()
@@ -725,7 +754,7 @@ fn install_tar_payload(staging: &Path, target: &Path) -> Result<(), InstallerErr
         let entry = entry?;
         entries.push((entry.file_name(), entry.path(), entry.file_type()?));
     }
-    swap_install_tree(&entries, install)
+    swap_install_tree(&entries, install, false)
 }
 
 fn find_named_path(root: &Path, name: impl AsRef<Path>) -> Result<PathBuf, InstallerError> {
@@ -755,64 +784,24 @@ fn find_named_path(root: &Path, name: impl AsRef<Path>) -> Result<PathBuf, Insta
 }
 
 fn replace_file(source: &Path, target: &Path) -> Result<(), InstallerError> {
-    let replacement = staging_path(target, "crossh-new")?;
-    let backup = staging_path(target, "crossh-old")?;
-    if let Some(parent) = replacement.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let _ = fs::remove_file(&replacement);
-    let _ = fs::remove_file(&backup);
-    fs::copy(source, &replacement)?;
-    make_executable(&replacement)?;
-    if target.exists() {
-        fs::rename(target, &backup)?;
-    }
-    if let Err(error) = fs::rename(&replacement, target) {
-        if backup.exists() {
-            let _ = fs::rename(&backup, target);
-        }
-        return Err(error.into());
-    }
-    let _ = fs::remove_file(backup);
-    Ok(())
+    // 单文件即单条目树：调用方显式声明文件语义，唯一原子原语走文件分支。
+    let file_type = fs::metadata(source).map(|meta| meta.file_type())?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| InstallerError::MissingPayload(target.display().to_string()))?;
+    let entries = [(name.to_os_string(), source.to_path_buf(), file_type)];
+    swap_install_tree(&entries, target, true)
 }
 
 fn replace_directory(source: &Path, target: &Path) -> Result<(), InstallerError> {
-    let replacement = staging_path(target, "crossh-new")?;
-    let backup = staging_path(target, "crossh-old")?;
-    if let Some(parent) = replacement.parent() {
-        fs::create_dir_all(parent)?;
+    // 目录即条目树：快照源目录清单后走同一原语的目录分支（纯覆盖，不合旧安装）；
+    // `zip`/`tar` 的载荷分支同理，只差包装剥离。
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        entries.push((entry.file_name(), entry.path(), entry.file_type()?));
     }
-    let _ = fs::remove_dir_all(&replacement);
-    let _ = fs::remove_dir_all(&backup);
-    copy_directory(source, &replacement)?;
-    if target.exists() {
-        fs::rename(target, &backup)?;
-    }
-    if let Err(error) = fs::rename(&replacement, target) {
-        if backup.exists() {
-            let _ = fs::rename(&backup, target);
-        }
-        return Err(error.into());
-    }
-    let _ = fs::remove_dir_all(backup);
-    Ok(())
-}
-
-/// 替换用的临时/备份路径：与目标同目录（同卷 rename 才原子生效），以 `.` 开头
-/// 并带走目标的文件名，避免和安装内容或同时替换的其他目标撞名。
-///
-/// 替换运行中的文件时（Windows 上的 `crossh-updater.exe` 替换自身）旧名可以
-/// rename 但删不掉，备份会残留；下次替换开头的清理会顺手收掉。
-fn staging_path(target: &Path, suffix: &str) -> Result<PathBuf, InstallerError> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| InstallerError::MissingPayload(target.display().to_string()))?;
-    let name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| InstallerError::MissingPayload(target.display().to_string()))?;
-    Ok(parent.join(format!(".{name}.{suffix}")))
+    swap_install_tree(&entries, target, false)
 }
 
 fn copy_directory(source: &Path, destination: &Path) -> Result<(), InstallerError> {
@@ -1409,5 +1398,89 @@ mod tests {
             !staging.join("second").exists(),
             "over-budget entry must not leave a partial file"
         );
+    }
+
+    #[test]
+    fn wholesale_removes_deleted_top_level_file() {
+        // 纯覆盖语义：载荷里删掉的顶层文件即已下线，旧安装残留必须消失。
+        let root = TestDir::new("wholesale-deleted");
+        let install = root.0.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("crossh.exe"), b"old-app").unwrap();
+        fs::write(install.join("stale-extra.exe"), b"old-stale").unwrap();
+
+        let staging = root.0.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("crossh.exe"), b"new-app").unwrap();
+
+        install_zip_payload(&staging, &install.join("crossh.exe")).unwrap();
+
+        assert_eq!(fs::read(install.join("crossh.exe")).unwrap(), b"new-app");
+        assert!(
+            !install.join("stale-extra.exe").exists(),
+            "deleted payload file must not survive as stale residue"
+        );
+    }
+
+    #[test]
+    fn wholesale_drops_directory_temp_leftovers() {
+        // 纯覆盖不拷旧安装：目录形态的历史残留也不会带入新树。
+        let root = TestDir::new("wholesale-temp-dir");
+        let install = root.0.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("crossh.exe"), b"old-app").unwrap();
+        fs::create_dir_all(install.join(".install.crossh-new")).unwrap();
+        fs::write(install.join(".install.crossh-new/junk"), b"junk").unwrap();
+
+        let staging = root.0.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("crossh.exe"), b"new-app").unwrap();
+
+        install_zip_payload(&staging, &install.join("crossh.exe")).unwrap();
+
+        assert_eq!(fs::read(install.join("crossh.exe")).unwrap(), b"new-app");
+        assert!(
+            !install.join(".install.crossh-new").exists(),
+            "directory temp leftovers must not enter the new install"
+        );
+    }
+
+    #[test]
+    fn explicit_is_file_flag_handles_cross_type_install() {
+        // 调用方显式传参：文件/目录双分支 + 跨类型残留清理。
+        let root = TestDir::new("explicit-flag");
+        // 文件→目录：目标当前是文件，目录载荷应整体替换为目录。
+        let target = root.0.join("target");
+        fs::write(&target, b"old-file").unwrap();
+        let payload_dir = root.0.join("payload-dir");
+        fs::create_dir_all(&payload_dir).unwrap();
+        fs::write(payload_dir.join("crossh.exe"), b"new-app").unwrap();
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&payload_dir).unwrap() {
+            let entry = entry.unwrap();
+            entries.push((entry.file_name(), entry.path(), entry.file_type().unwrap()));
+        }
+        swap_install_tree(&entries, &target, false).unwrap();
+        assert!(
+            target.is_dir(),
+            "directory payload must replace a file target"
+        );
+        assert_eq!(fs::read(target.join("crossh.exe")).unwrap(), b"new-app");
+
+        // 目录→文件：目标当前是目录，单文件载荷应替换为文件，且旧目录残留清掉。
+        let file_target = root.0.join("file-target");
+        fs::create_dir_all(&file_target).unwrap();
+        fs::write(file_target.join("junk"), b"junk").unwrap();
+        let source = root.0.join("source");
+        fs::write(&source, b"new-file").unwrap();
+        let file_type = fs::metadata(&source).unwrap().file_type();
+        let name = file_target.file_name().unwrap().to_os_string();
+        let file_entries = [(name, source.clone(), file_type)];
+        swap_install_tree(&file_entries, &file_target, true).unwrap();
+        assert!(
+            file_target.is_file(),
+            "single file must replace a directory target"
+        );
+        assert_eq!(fs::read(&file_target).unwrap(), b"new-file");
     }
 }

@@ -349,6 +349,12 @@ impl UpdateArtifact {
     }
 }
 
+/// 当前版本号：唯一入口，UI 只调它（`env!` 落在版本同源的本 crate，避免各处重复 parse）。
+pub fn current_version() -> Result<Version, String> {
+    Version::parse(env!("CARGO_PKG_VERSION"))
+        .map_err(|e| format!("current version is not valid semver: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

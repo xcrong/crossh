@@ -1133,8 +1133,8 @@ fn note_reload_after_search_does_not_duplicate_filtered_note(cx: &mut TestAppCon
 
 #[test]
 fn note_precedes_matches_store_list_order() {
-    // 必须与 `crates/crossh-note/src/lib.rs` 里 `NoteStore::list` 的
-    // `ORDER BY pinned DESC, updated_at DESC, id DESC` 保持一致：
+    // 唯一口径见 `crossh_note::{NOTE_ORDER_BY, note_cmp}`（`note_order_single_source_list_cmp_rank_tiebreak`
+    // 锁 SQL 与 rank tiebreak）：本单测只锁 view 侧 `note_precedes` 委托不断。
     // 就地插入的新笔记靠它找位置，排序规则一漂移，列表顺序就会跳。
     let pinned = Note {
         pinned: true,

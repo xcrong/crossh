@@ -162,10 +162,69 @@ impl TerminalSettings {
     /// separate from Zed's global so `TerminalView::from_daemon_*` can stay
     /// self-contained.
     pub fn from_crossh(crossh: &crossh_terminal::TerminalSettings) -> Self {
+        // 显式映射全部字段：新增字段必须在此补齐，否则编译失败（禁止 `..Self::default()` 静默吞掉）。
+        let base = Self::default();
         Self {
             font_size: Some(px(crossh.font_size)),
+            font_family: base.font_family,
+            font_fallbacks: base.font_fallbacks,
+            font_features: base.font_features,
+            font_weight: base.font_weight,
+            line_height: base.line_height,
+            cursor_shape: base.cursor_shape,
+            blinking: base.blinking,
+            alternate_scroll: base.alternate_scroll,
+            option_as_meta: base.option_as_meta,
+            copy_on_select: base.copy_on_select,
+            keep_selection_on_copy: base.keep_selection_on_copy,
+            open_links_in_mouse_mode: base.open_links_in_mouse_mode,
             max_scroll_history_lines: Some(crossh.scrollback),
-            ..Self::default()
+            scroll_multiplier: base.scroll_multiplier,
+            minimum_contrast: base.minimum_contrast,
+            path_hyperlink_regexes: base.path_hyperlink_regexes,
+            path_hyperlink_timeout_ms: base.path_hyperlink_timeout_ms,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_crossh_maps_font_and_scrollback_and_keeps_defaults() {
+        let crossh = crossh_terminal::TerminalSettings {
+            font_size: 18.0,
+            scrollback: 5000,
+            ..crossh_terminal::TerminalSettings::default()
+        };
+        let mapped = TerminalSettings::from_crossh(&crossh);
+        let defaults = TerminalSettings::default();
+        assert_eq!(mapped.font_size, Some(px(18.0)));
+        assert_eq!(mapped.max_scroll_history_lines, Some(5000));
+        assert_eq!(mapped.line_height, defaults.line_height);
+        assert_eq!(mapped.cursor_shape, defaults.cursor_shape);
+        assert_eq!(mapped.blinking, defaults.blinking);
+        assert_eq!(mapped.alternate_scroll, defaults.alternate_scroll);
+        assert_eq!(mapped.option_as_meta, defaults.option_as_meta);
+        assert_eq!(mapped.copy_on_select, defaults.copy_on_select);
+        assert_eq!(
+            mapped.keep_selection_on_copy,
+            defaults.keep_selection_on_copy
+        );
+        assert_eq!(
+            mapped.open_links_in_mouse_mode,
+            defaults.open_links_in_mouse_mode
+        );
+        assert_eq!(mapped.scroll_multiplier, defaults.scroll_multiplier);
+        assert_eq!(mapped.minimum_contrast, defaults.minimum_contrast);
+        assert_eq!(
+            mapped.path_hyperlink_regexes,
+            defaults.path_hyperlink_regexes
+        );
+        assert_eq!(
+            mapped.path_hyperlink_timeout_ms,
+            defaults.path_hyperlink_timeout_ms
+        );
     }
 }
