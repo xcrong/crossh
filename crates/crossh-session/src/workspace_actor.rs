@@ -1648,6 +1648,7 @@ mod tests {
 
     #[test]
     fn runtime_fields_equal_covers_program_status() {
+        // 运行时相等是信任边界：程序状态与未读位差异必须判为不等，否则快照吞更新。
         use crate::workspace::{PaneSnapshot, TermSize};
         use crossh_core::terminal::{ProgramSource, ProgramState, ProgramStatus};
         use std::path::PathBuf;

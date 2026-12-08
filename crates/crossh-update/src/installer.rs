@@ -926,15 +926,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_paths_cannot_escape_staging() {
-        assert!(is_safe_relative_path(Path::new("crossh/bin")));
-        assert!(!is_safe_relative_path(Path::new("")));
-        assert!(!is_safe_relative_path(Path::new("../crossh")));
-        assert!(!is_safe_relative_path(Path::new("/tmp/crossh")));
-    }
-
-    #[test]
-    fn valid_updater_arguments_are_parsed() {
+    fn updater_arguments_and_staging_paths_are_validated() {
         let arguments = parse_arguments(
             [
                 "--package",
@@ -955,6 +947,11 @@ mod tests {
         assert_eq!(arguments.format, ArtifactFormat::Zip);
         assert_eq!(arguments.pid, 42);
         assert_eq!(arguments.target, PathBuf::from("/tmp/crossh"));
+        // 暂存路径必须落在 staging 内：穿越与绝对路径直接拒绝。
+        assert!(is_safe_relative_path(Path::new("crossh/bin")));
+        assert!(!is_safe_relative_path(Path::new("")));
+        assert!(!is_safe_relative_path(Path::new("../crossh")));
+        assert!(!is_safe_relative_path(Path::new("/tmp/crossh")));
     }
 
     #[test]
@@ -1322,6 +1319,7 @@ mod tests {
 
     #[test]
     fn zero_budget_writes_nothing() {
+        // 零预算是信任边界：预算为 0 时不得落盘任何载荷字节，直接拒绝。
         let root = TestDir::new("budget-zero");
         let package = root.0.join("update.zip");
         create_zip(&package, "crossh", b"payload");

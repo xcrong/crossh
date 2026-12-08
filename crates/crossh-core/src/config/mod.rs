@@ -247,46 +247,27 @@ mod tests {
     }
 
     #[test]
-    fn empty_env_is_treated_as_unset() {
-        let root =
+    fn env_normalization_covers_empty_missing_absolute_and_relative() {
+        // 合并 4 个归一化单测为一张表：只留路径信任边界（词法规范化 + cwd 兜底）。
+        // 空视为未设置、缺失返回 None、绝对做词法规范化、相对按 cwd 解析。
+        let empty =
             config_root_with(Some(Path::new("/home/me")), Some(OsStr::new("")), false).unwrap();
-        assert_eq!(root, PathBuf::from("/home/me/.config/crossh"));
-    }
-
-    #[test]
-    fn missing_home_and_env_yields_none() {
+        assert_eq!(empty, PathBuf::from("/home/me/.config/crossh"));
         assert_eq!(config_root_with(None, None, false), None);
-    }
-
-    #[test]
-    fn absolute_env_is_normalized_lexically() {
-        let root = config_root_with(
-            Some(Path::new("/home/me")),
-            Some(OsStr::new("/tmp/a/../cfg")),
-            false,
-        )
-        .unwrap();
-        assert_eq!(root, PathBuf::from("/tmp/cfg"));
-        let dotted = config_root_with(
-            Some(Path::new("/home/me")),
-            Some(OsStr::new("/tmp/./cfg")),
-            false,
-        )
-        .unwrap();
-        assert_eq!(dotted, PathBuf::from("/tmp/cfg"));
-    }
-
-    #[test]
-    fn relative_env_resolves_against_cwd_to_absolute() {
-        let root = config_root_with(
+        for (raw, expected) in [("/tmp/a/../cfg", "/tmp/cfg"), ("/tmp/./cfg", "/tmp/cfg")] {
+            let root = config_root_with(Some(Path::new("/home/me")), Some(OsStr::new(raw)), false)
+                .unwrap();
+            assert_eq!(root, PathBuf::from(expected));
+        }
+        let relative = config_root_with(
             Some(Path::new("/home/me")),
             Some(OsStr::new("relative-root/../cfg")),
             false,
         )
         .unwrap();
-        assert!(root.is_absolute());
+        assert!(relative.is_absolute());
         assert_eq!(
-            root,
+            relative,
             normalize_lexically(&std::env::current_dir().unwrap().join("cfg"))
         );
     }

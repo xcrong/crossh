@@ -177,11 +177,22 @@ mod tests {
     static FILE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
     #[test]
     fn parse_roundtrip() {
-        let addr = parse_daemon_addr("1234\nabc\n").unwrap();
-        assert_eq!(addr.port, 1234);
-        assert_eq!(addr.token, "abc");
-        assert!(parse_daemon_addr("1234\n\n").is_none());
-        assert!(parse_daemon_addr("notaport\nabc\n").is_none());
+        // 端口文件解析合一：合法往返 + 空令牌/坏端口拒绝（同一信任边界）。
+        for (text, expect) in [
+            ("1234\nabc\n", Some((1234, "abc"))),
+            ("1234\n\n", None),
+            ("notaport\nabc\n", None),
+            ("", None),
+        ] {
+            match expect {
+                Some((port, token)) => {
+                    let addr = parse_daemon_addr(text).expect("valid addr");
+                    assert_eq!(addr.port, port);
+                    assert_eq!(addr.token, token);
+                }
+                None => assert!(parse_daemon_addr(text).is_none(), "input={text:?}"),
+            }
+        }
     }
 
     #[test]

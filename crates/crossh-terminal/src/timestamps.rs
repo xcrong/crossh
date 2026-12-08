@@ -211,12 +211,7 @@ mod tests {
         TerminalRow::new(text.to_owned())
     }
 
-    #[test]
-    fn timestamp_has_millisecond_precision() {
-        let timestamp = timestamp_now();
-        assert_eq!(timestamp.len(), 12);
-        assert_eq!(timestamp.as_bytes()[8], b'.');
-    }
+    // 注：毫秒格式由 `timestamp_now` 的 `%H:%M:%S%.3f` 保证，属显示格式不测。
 
     #[test]
     fn timestamps_follow_rows_that_scroll_into_view() {

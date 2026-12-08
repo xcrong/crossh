@@ -1207,7 +1207,7 @@ mod tests {
         feed
     }
 
-    /// 分段回放后跟 `ReplayEnd`，`Size` 不占 `seq`，冷却内只 nudge 一次。
+    /// 分段回放后跟 `ReplayEnd`，`Size` 不占 `seq`，冷却内只 nudge 一次（信任边界：冷却真值）。
     #[tokio::test]
     async fn segmented_replay_ends_with_replay_end_and_nudges_once() {
         let mut feed = FeedState::new();

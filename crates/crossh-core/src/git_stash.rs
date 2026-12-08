@@ -182,6 +182,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_git_directories() {
+        // 非法仓库是信任边界：非 git 目录必须直接报错，不执行 stash 命令。
         let dir = tempfile::tempdir().unwrap();
         assert!(list_stashes(dir.path()).is_err());
     }

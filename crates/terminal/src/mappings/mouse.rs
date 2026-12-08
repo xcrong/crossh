@@ -281,7 +281,25 @@ mod tests {
     use gpui::{ScrollDelta, TouchPhase, point};
 
     #[test]
+    fn scroll_report_repeats_for_both_scroll_directions() {
+        // 正负合一：同报告通道，方向只改符号（同一鼠标信任边界）。
+        for (delta, lines) in [(point(0., -1.), -3), (point(0., 1.), 3)] {
+            let scroll_event = ScrollEvent {
+                delta: ScrollDelta::Lines(delta),
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            };
+            let mode = Modes::MOUSE_MODE;
+            let reports: Vec<Vec<u8>> = scroll_report(Point::new(0, 0), lines, &scroll_event, mode)
+                .expect("mouse mode should produce a scroll report")
+                .collect();
+            assert_eq!(reports.len(), 3);
+        }
+    }
+
+    #[test]
     fn scroll_report_repeats_for_negative_scroll_lines() {
+        // 负向是信任边界：负行数必须按绝对值重复上报，不丢不溢。
         let grid_point = Point::new(0, 0);
 
         let scroll_event = ScrollEvent {
@@ -300,6 +318,7 @@ mod tests {
 
     #[test]
     fn scroll_report_repeats_for_positive_scroll_lines() {
+        // 正向对照：正行数同样按绝对值重复上报，与负向对称。
         let grid_point = Point::new(0, 0);
 
         let scroll_event = ScrollEvent {

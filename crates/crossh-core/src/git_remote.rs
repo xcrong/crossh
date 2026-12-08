@@ -173,9 +173,11 @@ mod tests {
         let output = b"origin\tgit@github.com:crossh/crossh.git (fetch)\n\
             origin\tgit@github.com:crossh/crossh.git (push)\n\
             upstream\thttps://github.com/upstream/crossh.git (fetch)\n\
-            upstream\thttps://github.com/upstream/push.git (push)\n";
+            upstream\thttps://github.com/upstream/push.git (push)\n\
+            solo\tgit@local:solo.git (fetch)\n\
+            \nmalformed-line\n";
         let remotes = parse_remotes(output).unwrap();
-        assert_eq!(remotes.len(), 2);
+        assert_eq!(remotes.len(), 3);
         assert_eq!(remotes[0].name, "origin");
         assert_eq!(
             remotes[0].fetch_url.as_deref(),
@@ -194,10 +196,16 @@ mod tests {
             remotes[1].push_url.as_deref(),
             Some("https://github.com/upstream/push.git")
         );
+        // 只有 fetch 行的远端 push 为空；空行/坏行直接跳过，空输出即空列表。
+        assert_eq!(remotes[2].name, "solo");
+        assert_eq!(remotes[2].fetch_url.as_deref(), Some("git@local:solo.git"));
+        assert_eq!(remotes[2].push_url, None);
+        assert!(parse_remotes(b"").unwrap().is_empty());
     }
 
     #[test]
     fn skips_blank_and_malformed_lines() {
+        // 远端解析是信任边界：空行与坏行必须跳过，空输出即空列表。
         let output = b"\norigin\tgit@local:repo.git (fetch)\nmalformed-line\n\n";
         let remotes = parse_remotes(output).unwrap();
         assert_eq!(remotes.len(), 1);
@@ -315,6 +323,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_git_directories() {
+        // 非法仓库是信任边界：非 git 目录必须直接报错，不执行远端命令。
         let dir = tempfile::tempdir().unwrap();
         assert!(list_remotes(dir.path()).is_err());
     }

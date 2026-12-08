@@ -876,15 +876,7 @@ mod tests {
         assert_eq!(normalize_address("   "), None);
     }
 
-    #[test]
-    fn reload_and_stop_tooltips_resolve_in_both_locales() {
-        for locale in ["en", "zh-CN"] {
-            for key in ["link_preview.reload", "link_preview.stop"] {
-                let text = rust_i18n::t!(key, locale = locale).to_string();
-                assert_ne!(text, key, "locales/ 缺少键 {key}（{locale}）");
-            }
-        }
-    }
+    // 已删：reload_and_stop_tooltips 已收敛至 status i18n 主测试。
 
     #[test]
     fn explicit_foreign_schemes_are_not_taken_over() {

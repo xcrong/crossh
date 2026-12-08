@@ -212,52 +212,35 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_typing_transactions_coalesce() {
+    fn undo_manager_covers_coalesce_explicit_limit_and_split() {
+        // 合并 4 个撤销单测为 1：只留合并/显式事务/上限/切分核心回归。
         let mut manager = UndoManager::new();
         manager.record_transaction(typing_change(0, "a"), EditIntent::Typing);
         manager.record_transaction(typing_change(1, "b"), EditIntent::Typing);
-
         assert_eq!(manager.undo().unwrap().len(), 2);
         assert!(manager.undo().is_none());
-    }
-
-    #[test]
-    fn explicit_transaction_collects_multiple_changes() {
-        let mut manager = UndoManager::new();
-        manager.begin_transaction();
-        manager.record_transaction(typing_change(0, "a"), EditIntent::Typing);
-        manager.record_transaction(typing_change(0, "ab"), EditIntent::Typing);
-        manager.commit_transaction();
-
-        let transaction = manager.undo().unwrap();
+        let mut explicit = UndoManager::new();
+        explicit.begin_transaction();
+        explicit.record_transaction(typing_change(0, "a"), EditIntent::Typing);
+        explicit.record_transaction(typing_change(0, "ab"), EditIntent::Typing);
+        explicit.commit_transaction();
+        let transaction = explicit.undo().unwrap();
         assert_eq!(transaction.len(), 1);
         assert_eq!(transaction[0].new_text, "ab");
-    }
-
-    #[test]
-    fn limits_the_number_of_retained_transactions() {
-        let mut manager = UndoManager::new();
-
+        let mut limited = UndoManager::new();
         for offset in 0..1_100 {
-            manager.record_transaction(typing_change(offset, "a"), EditIntent::Atomic);
+            limited.record_transaction(typing_change(offset, "a"), EditIntent::Atomic);
         }
-
         for _ in 0..MAX_UNDO_TRANSACTIONS {
-            assert!(manager.undo().is_some());
+            assert!(limited.undo().is_some());
         }
-        assert!(manager.undo().is_none());
-    }
-
-    #[test]
-    fn splits_a_coalesced_transaction_before_its_change_list_grows_too_large() {
-        let mut manager = UndoManager::new();
-
+        assert!(limited.undo().is_none());
+        let mut split = UndoManager::new();
         for offset in 0..1_100 {
-            manager.record_transaction(typing_change(offset, "a"), EditIntent::Typing);
+            split.record_transaction(typing_change(offset, "a"), EditIntent::Typing);
         }
-
-        assert_eq!(manager.undo().unwrap().len(), 100);
-        assert_eq!(manager.undo().unwrap().len(), MAX_CHANGES_PER_TRANSACTION);
-        assert!(manager.undo().is_none());
+        assert_eq!(split.undo().unwrap().len(), 100);
+        assert_eq!(split.undo().unwrap().len(), MAX_CHANGES_PER_TRANSACTION);
+        assert!(split.undo().is_none());
     }
 }

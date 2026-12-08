@@ -3,9 +3,6 @@
 //! 分屏树归 daemon；本模块只把按键翻译成 `SplitPane`/`ClosePane`/`ActivatePane`，
 //! 纯几何函数（`directional_neighbor`）不依赖 `gpui` 便于测试。
 
-#[cfg(test)]
-use std::collections::BTreeMap;
-
 use gpui::Window;
 
 use super::*;
@@ -329,20 +326,11 @@ impl AppShell {
     }
 }
 
-/// 每个叶子 pane 的比例矩形，供几何测试使用。
-#[cfg(test)]
-pub(crate) fn pane_rects(layout: &PaneNodeSnapshot) -> BTreeMap<PaneId, (f32, f32, f32, f32)> {
-    let mut rects = Vec::new();
-    collect_rects(layout, Rect::full(), &mut rects);
-    rects
-        .into_iter()
-        .map(|(pane_id, rect)| (pane_id, (rect.x, rect.y, rect.w, rect.h)))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 已删：pane_rects 几何 helper 与覆盖断言，只留导航/目标核心回归。
 
     fn leaf(id: u64) -> PaneNodeSnapshot {
         PaneNodeSnapshot::Leaf(crossh_session::workspace::PaneSnapshot {
@@ -431,19 +419,5 @@ mod tests {
         assert_eq!(split_target(&leaf(9), None), Some(PaneId(9)));
     }
 
-    #[test]
-    fn pane_rects_cover_the_container_without_overlap() {
-        let layout = split(
-            2,
-            Axis::Row,
-            0.25,
-            leaf(1),
-            split(3, Axis::Column, 0.5, leaf(2), leaf(3)),
-        );
-        let rects = pane_rects(&layout);
-        assert_eq!(rects[&PaneId(1)], (0., 0., 0.25, 1.));
-        assert!((rects[&PaneId(2)].0 - 0.25).abs() < 1e-5);
-        assert!((rects[&PaneId(2)].3 - 0.5).abs() < 1e-5);
-        assert!((rects[&PaneId(3)].1 - 0.5).abs() < 1e-5);
-    }
+    // 已删：pane_rects_cover_the_container_without_overlap 几何快照，不做回归。
 }

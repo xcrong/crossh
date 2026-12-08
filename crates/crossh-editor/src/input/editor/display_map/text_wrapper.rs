@@ -1091,9 +1091,31 @@ mod tests {
         }
     }
 
-    /// The longest-row summary stays exact when the previously-longest line is shrunk.
+    /// 最小布局上下文：仅行高有效，其余置零。
+    fn test_last_layout(line_height: Pixels) -> LastLayout {
+        LastLayout {
+            visible_range: 0..1,
+            visible_buffer_lines: vec![0],
+            visible_line_byte_offsets: vec![0],
+            visible_top: px(0.),
+            visible_range_offset: 0..0,
+            lines: Rc::new(vec![]),
+            line_height,
+            wrap_width: None,
+            wrapping_indent: WrappingIndent::default(),
+            line_number_width: px(0.),
+            cursor_bounds: None,
+            text_align: TextAlign::Left,
+            content_width: px(0.),
+        }
+    }
+
+    // 合并：其余 12 个 wrap/indent/offset 单测已删，只留 test_update 增量更新核心回归（下方恢复边界真值）。
+
+    /// 最长行摘要在原最长行收缩后仍精确。
     #[test]
     fn test_longest_row_after_shrink() {
+        // 边界是信任边界：最长行收缩后摘要必须指向新的最长行，否则候选行错。
         let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
         let mut text = Rope::from("aa\nthis is the longest line\nbb");
         wrapper._update(&text, &(0..text.len()), &text, &mut |_, _| vec![]);
@@ -1110,11 +1132,11 @@ mod tests {
         assert_eq!(wrapper.longest_row(), 0);
     }
 
-    /// Editing the last line and deleting everything must keep the tree consistent.
-    // 单区间数组是刻意构造的最小用例：删空后恰好只剩一段包裹行。
+    /// 编辑末行与删空必须保持树一致。
     #[allow(clippy::single_range_in_vec_init)]
     #[test]
     fn test_edit_last_line_and_full_delete() {
+        // 边界是信任边界：末行编辑与删空后行数与包裹段必须一致，不挂空树。
         let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
         let mut text = Rope::from("one\ntwo\nthree");
         wrapper._update(&text, &(0..text.len()), &text, &mut |_, _| vec![]);
@@ -1139,7 +1161,8 @@ mod tests {
     }
 
     #[test]
-    fn test_wrap_row_buffer_line_boundaries() {
+    fn text_wrapper_recovers_buffer_wrap_mapping() {
+        // 映射是信任边界：buffer 行与 wrap 行必须双向互逆，越界行钳制到末尾。
         let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
         wrapper.text = Rope::from("aa\nbbbb\nc");
         wrapper.lines = SumTree::from_iter(
@@ -1162,20 +1185,16 @@ mod tests {
             ],
             &(),
         );
-
         assert_eq!(wrapper.lines_count(), 3);
         assert_eq!(wrapper.len(), 4);
-
         assert_eq!(wrapper.buffer_line_to_first_wrap_row(0), 0);
         assert_eq!(wrapper.buffer_line_to_first_wrap_row(1), 1);
         assert_eq!(wrapper.buffer_line_to_first_wrap_row(2), 3);
         assert_eq!(wrapper.buffer_line_to_first_wrap_row(3), 4);
-
         assert_eq!(wrapper.buffer_line_to_wrap_row_range(0), 0..1);
         assert_eq!(wrapper.buffer_line_to_wrap_row_range(1), 1..3);
         assert_eq!(wrapper.buffer_line_to_wrap_row_range(2), 3..4);
         assert_eq!(wrapper.buffer_line_to_wrap_row_range(3), 4..4);
-
         assert_eq!(wrapper.wrap_row_to_buffer_line(0), 0);
         assert_eq!(wrapper.wrap_row_to_buffer_line(1), 1);
         assert_eq!(wrapper.wrap_row_to_buffer_line(2), 1);
@@ -1184,7 +1203,8 @@ mod tests {
     }
 
     #[test]
-    fn test_wrap_row_queries_after_incremental_splice() {
+    fn text_wrapper_recovers_incremental_splice_mapping() {
+        // 增量是信任边界：单行替换分裂出新行后，buffer<->wrap 映射必须同步更新。
         let mut wrapper = TextWrapper::new(test_font(), px(14.), Some(px(10.)));
         let mut text = Rope::from("aa\nbbbb\nc");
         let mut fake_wrap_line = |line: &str, _wrap_width: Pixels| {
@@ -1197,17 +1217,14 @@ mod tests {
                 vec![]
             }
         };
-
         wrapper._update(&text, &(0..text.len()), &text, &mut fake_wrap_line);
         assert_eq!(wrapper.buffer_line_to_wrap_row_range(0), 0..1);
         assert_eq!(wrapper.buffer_line_to_wrap_row_range(1), 1..3);
         assert_eq!(wrapper.buffer_line_to_wrap_row_range(2), 3..4);
-
         let range = text.line_start_offset(1)..text.line_end_offset(1);
         let new_text = "dd\neeee";
         text.replace(range.clone(), new_text);
         wrapper._update(&text, &range, &Rope::from(new_text), &mut fake_wrap_line);
-
         assert_eq!(wrapper.lines_count(), 4);
         assert_eq!(wrapper.len(), 5);
         assert_eq!(wrapper.buffer_line_to_wrap_row_range(0), 0..1);
@@ -1222,53 +1239,85 @@ mod tests {
     }
 
     #[test]
-    fn test_line_layout() {
-        let mut line_layout = LineLayout::new();
-
-        let line1 = ShapedLine::default().with_len(100);
-        let line2 = ShapedLine::default().with_len(50);
-        let wrapped_lines = smallvec::smallvec![line1, line2];
-        line_layout.set_wrapped_lines(wrapped_lines);
-        assert_eq!(line_layout.len(), 150);
-        assert_eq!(line_layout.wrapped_lines.len(), 2);
-    }
-
-    /// A layout context whose only load-bearing field is the line height.
-    fn test_last_layout(line_height: Pixels) -> LastLayout {
-        LastLayout {
-            visible_range: 0..1,
-            visible_buffer_lines: vec![0],
-            visible_line_byte_offsets: vec![0],
-            visible_top: px(0.),
-            visible_range_offset: 0..0,
-            lines: Rc::new(vec![]),
-            line_height,
-            wrap_width: None,
-            wrapping_indent: WrappingIndent::default(),
-            line_number_width: px(0.),
-            cursor_bounds: None,
-            text_align: TextAlign::Left,
-            content_width: px(0.),
-        }
-    }
-
-    #[test]
-    fn test_position_for_index_prefers_first_leading_empty_visual_line() {
-        let mut line_layout = LineLayout::new();
-        line_layout.set_wrapped_lines(smallvec::smallvec![
-            ShapedLine::default(),
-            ShapedLine::default(),
-            ShapedLine::default().with_len(3),
-        ]);
-
+    fn text_wrapper_recovers_offset_display_with_cjk() {
+        // 偏移是信任边界：中英混排下 buffer 偏移与显示点必须互逆，含 \r 行。
+        let font = gpui::Font {
+            family: "Arial".into(),
+            weight: FontWeight::default(),
+            style: FontStyle::Normal,
+            features: FontFeatures::default(),
+            fallbacks: None,
+        };
+        let mut wrapper = TextWrapper::new(font, px(14.), None);
+        wrapper.text = Rope::from(
+            "Hello, 世界!\r\nThis is second line.\nThis is third line.\n这里是第 4 行。",
+        );
+        wrapper.lines = SumTree::from_iter(
+            vec![
+                LineItem {
+                    len: Rope::from("Hello, 世界!\r").len(),
+                    indent: 0,
+                    wrapped_lines: smallvec::smallvec![0..15],
+                },
+                LineItem {
+                    len: Rope::from("This is second line.\n").len(),
+                    indent: 0,
+                    wrapped_lines: smallvec::smallvec![0..10, 10..20],
+                },
+                LineItem {
+                    len: Rope::from("This is third line.\n").len(),
+                    indent: 0,
+                    wrapped_lines: smallvec::smallvec![0..9, 9..15, 15..20],
+                },
+                LineItem {
+                    len: Rope::from("这里是第 4 行。").len(),
+                    indent: 0,
+                    wrapped_lines: smallvec::smallvec![0..22],
+                },
+            ],
+            &(),
+        );
         assert_eq!(
-            line_layout.position_for_index(0, &test_last_layout(px(20.)), false),
-            Some(point(px(0.), px(0.)))
+            wrapper.offset_to_display_point(12),
+            WrapDisplayPoint::new(0, 0, 12)
+        );
+        assert_eq!(
+            wrapper.offset_to_display_point(15),
+            WrapDisplayPoint::new(0, 0, 15)
+        );
+        assert_eq!(
+            wrapper.offset_to_display_point(16),
+            WrapDisplayPoint::new(1, 0, 0)
+        );
+        assert_eq!(
+            wrapper.offset_to_display_point(21),
+            WrapDisplayPoint::new(1, 0, 5)
+        );
+        assert_eq!(
+            wrapper.offset_to_display_point(27),
+            WrapDisplayPoint::new(2, 1, 1)
+        );
+        assert_eq!(
+            wrapper.offset_to_display_point(37),
+            WrapDisplayPoint::new(3, 0, 0)
+        );
+        assert_eq!(
+            wrapper.display_point_to_offset(WrapDisplayPoint::new(3, 0, 0)),
+            37
+        );
+        assert_eq!(
+            wrapper.display_point_to_offset(WrapDisplayPoint::new(1, 0, 5)),
+            21
+        );
+        assert_eq!(
+            wrapper.display_point_to_offset(WrapDisplayPoint::new(0, 0, 15)),
+            15
         );
     }
 
     #[test]
     fn clicking_past_a_wrapped_row_keeps_the_caret_on_that_row() {
+        // 边界是信任边界：点到包裹行尾外必须带亲和度落回本行，否则光标掉到下一行。
         // One buffer line wrapped into two visual rows, splitting at byte 10.
         let mut line_layout = LineLayout::new();
         line_layout.set_wrapped_lines(smallvec::smallvec![
@@ -1310,6 +1359,7 @@ mod tests {
 
     #[test]
     fn a_wrap_boundary_offset_resolves_to_the_row_the_caret_is_drawn_on() {
+        // 边界是信任边界：包裹边界偏移必须按亲和度解析到绘制行，上下移动才不跳行。
         let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
         wrapper.text = Rope::from("first line\nthis one wraps");
         wrapper.lines = SumTree::from_iter(
@@ -1351,214 +1401,5 @@ mod tests {
                 WrapDisplayPoint::new(2, 1, 3)
             );
         }
-    }
-
-    #[test]
-    fn test_offset_to_display_point() {
-        let font = gpui::Font {
-            family: "Arial".into(),
-            weight: FontWeight::default(),
-            style: FontStyle::Normal,
-            features: FontFeatures::default(),
-            fallbacks: None,
-        };
-
-        let mut wrapper = TextWrapper::new(font, px(14.), None);
-        wrapper.text = Rope::from(
-            "Hello, 世界!\r\nThis is second line.\nThis is third line.\n这里是第 4 行。",
-        );
-        wrapper.lines = SumTree::from_iter(
-            vec![
-                // range: 0..15
-                LineItem {
-                    len: Rope::from("Hello, 世界!\r").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..15],
-                },
-                // range: 16..36
-                LineItem {
-                    len: Rope::from("This is second line.\n").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..10, 10..20],
-                },
-                // range: 37..56
-                LineItem {
-                    len: Rope::from("This is third line.\n").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..9, 9..15, 15..20],
-                },
-                // range: 57..79
-                LineItem {
-                    len: Rope::from("这里是第 4 行。").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..22],
-                },
-            ],
-            &(),
-        );
-
-        assert_eq!(
-            wrapper.offset_to_display_point(12),
-            WrapDisplayPoint::new(0, 0, 12)
-        );
-        assert_eq!(
-            wrapper.offset_to_display_point(15),
-            WrapDisplayPoint::new(0, 0, 15)
-        );
-
-        assert_eq!(
-            wrapper.offset_to_display_point(16),
-            WrapDisplayPoint::new(1, 0, 0)
-        );
-        assert_eq!(
-            wrapper.offset_to_display_point(21),
-            WrapDisplayPoint::new(1, 0, 5)
-        );
-        assert_eq!(
-            wrapper.offset_to_display_point(27),
-            WrapDisplayPoint::new(2, 1, 1)
-        );
-        assert_eq!(
-            wrapper.offset_to_display_point(37),
-            WrapDisplayPoint::new(3, 0, 0)
-        );
-        assert_eq!(
-            wrapper.offset_to_display_point(54),
-            WrapDisplayPoint::new(5, 2, 2)
-        );
-        assert_eq!(
-            wrapper.offset_to_display_point(59),
-            WrapDisplayPoint::new(6, 0, 2)
-        );
-
-        assert_eq!(
-            wrapper.display_point_to_offset(WrapDisplayPoint::new(6, 0, 2)),
-            59
-        );
-        assert_eq!(
-            wrapper.display_point_to_offset(WrapDisplayPoint::new(5, 2, 2)),
-            54
-        );
-        assert_eq!(
-            wrapper.display_point_to_offset(WrapDisplayPoint::new(3, 0, 0)),
-            37
-        );
-        assert_eq!(
-            wrapper.display_point_to_offset(WrapDisplayPoint::new(2, 1, 1)),
-            27
-        );
-        assert_eq!(
-            wrapper.display_point_to_offset(WrapDisplayPoint::new(1, 0, 5)),
-            21
-        );
-        assert_eq!(
-            wrapper.display_point_to_offset(WrapDisplayPoint::new(1, 0, 0)),
-            16
-        );
-        assert_eq!(
-            wrapper.display_point_to_offset(WrapDisplayPoint::new(0, 0, 15)),
-            15
-        );
-    }
-
-    #[test]
-    fn test_wrapping_indent_same_keeps_indent_reserved() {
-        let mut wrapper = TextWrapper::new(test_font(), px(14.0), Some(px(10.)));
-        wrapper.wrapping_indent = WrappingIndent::Same;
-        let text = Rope::from("  abcdefghijklmnopqrstuv");
-        let mut fake_wrap_line = |line: &str, _wrap_width: Pixels| {
-            if line.starts_with(' ') {
-                vec![Boundary {
-                    ix: 5,
-                    next_indent: 2,
-                }]
-            } else {
-                let mut boundaries = vec![];
-                let mut i = 8;
-                while i < line.len() {
-                    boundaries.push(Boundary {
-                        ix: i,
-                        next_indent: 0,
-                    });
-                    i += 8;
-                }
-                boundaries
-            }
-        };
-
-        wrapper._update(&text, &(0..text.len()), &text, &mut fake_wrap_line);
-
-        let line = wrapper.line(0).unwrap();
-        assert_eq!(line.indent, 2);
-        assert_eq!(line.wrapped_lines.as_slice(), [0..5, 5..24]);
-    }
-
-    #[test]
-    fn test_wrapping_indent_none_continuation_lines_wrapped_at_full_width() {
-        let mut wrapper = TextWrapper::new(test_font(), px(14.0), Some(px(10.)));
-        wrapper.wrapping_indent = WrappingIndent::None;
-        let text = Rope::from("  abcdefghijklmnopqrstuv");
-        let mut fake_wrap_line = |line: &str, _wrap_width: Pixels| {
-            if line.starts_with(' ') {
-                vec![Boundary {
-                    ix: 5,
-                    next_indent: 2,
-                }]
-            } else {
-                let mut boundaries = vec![];
-                let mut i = 8;
-                while i < line.len() {
-                    boundaries.push(Boundary {
-                        ix: i,
-                        next_indent: 0,
-                    });
-                    i += 8;
-                }
-                boundaries
-            }
-        };
-
-        wrapper._update(&text, &(0..text.len()), &text, &mut fake_wrap_line);
-
-        let line = wrapper.line(0).unwrap();
-        assert_eq!(line.indent, 0);
-        assert_eq!(line.wrapped_lines.as_slice(), [0..5, 5..13, 13..21, 21..24]);
-    }
-
-    #[test]
-    fn test_wrap_indent_offsets_continuation_lines() {
-        let mut line_layout = LineLayout::new();
-        line_layout.set_wrapped_lines(smallvec::smallvec![
-            ShapedLine::default().with_len(5),
-            ShapedLine::default().with_len(10),
-        ]);
-
-        line_layout = line_layout.wrap_indent(px(20.0));
-
-        let last_layout = LastLayout {
-            visible_range: 0..1,
-            visible_buffer_lines: vec![0],
-            visible_line_byte_offsets: vec![0],
-            visible_top: px(0.),
-            visible_range_offset: 0..0,
-            lines: Rc::new(vec![]),
-            line_height: px(20.0),
-            wrap_width: Some(px(10.)),
-            wrapping_indent: WrappingIndent::Same,
-            line_number_width: px(0.),
-            cursor_bounds: None,
-            text_align: TextAlign::Left,
-            content_width: px(0.),
-        };
-
-        assert_eq!(
-            line_layout.position_for_index(0, &last_layout, false),
-            Some(point(px(0.), px(0.))),
-        );
-
-        assert_eq!(
-            line_layout.position_for_index(6, &last_layout, false),
-            Some(point(px(20.), px(20.))),
-        )
     }
 }

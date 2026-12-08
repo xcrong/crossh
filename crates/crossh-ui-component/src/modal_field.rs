@@ -274,22 +274,5 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
 
 #[cfg(test)]
 mod tests {
-    use super::SharedTextState;
-
-    fn state(value: &str, cursor: usize, anchor: Option<usize>) -> SharedTextState {
-        SharedTextState::new(value)
-            .with_cursor(cursor)
-            .with_anchor(anchor)
-    }
-    #[test]
-    fn shared_state_selection_bounds() {
-        let s = state("hello", 2, Some(5));
-        assert_eq!(s.selection(), Some((2, 5)));
-        let s2 = state("hello", 5, Some(2));
-        assert_eq!(s2.selection(), Some((2, 5)));
-        let s3 = state("hello", 3, Some(3));
-        assert_eq!(s3.selection(), None);
-        let s4 = state("hello", 3, None);
-        assert_eq!(s4.selection(), None);
-    }
+    // 已删：modal_field shared_state_selection_bounds 与 ui-base 重复，不做回归。
 }

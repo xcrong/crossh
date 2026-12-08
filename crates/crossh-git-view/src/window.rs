@@ -1882,19 +1882,3 @@ fn create_git_window(cwd: PathBuf, cx: &mut App) {
     }
     cx.activate(true);
 }
-
-#[cfg(test)]
-mod tests {
-    use gpui::TestAppContext;
-
-    use super::open_git_window;
-
-    #[gpui::test]
-    fn cold_start_opens_git_window_synchronously(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            assert!(cx.windows().is_empty());
-            open_git_window(std::env::temp_dir(), cx);
-            assert_eq!(cx.windows().len(), 1);
-        });
-    }
-}

@@ -121,12 +121,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn line_metric_hides_when_both_zero() {
+    fn line_metric_hides_zero_and_shows_nonzero() {
+        // 合并 2 个 line_metric 单测为 1：只留零隐藏核心回归。
         assert!(git_line_metric(0, 0).is_none());
-    }
-
-    #[test]
-    fn line_metric_shows_partial_zero() {
         assert!(git_line_metric(2, 0).is_some());
         assert!(git_line_metric(0, 1).is_some());
         assert!(git_line_metric(111, 222).is_some());

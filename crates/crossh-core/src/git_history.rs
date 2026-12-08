@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_local_and_tag_refs_for_all_history() {
+    fn lists_local_and_tag_refs_including_detached_head() {
         let dir = repository();
         write_commit(&dir, "README.md", "first\n", "first commit", None);
         run(&dir, &["branch", "feature"]);
@@ -527,14 +527,9 @@ mod tests {
             .iter()
             .any(|reference| reference.current && reference.kind == HistoryRefKind::LocalBranch));
         assert_eq!(snapshot.entries.len(), 1);
-    }
 
-    #[test]
-    fn includes_detached_head_in_history_and_refs() {
-        let dir = repository();
-        write_commit(&dir, "README.md", "first\n", "first commit", None);
+        // 分离头同样进历史与 refs：HEAD 游离时 refs 必须多一条 HEAD 记录。
         run(&dir, &["switch", "--detach", "HEAD"]);
-
         let snapshot = list_history(&dir, 10).unwrap();
 
         assert_eq!(snapshot.entries.len(), 1);

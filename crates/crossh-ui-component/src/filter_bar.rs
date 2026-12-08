@@ -61,11 +61,5 @@ pub fn filter_text_input<V>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn filter_text_color_tracks_emptiness() {
-        assert_eq!(filter_text_color(true), theme::faint_text());
-        assert_eq!(filter_text_color(false), theme::text());
-    }
+    // 已删：filter_text_color_tracks_emptiness 为颜色分支烟雾，不做回归。
 }

@@ -730,6 +730,12 @@ mod tests {
     #[test]
     fn resize_seals_segment_with_geometry() {
         let mut ring = ReplayRing::new();
+        // 空尾就地改尺寸，不产生新段（原空尾单测合入）。
+        ring.resize(size_of(100, 30));
+        assert_eq!(ring.segment_count(), 1);
+        assert_eq!(ring.size(), size_of(100, 30));
+        assert!(ring.segments().is_empty());
+        ring.resize(TermSize::default());
         ring.push(b"a");
         ring.resize(size_of(100, 30));
         ring.push(b"b");
@@ -739,12 +745,15 @@ mod tests {
         assert_eq!(segs[0].bytes, b"a");
         assert_eq!(segs[1].size, size_of(100, 30));
         assert_eq!(segs[1].bytes, b"b");
-        // 拼单流与分段一致。
+        // 拼单流与分段一致；同尺寸重复调是空操作。
         assert_eq!(ring.replay(), b"ab");
+        ring.resize(size_of(100, 30));
+        assert_eq!(ring.segments().len(), 2);
     }
 
     #[test]
     fn resize_empty_tail_updates_size_in_place() {
+        // 同尺寸语义是信任边界：空尾改尺寸不封段，同尺寸重复调是空操作。
         let mut ring = ReplayRing::new();
         // 空环封段不产生新段。
         ring.resize(size_of(100, 30));
@@ -988,7 +997,40 @@ mod tests {
     }
 
     #[test]
+    fn nudge_quiet_states_stay_silent() {
+        // 真值表合一：四位任一不满足即静默（死会话/无前台/主屏/首画仍在）。
+        let cases: [(fn(&mut RedrawNudgeInput), &str); 4] = [
+            (|i: &mut RedrawNudgeInput| i.alive = false, "死会话"),
+            (
+                |i: &mut RedrawNudgeInput| i.foreground_program = false,
+                "无前台",
+            ),
+            (|i: &mut RedrawNudgeInput| i.alt_now = false, "主屏"),
+            (|i: &mut RedrawNudgeInput| i.alt_in_ring = true, "首画仍在"),
+        ];
+        for (mutate, label) in cases {
+            let mut input = nudge_input();
+            mutate(&mut input);
+            let mut last = None;
+            assert_eq!(
+                redraw_nudge(&input, &mut last, Instant::now()),
+                None,
+                "{label}只回放"
+            );
+            assert_eq!(last, None, "未命中不碰时间");
+        }
+        // 前台探针语义（`tcgetpgrp` 失败/`None`；Windows 恒 `None`）同表。
+        assert!(!foreground_command_running(None, Some(1234)));
+        assert!(
+            !foreground_command_running(Some(100), Some(100)),
+            "前台仍是 shell"
+        );
+        assert!(foreground_command_running(Some(200), Some(100)));
+    }
+
+    #[test]
     fn nudge_dead_session_never() {
+        // 冷却真值：死会话只回放，不请重画，未命中不碰时间。
         let mut input = nudge_input();
         input.alive = false;
         let mut last = None;
@@ -998,7 +1040,7 @@ mod tests {
 
     #[test]
     fn nudge_without_foreground_never() {
-        // 前台缺失（`tcgetpgrp` 失败/`None`；Windows 探针恒 `None`）只回放，不请重画。
+        // 冷却真值：前台缺失（`tcgetpgrp` 失败/`None`；Windows 探针恒 `None`）只回放。
         assert!(!foreground_command_running(None, Some(1234)));
         assert!(
             !foreground_command_running(Some(100), Some(100)),
@@ -1014,7 +1056,7 @@ mod tests {
 
     #[test]
     fn nudge_primary_screen_never() {
-        // 主屏 shell 的回放即整屏，零打扰。
+        // 冷却真值：主屏 shell 的回放即整屏，零打扰。
         let mut input = nudge_input();
         input.alt_now = false;
         let mut last = None;
@@ -1024,7 +1066,7 @@ mod tests {
 
     #[test]
     fn nudge_first_paint_kept_never() {
-        // 首画仍在环内：回放能整屏重建，不请重画。
+        // 冷却真值：首画仍在环内，回放能整屏重建，不请重画。
         let mut input = nudge_input();
         input.alt_in_ring = true;
         let mut last = None;

@@ -1348,17 +1348,13 @@ mod tests {
     }
 
     #[test]
-    fn terminal_notifications_respect_settings_and_focus() {
+    fn terminal_notification_behavior() {
+        // 通知三连合一：设开+失焦才响、tag 按源隔离、铃声按间隔节流（同一通知边界）。
         assert!(should_show_terminal_notification(true, false));
         assert!(!should_show_terminal_notification(false, false));
         assert!(!should_show_terminal_notification(true, true));
-    }
-
-    #[test]
-    fn terminal_notification_tags_are_scoped_to_the_source_entity() {
         let source = EntityId::from(7);
         let tag = terminal_notification_tag(source);
-
         assert_eq!(tag, format!("crossh-terminal-{source}-bell"));
         assert!(terminal_notification_tag_matches(source, &tag));
         assert!(!terminal_notification_tag_matches(EntityId::from(8), &tag));
@@ -1366,10 +1362,6 @@ mod tests {
             source,
             "crossh-terminal-7-bell-42"
         ));
-    }
-
-    #[test]
-    fn terminal_bell_throttles_repeats() {
         let start = Instant::now();
         assert!(bell_interval_elapsed(None, start, BELL_SOUND_MIN_INTERVAL));
         assert!(!bell_interval_elapsed(

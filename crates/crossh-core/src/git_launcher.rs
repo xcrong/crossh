@@ -52,59 +52,46 @@ mod tests {
     use super::{GitCliCommand, git_process_command, parse_cli};
 
     #[test]
-    fn no_arguments_open_the_current_directory() {
-        assert_eq!(
-            parse_cli(std::iter::empty(), Ok(PathBuf::from("/repo"))),
-            Ok(GitCliCommand::Open(PathBuf::from("/repo")))
-        );
-    }
-
-    #[test]
-    fn help_and_invalid_arguments_are_distinct() {
-        assert_eq!(
-            parse_cli(
-                ["--help"].into_iter().map(str::to_string),
-                Ok(PathBuf::new())
+    fn parse_cli_routes_known_inputs() {
+        let current = Ok(PathBuf::from("/repo"));
+        let cases: Vec<(
+            Vec<&str>,
+            Result<PathBuf, String>,
+            Result<GitCliCommand, String>,
+        )> = vec![
+            (
+                vec![],
+                current.clone(),
+                Ok(GitCliCommand::Open(PathBuf::from("/repo"))),
             ),
-            Ok(GitCliCommand::Help)
-        );
-        assert_eq!(
-            parse_cli(
-                ["first", "second"].into_iter().map(str::to_string),
-                Ok(PathBuf::new())
+            (vec!["--help"], current.clone(), Ok(GitCliCommand::Help)),
+            (
+                vec!["first", "second"],
+                current.clone(),
+                Err("unexpected argument: first".to_string()),
             ),
-            Err("unexpected argument: first".to_string())
-        );
-    }
-
-    #[test]
-    fn one_directory_argument_is_resolved_from_the_current_directory() {
-        assert_eq!(
-            parse_cli(
-                ["other"].into_iter().map(str::to_string),
-                Ok(PathBuf::from("/repo"))
+            (
+                vec!["other"],
+                current.clone(),
+                Ok(GitCliCommand::Open(PathBuf::from("/repo/other"))),
             ),
-            Ok(GitCliCommand::Open(PathBuf::from("/repo/other")))
-        );
-    }
-
-    #[test]
-    fn absolute_directory_argument_is_preserved() {
-        assert_eq!(
-            parse_cli(
-                ["/repo/other"].into_iter().map(str::to_string),
-                Ok(PathBuf::from("/repo"))
+            (
+                vec!["/repo/other"],
+                current.clone(),
+                Ok(GitCliCommand::Open(PathBuf::from("/repo/other"))),
             ),
-            Ok(GitCliCommand::Open(PathBuf::from("/repo/other")))
-        );
-    }
-
-    #[test]
-    fn current_directory_errors_are_reported() {
-        assert_eq!(
-            parse_cli(std::iter::empty(), Err("cwd unavailable".to_string())),
-            Err("cwd unavailable".to_string())
-        );
+            (
+                vec![],
+                Err("cwd unavailable".to_string()),
+                Err("cwd unavailable".to_string()),
+            ),
+        ];
+        for (arguments, cwd, expected) in cases {
+            assert_eq!(
+                parse_cli(arguments.into_iter().map(str::to_string), cwd),
+                expected
+            );
+        }
     }
 
     #[test]

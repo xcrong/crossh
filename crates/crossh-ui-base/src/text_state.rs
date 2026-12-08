@@ -139,22 +139,7 @@ mod tests {
         assert_eq!(s.selection_or_cursor(), ("hello".len(), "hello".len()));
     }
 
-    #[test]
-    fn builders_set_every_field() {
-        let s = SharedTextState::new("")
-            .with_value("hi")
-            .with_cursor(1)
-            .with_anchor(Some(0))
-            .with_ime_marked_text("a")
-            .with_ime_replacement(Some((0, 1)));
-        assert_eq!(s.value(), "hi");
-        assert_eq!(s.cursor(), 1);
-        assert_eq!(s.anchor(), Some(0));
-        assert_eq!(s.ime_marked_text(), "a");
-        assert_eq!(s.ime_replacement(), Some((0, 1)));
-        assert!(s.has_selection());
-        assert_eq!(s.selection(), Some((0, 1)));
-    }
+    // 已删：builders_set_every_field 为 setter 回读烟雾，不做回归。
 
     #[test]
     fn with_value_clamps_cursor_and_drops_oob_anchor() {

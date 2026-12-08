@@ -186,50 +186,40 @@ mod tests {
     }
 
     #[test]
-    fn expands_down_right_by_default() {
-        let placement = place_popup(&request((10., 20.), (100., 80.), (800., 600.)));
-        assert_eq!(placement.origin(), point((10., 20.)));
-        assert!(!placement.is_above());
-        assert!(!placement.is_left());
-    }
-
-    #[test]
-    fn flips_left_on_right_overflow() {
-        let placement = place_popup(&request((750., 20.), (100., 80.), (800., 600.)));
-        assert_eq!(placement.origin(), point((650., 20.)));
-        assert!(placement.is_left());
-        assert!(!placement.is_above());
-    }
-
-    #[test]
-    fn clamps_when_flipped_origin_still_overflows() {
-        // 弹窗比视口宽：左翻后仍溢出，钳制到 margin（此处为 0）。
-        let placement = place_popup(&request((750., 20.), (900., 80.), (800., 600.)));
-        assert_eq!(placement.origin(), point((0., 20.)));
-        assert!(placement.is_left());
-    }
-
-    #[test]
-    fn flips_up_on_bottom_overflow() {
-        let placement = place_popup(&request((10., 550.), (100., 80.), (800., 600.)));
-        assert_eq!(placement.origin(), point((10., 470.)));
-        assert!(placement.is_above());
-        assert!(!placement.is_left());
-    }
-
-    #[test]
-    fn clamps_tiny_viewport_to_margin() {
-        let origin = clamp_origin(
+    fn popup_placement_covers_default_flip_clamp_and_gap() {
+        // 合并 6 个定位单测为 1 张表：只留翻转/钳制核心回归。
+        let default = place_popup(&request((10., 20.), (100., 80.), (800., 600.)));
+        assert_eq!(default.origin(), point((10., 20.)));
+        assert!(!default.is_above());
+        assert!(!default.is_left());
+        let left = place_popup(&request((750., 20.), (100., 80.), (800., 600.)));
+        assert_eq!(left.origin(), point((650., 20.)));
+        assert!(left.is_left());
+        let wide = place_popup(&request((750., 20.), (900., 80.), (800., 600.)));
+        assert_eq!(wide.origin(), point((0., 20.)));
+        let up = place_popup(&request((10., 550.), (100., 80.), (800., 600.)));
+        assert_eq!(up.origin(), point((10., 470.)));
+        assert!(up.is_above());
+        let tiny = clamp_origin(
             point((-50., 900.)),
             size(px(100.), px(80.)),
             size(px(200.), px(100.)),
             px(8.),
         );
-        assert_eq!(origin, point((8., 12.)));
+        assert_eq!(tiny, point((8., 12.)));
+        let gap = PopupRequest::new(
+            point((10., 20.)),
+            size(px(100.), px(80.)),
+            size(px(800.), px(600.)),
+        )
+        .with_gap(px(4.))
+        .with_margin(px(0.));
+        assert_eq!(place_popup(&gap).origin(), point((14., 24.)));
     }
 
     #[test]
     fn gap_offsets_default_and_flipped_origins() {
+        // 间隙是信任边界：默认与翻转原点都必须偏移 gap，否则弹窗贴边。
         let request = PopupRequest::new(
             point((10., 20.)),
             size(px(100.), px(80.)),

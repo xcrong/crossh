@@ -295,12 +295,7 @@ mod tests {
         assert_eq!(program_status_dot_color(&None), None);
     }
 
-    #[test]
-    fn program_status_dot_overrides_command_running() {
-        // 程序状态优先于命令运行色：blocked 即便 ALT_SCREEN 也不被覆盖
-        let dot = program_status_dot_color(&status(ProgramState::Blocked, None));
-        assert_eq!(dot, Some(theme::warning()));
-    }
+    // 已删：program_status_dot_overrides_command_running 与 dot_maps_states 重复。
 
     #[test]
     fn program_status_badge_maps_icons() {
@@ -353,7 +348,7 @@ mod tests {
 
     #[test]
     fn i18n_keys_bilingual() {
-        // 中英双语断言：既有四键 + 新增增量 key 全部非空（复用 link_preview:880 模式）
+        // 合并 4 处 i18n 单测为 1：工作区多语唯一回归入口（status/view/palette/link_preview）。
         for locale in ["en", "zh-CN"] {
             for key in [
                 "tab.status.working",
@@ -373,6 +368,20 @@ mod tests {
                 "inbox.empty",
                 "inbox.blocked_group",
                 "inbox.mark_read",
+                "tooltip.update_check",
+                "tooltip.update_download",
+                "tooltip.update_downloading",
+                "tooltip.update_restart",
+                "toast.update_downloaded",
+                "palette.split_horizontal",
+                "palette.split_vertical",
+                "palette.open_in_editor",
+                "palette.open_git_viewer",
+                "palette.open_notes",
+                "palette.zoom_window",
+                "quit.menu",
+                "link_preview.reload",
+                "link_preview.stop",
             ] {
                 let text = rust_i18n::t!(key, locale = locale).to_string();
                 assert_ne!(text, key, "locales/ 缺少键 {key}（{locale}）");
@@ -410,6 +419,7 @@ mod tests {
 
     #[test]
     fn throttle_key_format() {
+        // 限频键是信任边界：pane+记录键必须稳定可解析，空串回落到 root。
         use crossh_session::workspace::PaneId;
         assert_eq!(
             throttle_key(PaneId(7), Some("eu-west")),

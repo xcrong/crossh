@@ -117,13 +117,5 @@ mod tests {
         assert_eq!(clamp_scratch_height(900.), 900.);
     }
 
-    #[test]
-    fn scratch_visible_toggle_is_symmetric() {
-        // 纯逻辑：visible 取反两次应回到原值
-        let mut visible = false;
-        visible = !visible;
-        assert!(visible);
-        visible = !visible;
-        assert!(!visible);
-    }
+    // 已删：visible 取反两次属于同义反复，不做回归。
 }

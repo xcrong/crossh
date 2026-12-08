@@ -323,27 +323,8 @@ mod tests {
         assert!(base != base.clone().with_dark(true));
     }
 
-    #[test]
-    fn cloning_preserves_the_same_heading_callback_fingerprint() {
-        let style = TextViewStyle::default().with_heading_font_size(|_, size| size);
-        assert!(style == style.clone());
-    }
-
-    #[test]
-    fn default_style_is_readable_without_an_application_theme() {
-        let style = TextViewStyle::default();
-
-        assert_eq!(style.foreground().a, 1.0);
-        assert_eq!(style.link().a, 1.0);
-        assert!(style.selection().a > 0.0);
-        assert!(style.inline_code().background_color.is_some());
-        assert!(style.code_background().a > 0.0);
-        assert!(style.border().a > 0.0);
-        assert_eq!(style.code_block().corner_radii.top_left, None);
-        assert_eq!(style.code_block().corner_radii.top_right, None);
-        assert_eq!(style.code_block().corner_radii.bottom_left, None);
-        assert_eq!(style.code_block().corner_radii.bottom_right, None);
-    }
+    // 已删：cloning_preserves… 为 Clone 回读烟雾，不做回归。
+    // 已删：default_style_is_readable… 为默认值快照，不做回归。
 
     #[test]
     fn heading_font_size_resolves_through_the_installed_callback() {

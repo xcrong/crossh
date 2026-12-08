@@ -547,6 +547,7 @@ mod tests {
 
     #[test]
     fn snapshot_segments_carry_geometry() {
+        // 分段几何是信任边界：序号与单流快照一致，尺寸随段携带。
         use crate::workspace::TermSize;
         let mut feed = FeedState::new();
         feed.push(b"a");
@@ -586,6 +587,7 @@ mod tests {
 
     #[test]
     fn observer_nudge_matches_controller_without_touching_layout() {
+        // 冷却真值：observer 重连同样可触发 PTY 侧请求，且与 controller 一致。
         use std::time::Instant;
         // observer 重连同样可触发 PTY 侧请求，且与 controller 结果一致。
         for is_observer in [false, true] {
@@ -604,6 +606,7 @@ mod tests {
 
     #[test]
     fn feed_nudge_rows_one_goes_taller() {
+        // 冷却真值：单行高向上错一行，临时尺寸不进环。
         use std::time::Instant;
         let mut feed = feed_with_lost_first_paint();
         feed.resize(TermSize { cols: 80, rows: 1 });
@@ -617,6 +620,7 @@ mod tests {
 
     #[test]
     fn feed_nudge_cooldown_and_quiet_states() {
+        // 冷却真值：冷却内只请一次，过后可再请；静默态只回放。
         use crate::session::REDRAW_NUDGE_COOLDOWN;
         use std::time::{Duration, Instant};
         let mut feed = feed_with_lost_first_paint();
@@ -666,7 +670,7 @@ mod tests {
 
     #[test]
     fn detached_queries_drain_without_hang() {
-        // 脱离期查询取走即空，不堆积不 hang；有订阅留给客户端，此处只验不堆。
+        // 脱离期查询是信任边界：取走即空，不堆积不 hang。
         let mut feed = FeedState::new();
         feed.push(b"\x1b[c\x1b]11;?\x07");
         let got = feed.take_queries();

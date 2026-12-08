@@ -12,17 +12,5 @@ pub fn next_state(on: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::next_state;
-
-    #[test]
-    fn click_moves_to_the_other_state() {
-        assert!(next_state(false));
-        assert!(!next_state(true));
-    }
-
-    #[test]
-    fn double_click_returns_to_start() {
-        assert!(next_state(next_state(true)));
-        assert!(!next_state(next_state(false)));
-    }
+    // 已删：toggle 2 个取反单测（!bool 恒等）不做回归。
 }

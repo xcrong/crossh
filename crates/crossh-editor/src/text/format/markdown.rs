@@ -528,58 +528,30 @@ mod tests {
 
     #[test]
     fn test_inline_html_image_stays_as_literal_text() {
+        // 合并 2 个 img 字面量单测为 1：HTML 解析已删，行内 <img> 只留字面文本（信任边界）。
         // HTML 解析已删：行内 <img> 不再产出图片节点，标签原样保留为字面文本。
-        let mut cx = NodeContext::default();
-        let document = parse(
+        for html in [
             r#"Before <img src="https://example.com/avatar.png" alt="Avatar" width="32" height="32" /> after."#,
-            &mut cx,
-        )
-        .unwrap();
-
-        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
-            panic!("expected paragraph");
-        };
-
-        assert!(
-            paragraph.children.iter().all(|c| c.image.is_none()),
-            "inline html must not produce an image node"
-        );
-        let mut text = String::new();
-        for c in paragraph.children.iter() {
-            text.push_str(c.text.as_ref());
-        }
-        assert!(
-            text.contains("<img"),
-            "raw html tag must stay as literal text, got: {text:?}"
-        );
-    }
-
-    #[test]
-    fn test_inline_html_image_without_size_stays_as_literal_text() {
-        // HTML 解析已删：无尺寸的 <img> 同样只留字面文本。
-        let mut cx = NodeContext::default();
-        let document = parse(
             r#"Before <img src="https://avatars.githubusercontent.com/u/5518"> after."#,
-            &mut cx,
-        )
-        .unwrap();
-
-        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
-            panic!("expected paragraph");
-        };
-
-        assert!(
-            paragraph.children.iter().all(|c| c.image.is_none()),
-            "inline html must not produce an image node"
-        );
-        let mut text = String::new();
-        for c in paragraph.children.iter() {
-            text.push_str(c.text.as_ref());
+        ] {
+            let mut cx = NodeContext::default();
+            let document = parse(html, &mut cx).unwrap();
+            let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+                panic!("expected paragraph");
+            };
+            assert!(
+                paragraph.children.iter().all(|c| c.image.is_none()),
+                "inline html must not produce an image node"
+            );
+            let mut text = String::new();
+            for c in paragraph.children.iter() {
+                text.push_str(c.text.as_ref());
+            }
+            assert!(
+                text.contains("<img"),
+                "raw html must stay as literal, got: {text:?}"
+            );
         }
-        assert!(
-            text.contains("https://avatars.githubusercontent.com/u/5518"),
-            "raw html tag must stay as literal text, got: {text:?}"
-        );
     }
 
     #[derive(Debug, Clone, PartialEq)]

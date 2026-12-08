@@ -691,45 +691,29 @@ mod tests {
         }
     }
 
-    #[test]
-    fn palette_labels_resolve_in_both_locales() {
-        for locale in ["en", "zh-CN"] {
-            for key in [
-                "palette.split_horizontal",
-                "palette.split_vertical",
-                "palette.open_in_editor",
-                "palette.open_git_viewer",
-                "palette.open_notes",
-                "palette.zoom_window",
-                "quit.menu",
-            ] {
-                let label = rust_i18n::t!(key, locale = locale).to_string();
-                assert_ne!(label, key, "missing locale entry {key} for {locale}");
-            }
-        }
-    }
+    // 已删：palette_labels_resolve_in_both_locales 已收敛至 status i18n 主测试，不再重复。
 
     #[test]
-    fn palette_max_matches_zoom_window() {
-        let found = palette_commands()
-            .into_iter()
-            .find(|cmd| cmd.kind == PaletteCommandKind::ZoomWindow);
-        // 静态命令表缺 zoom 属于编程错误：记错后失败，保持测试语义。
-        let Some(zoom) = found else {
-            log::error!("palette test: zoom command missing");
-            panic!("zoom command should exist");
+    fn palette_matches_query_covers_zoom_split_git_notes() {
+        // 合并 3 个 matches_query 单测为 1 张表：只留关键词检索核心回归。
+        let commands = palette_commands();
+        let find = |kind| {
+            let Some(cmd) = commands.iter().find(|cmd| cmd.kind == kind) else {
+                log::error!("palette test: missing command {kind:?}");
+                panic!("missing palette command {kind:?}");
+            };
+            cmd
         };
-        // 英文关键词接线：中文环境下输入 max/zoom 也能命中。
+        // zoom：英文关键词 + 中文标签 + 空串。
+        let zoom = find(PaletteCommandKind::ZoomWindow);
         assert_eq!(zoom.keywords, &["maximize", "zoom"]);
-        for query in ["max", "MAX", "zoom", "window"] {
+        for query in ["max", "MAX", "zoom", "window", ""] {
             assert!(
                 zoom.matches_query(query),
                 "query {query:?} should match zoom"
             );
         }
         assert!(!zoom.matches_query("退出"));
-        assert!(zoom.matches_query(""));
-        // 中文标签命中逻辑：运行时 locale 为 zh-CN 时 label 即此文案。
         let zh = PaletteCommand {
             id: "zoom_window",
             label: "最大化窗口".to_string(),
@@ -741,70 +725,27 @@ mod tests {
         for query in ["最大化", "窗口", "max"] {
             assert!(zh.matches_query(query), "query {query:?} should match zoom");
         }
-    }
-
-    #[test]
-    fn palette_directions_match_split_commands() {
-        let commands = palette_commands();
-        let find = |kind| {
-            // 静态命令表缺项属于编程错误：记错后失败，保持测试语义。
-            let Some(cmd) = commands.iter().find(|cmd| cmd.kind == kind) else {
-                log::error!("palette test: missing command {kind:?}");
-                panic!("missing palette command {kind:?}");
-            };
-            cmd
-        };
+        // split 方向互斥。
         let horizontal = find(PaletteCommandKind::SplitHorizontal);
         let vertical = find(PaletteCommandKind::SplitVertical);
         for query in ["left", "right", "LEFT"] {
-            assert!(
-                horizontal.matches_query(query),
-                "query {query:?} should match split_horizontal"
-            );
-            assert!(
-                !vertical.matches_query(query),
-                "query {query:?} should not match split_vertical"
-            );
+            assert!(horizontal.matches_query(query));
+            assert!(!vertical.matches_query(query));
         }
         for query in ["up", "down"] {
-            assert!(
-                vertical.matches_query(query),
-                "query {query:?} should match split_vertical"
-            );
-            assert!(
-                !horizontal.matches_query(query),
-                "query {query:?} should not match split_horizontal"
-            );
+            assert!(vertical.matches_query(query));
+            assert!(!horizontal.matches_query(query));
         }
-    }
-
-    #[test]
-    fn palette_git_and_notes_match_keywords() {
-        let commands = palette_commands();
-        let find = |kind| {
-            // 静态命令表缺项属于编程错误：记错后失败，保持测试语义。
-            let Some(cmd) = commands.iter().find(|cmd| cmd.kind == kind) else {
-                log::error!("palette test: missing command {kind:?}");
-                panic!("missing palette command {kind:?}");
-            };
-            cmd
-        };
-        // 英文关键词接线：中文环境下输入 git/note 也能命中。
+        // git / notes 关键词。
         let git = find(PaletteCommandKind::OpenGitViewer);
         assert_eq!(git.keywords, &["git", "viewer"]);
         for query in ["git", "GIT", "viewer"] {
-            assert!(
-                git.matches_query(query),
-                "query {query:?} should match git viewer"
-            );
+            assert!(git.matches_query(query));
         }
         let notes = find(PaletteCommandKind::OpenNotes);
         assert_eq!(notes.keywords, &["note", "notes"]);
         for query in ["note", "NOTES"] {
-            assert!(
-                notes.matches_query(query),
-                "query {query:?} should match notes"
-            );
+            assert!(notes.matches_query(query));
         }
         assert!(!notes.matches_query("git"));
         assert!(!git.matches_query("笔记"));

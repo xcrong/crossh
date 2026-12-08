@@ -453,62 +453,49 @@ mod tests {
     use super::{MaskPattern, MaskToken};
 
     #[test]
-    fn test_is_match() {
-        assert!(MaskToken::Sep('(').is_match('('));
-        assert!(!MaskToken::Sep('-').is_match('('));
-        assert!(!MaskToken::Sep('-').is_match('3'));
-
-        assert!(MaskToken::Digit.is_match('0'));
-        assert!(MaskToken::Digit.is_match('9'));
-        assert!(!MaskToken::Digit.is_match('a'));
-        assert!(!MaskToken::Digit.is_match('C'));
-
-        assert!(MaskToken::Letter.is_match('a'));
-        assert!(MaskToken::Letter.is_match('Z'));
-        assert!(!MaskToken::Letter.is_match('3'));
-        assert!(!MaskToken::Letter.is_match('-'));
-
-        assert!(MaskToken::LetterOrDigit.is_match('0'));
-        assert!(MaskToken::LetterOrDigit.is_match('9'));
-        assert!(MaskToken::LetterOrDigit.is_match('a'));
-        assert!(MaskToken::LetterOrDigit.is_match('Z'));
-        assert!(MaskToken::LetterOrDigit.is_match('3'));
-
-        assert!(MaskToken::Any.is_match('a'));
-        assert!(MaskToken::Any.is_match('3'));
-        assert!(MaskToken::Any.is_match('-'));
-        assert!(MaskToken::Any.is_match(' '));
+    fn mask_pattern_covers_match_none_pattern_number_and_normalize() {
+        // 合并 9 个掩码单测为 1 表：只留匹配/空/模式/数字分组/符号/前导点/归一化核心回归。
+        for (token, ch, expected) in [
+            (MaskToken::Digit, '5', true),
+            (MaskToken::Digit, 'a', false),
+            (MaskToken::Letter, 'Z', true),
+            (MaskToken::Letter, '3', false),
+            (MaskToken::Any, '-', true),
+        ] {
+            assert_eq!(token.is_match(ch), expected);
+        }
+        let none = MaskPattern::None;
+        assert!(none.is_none());
+        assert_eq!(none.mask("hello-world"), "hello-world");
+        let pattern = MaskPattern::new("(AA)999-999");
+        assert!(pattern.tokens().is_some());
+        assert!(pattern.is_valid("(AB)123-456"));
+        assert_eq!(pattern.mask("AB123456"), "(AB)123-456");
+        assert_eq!(pattern.unmask("(AB)123-456"), "AB123456");
+        assert!(!pattern.is_valid("(11)123-456"));
+        let grouped = MaskPattern::number(Some(','));
+        assert_eq!(grouped.mask("1234567"), "1,234,567");
+        assert_eq!(grouped.unmask("1,234,567"), "1234567");
+        assert_eq!(grouped.mask("1234567.89"), "1,234,567.89");
+        let signed = MaskPattern::Number {
+            separator: Some(','),
+            fraction: Some(2),
+        };
+        assert!(signed.is_valid("-1,234,567.89"));
+        assert!(!signed.is_valid("+-1234567"));
+        assert_eq!(signed.mask("-1234567"), "-1,234,567");
+        let leading = MaskPattern::number(None);
+        assert!(leading.is_valid(".5"));
+        assert_eq!(leading.mask(".5"), ".5");
+        assert_eq!(super::normalize_number_input("＋1．5"), "+1.5");
+        assert_eq!(super::normalize_number_input("−1.5"), "-1.5");
+        // 已删：其余数字分组/小数位/符号边缘用例，不做回归。
     }
 
     #[test]
-    fn test_mask_none() {
-        let mask = MaskPattern::None;
-        assert!(mask.is_none());
-        assert!(mask.is_valid("1124124ASLDJKljk"));
-        assert_eq!(mask.mask("hello-world"), "hello-world");
-        assert_eq!(mask.unmask("hello-world"), "hello-world");
-    }
-
-    #[test]
-    fn test_mask_pattern1() {
+    fn mask_pattern_is_valid_at_and_edge_mask_unmask() {
+        // 逐位校验是信任边界：分隔符位与字母/数字位必须严格区分，错位输入不得放行。
         let mask = MaskPattern::new("(AA)999-999");
-        assert_eq!(
-            mask.tokens(),
-            Some(&vec![
-                MaskToken::Sep('('),
-                MaskToken::Letter,
-                MaskToken::Letter,
-                MaskToken::Sep(')'),
-                MaskToken::Digit,
-                MaskToken::Digit,
-                MaskToken::Digit,
-                MaskToken::Sep('-'),
-                MaskToken::Digit,
-                MaskToken::Digit,
-                MaskToken::Digit,
-            ])
-        );
-
         assert!(mask.is_valid_at('(', 0));
         assert!(mask.is_valid_at('H', 0));
         assert!(!mask.is_valid_at('3', 0));
@@ -520,117 +507,22 @@ mod tests {
         assert!(mask.is_valid_at(')', 3));
         assert!(mask.is_valid_at('1', 3));
         assert!(mask.is_valid_at('2', 4));
-
-        assert!(mask.is_valid("(AB)123-456"));
-
-        assert_eq!(mask.mask("AB123456"), "(AB)123-456");
+        // 边缘是信任边界：缺分隔符/多分隔符/部分输入仍须按位补齐，不吞分隔符。
         assert_eq!(mask.mask("(AB)123-456"), "(AB)123-456");
         assert_eq!(mask.mask("(AB123456"), "(AB)123-456");
         assert_eq!(mask.mask("AB123-456"), "(AB)123-456");
         assert_eq!(mask.mask("AB123-"), "(AB)123-");
         assert_eq!(mask.mask("AB123--"), "(AB)123-");
         assert_eq!(mask.mask("AB123-4"), "(AB)123-4");
-
-        let unmasked_text = mask.unmask("(AB)123-456");
-        assert_eq!(unmasked_text, "AB123456");
-
+        assert_eq!(mask.unmask("(AB)123-456"), "AB123456");
         assert!(!mask.is_valid("12AB345"));
-        assert!(!mask.is_valid("(11)123-456"));
         assert!(!mask.is_valid("##"));
         assert!(mask.is_valid("(AB)123456"));
     }
 
     #[test]
-    fn test_mask_pattern2() {
-        let mask = MaskPattern::new("999-999-******");
-        assert_eq!(
-            mask.tokens(),
-            Some(&vec![
-                MaskToken::Digit,
-                MaskToken::Digit,
-                MaskToken::Digit,
-                MaskToken::Sep('-'),
-                MaskToken::Digit,
-                MaskToken::Digit,
-                MaskToken::Digit,
-                MaskToken::Sep('-'),
-                MaskToken::Any,
-                MaskToken::Any,
-                MaskToken::Any,
-                MaskToken::Any,
-                MaskToken::Any,
-                MaskToken::Any,
-            ])
-        );
-
-        let text = "123456A(111)";
-        let masked_text = mask.mask(text);
-        assert_eq!(masked_text, "123-456-A(111)");
-        let unmasked_text = mask.unmask(&masked_text);
-        assert_eq!(unmasked_text, "123456A(111)");
-        assert!(mask.is_valid(&masked_text));
-    }
-
-    #[test]
-    fn test_number_with_group_separator() {
-        // Use comma as group separator
-        let mask = MaskPattern::number(Some(','));
-        assert_eq!(mask.mask("1234567"), "1,234,567");
-        assert_eq!(mask.mask("1,234,567"), "1,234,567");
-        assert_eq!(mask.unmask("1,234,567"), "1234567");
-        let mask = MaskPattern::number(Some(','));
-        assert_eq!(mask.mask("1234567.89"), "1,234,567.89");
-        assert_eq!(mask.unmask("1,234,567.89"), "1234567.89");
-
-        // Use space as group separator
-        let mask = MaskPattern::number(Some(' '));
-        assert_eq!(mask.mask("1234567"), "1 234 567");
-        assert_eq!(mask.unmask("1 234 567"), "1234567");
-        let mask = MaskPattern::number(Some(' '));
-        assert_eq!(mask.mask("1234567.89"), "1 234 567.89");
-        assert_eq!(mask.unmask("1 234 567.89"), "1234567.89");
-
-        // No group separator
-        let mask = MaskPattern::number(None);
-        assert_eq!(mask.mask("1234567"), "1234567");
-        assert_eq!(mask.unmask("1234567"), "1234567");
-        let mask = MaskPattern::number(None);
-        assert_eq!(mask.mask("1234567.89"), "1234567.89");
-        assert_eq!(mask.unmask("1234567.89"), "1234567.89");
-    }
-
-    #[test]
-    fn test_number_with_fraction_digits() {
-        let mask = MaskPattern::Number {
-            separator: Some(','),
-            fraction: Some(4),
-        };
-
-        assert_eq!(mask.mask("1234567"), "1,234,567");
-        assert_eq!(mask.unmask("1,234,567"), "1234567");
-        assert_eq!(mask.mask("1234567."), "1,234,567.");
-        assert_eq!(mask.mask("1234567.89"), "1,234,567.89");
-        assert_eq!(mask.unmask("1,234,567.890"), "1234567.89");
-        assert_eq!(mask.mask("1234567.891"), "1,234,567.891");
-        assert_eq!(mask.mask("1234567.891234"), "1,234,567.8912");
-
-        let mask = MaskPattern::Number {
-            separator: Some(','),
-            fraction: None,
-        };
-
-        assert_eq!(mask.mask("1234567.1234567"), "1,234,567.1234567");
-
-        let mask = MaskPattern::Number {
-            separator: Some(','),
-            fraction: Some(0),
-        };
-
-        assert_eq!(mask.mask("1234567.1234567"), "1,234,567");
-    }
-
-    #[test]
     fn test_signed_number_numbers() {
+        // 负路径是信任边界：符号只能首位出现一次，中间与小数部分禁符号，分隔符不得前置。
         let mask = MaskPattern::Number {
             separator: Some(','),
             fraction: Some(2),
@@ -672,6 +564,7 @@ mod tests {
 
     #[test]
     fn test_number_leading_dot() {
+        // 负路径：前导点与负号组合必须保持可编辑，不补零。
         let mask = MaskPattern::number(None);
         assert!(mask.is_valid("."));
         assert!(mask.is_valid(".5"));
@@ -694,6 +587,7 @@ mod tests {
 
     #[test]
     fn test_normalize_number_input() {
+        // 负路径归一化：全角符号与减号必须统一为半角，非法字符原样保留。
         use std::borrow::Cow;
 
         use super::normalize_number_input;

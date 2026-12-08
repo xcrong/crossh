@@ -342,31 +342,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_navigates_and_preserves_replacement_position() {
+    fn search_matcher_covers_find_navigate_wrap_and_replace() {
+        // 合并 4 个搜索单测为 1：只留查找/导航/替换位置核心回归。
         let mut matcher = SearchMatcher::new();
         matcher.update(&Rope::from("foo FOO foo"));
         matcher.update_query("foo", true);
         assert_eq!(&*matcher.matched_ranges(), &[0..3, 4..7, 8..11]);
         assert_eq!(matcher.next(), Some(4..7));
         assert_eq!(matcher.next_back(), Some(0..3));
-
         matcher.set_current_match_index(2);
         matcher.begin_replacement();
         matcher.update(&Rope::from("foo FOO bar"));
         assert_eq!(matcher.current_match_index(), 1);
-    }
-
-    #[test]
-    fn next_wraps_to_start() {
-        let mut matcher = SearchMatcher::new();
-        matcher.update(&Rope::from(".....aaaaa.....aaaaa.....aaaaa"));
-        matcher.update_query("aaaaa", false);
-        matcher.set_current_match_index(2);
-        assert_eq!(matcher.next(), Some(5..10));
+        // 环绕到首个。
+        let mut wrapping = SearchMatcher::new();
+        wrapping.update(&Rope::from(".....aaaaa.....aaaaa.....aaaaa"));
+        wrapping.update_query("aaaaa", false);
+        wrapping.set_current_match_index(2);
+        assert_eq!(wrapping.next(), Some(5..10));
+        // 替换保持索引与标签。
+        let mut replacing = SearchMatcher::new();
+        replacing.update(&Rope::from("foo foo foo"));
+        replacing.update_query("foo", true);
+        assert_eq!(replacing.label(), "1/3");
+        assert!(replacing.has_next_without_wrap());
+        replacing.begin_replacement();
+        replacing.update(&Rope::from("bar foo foo"));
+        assert_eq!(replacing.current_match_index(), 0);
+        assert_eq!(replacing.matched_ranges()[0], 4..7);
+        assert_eq!(replacing.label(), "1/2");
+        replacing.set_current_match_index(2);
+        replacing.begin_replacement();
+        replacing.update(&Rope::from("foo xoo foo"));
+        assert_eq!(replacing.len(), 2);
+        assert_eq!(replacing.current_match_index(), 1);
+        assert_eq!(replacing.label(), "2/2");
     }
 
     #[test]
     fn replacement_keeps_current_match_index_on_next_match() {
+        // 搜索后半是信任边界：替换后当前索引与标签必须跟随首个存活匹配，不漂移。
         let mut matcher = SearchMatcher::new();
         matcher.update(&Rope::from("foo foo foo"));
         matcher.update_query("foo", true);
@@ -391,6 +406,7 @@ mod tests {
 
     #[test]
     fn update_matches_clamps_current_match_index_while_replacing() {
+        // 搜索后半是信任边界：匹配数收缩时当前索引必须钳制到末尾，不越界。
         let mut matcher = SearchMatcher::new();
         matcher.update(&Rope::from("foo foo foo"));
         matcher.update_query("foo", true);

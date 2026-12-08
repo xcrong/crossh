@@ -55,6 +55,7 @@ fn output_text(output: &std::process::Output) -> String {
 
 #[test]
 fn spec_20260818_manifest_sig_generate_emits_usable_key_pair() {
+    // 密钥格式是信任边界：公私钥必须不同且为 32 字节 base64（44 字符），否则签名全链失效。
     let output = run(&["generate"]);
     assert!(output.status.success(), "generate must succeed");
     let text = output_text(&output);
@@ -146,7 +147,7 @@ fn spec_20260818_manifest_sig_sign_reads_key_from_environment() {
 }
 
 #[test]
-fn spec_20260818_manifest_sig_verify_rejects_tampered_manifest() {
+fn spec_20260818_manifest_sig_verify_rejects_tampered_and_unsigned_manifests() {
     let dir = temp_dir();
     let manifest_path = dir.join("stable.json");
     write_unsigned_manifest(&manifest_path, "1.0.1");
@@ -163,6 +164,13 @@ fn spec_20260818_manifest_sig_verify_rejects_tampered_manifest() {
         .find_map(|line| line.strip_prefix("Secret key:  "))
         .unwrap()
         .to_owned();
+
+    // 未签名直验必须拒绝。
+    let unsigned = run(&["verify", manifest_path.to_str().unwrap(), &public]);
+    assert!(
+        !unsigned.status.success(),
+        "verify must reject an unsigned manifest"
+    );
 
     let signed = run(&["sign", manifest_path.to_str().unwrap(), &secret]);
     assert!(signed.status.success());
@@ -189,67 +197,30 @@ fn spec_20260818_manifest_sig_verify_rejects_tampered_manifest() {
 }
 
 #[test]
-fn spec_20260818_manifest_sig_sign_without_key_fails_and_leaves_file_untouched() {
+fn spec_20260818_manifest_sig_sign_without_usable_key_fails_and_leaves_file_untouched() {
     let dir = temp_dir();
     let manifest_path = dir.join("stable.json");
     write_unsigned_manifest(&manifest_path, "1.0.1");
     let original = fs::read(&manifest_path).expect("read before signing");
+    let manifest_arg = manifest_path.to_str().unwrap();
 
-    let output = run(&["sign", manifest_path.to_str().unwrap()]);
-    assert!(!output.status.success(), "sign without a key must fail");
-    assert_eq!(
-        fs::read(&manifest_path).unwrap(),
-        original,
-        "failed sign must not modify the manifest"
-    );
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn spec_20260818_manifest_sig_sign_with_invalid_key_fails_and_leaves_file_untouched() {
-    let dir = temp_dir();
-    let manifest_path = dir.join("stable.json");
-    write_unsigned_manifest(&manifest_path, "1.0.1");
-    let original = fs::read(&manifest_path).expect("read before signing");
-
-    let output = run(&[
-        "sign",
-        manifest_path.to_str().unwrap(),
-        "not-a-valid-base64-secret-key",
-    ]);
-    assert!(
-        !output.status.success(),
-        "sign with an invalid key must fail"
-    );
-    assert_eq!(
-        fs::read(&manifest_path).unwrap(),
-        original,
-        "failed sign must not modify the manifest"
-    );
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn spec_20260818_manifest_sig_verify_rejects_missing_signature() {
-    let dir = temp_dir();
-    let manifest_path = dir.join("stable.json");
-    write_unsigned_manifest(&manifest_path, "1.0.1");
-
-    let generated = run(&["generate"]);
-    let text = output_text(&generated);
-    let public = text
-        .lines()
-        .find_map(|line| line.strip_prefix("Public key:  "))
-        .unwrap()
-        .to_owned();
-
-    let verified = run(&["verify", manifest_path.to_str().unwrap(), &public]);
-    assert!(
-        !verified.status.success(),
-        "verify must reject an unsigned manifest"
-    );
+    // 缺 key 与坏 key 同属“无可用签名材料”：都必须失败且不动文件。
+    for key in [None, Some("not-a-valid-base64-secret-key")] {
+        let mut args = vec!["sign", manifest_arg];
+        if let Some(key) = key {
+            args.push(key);
+        }
+        let output = run(&args);
+        assert!(
+            !output.status.success(),
+            "sign without a usable key must fail"
+        );
+        assert_eq!(
+            fs::read(&manifest_path).unwrap(),
+            original,
+            "failed sign must not modify the manifest"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

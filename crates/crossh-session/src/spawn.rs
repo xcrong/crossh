@@ -473,13 +473,8 @@ mod tests {
         (code, total, out)
     }
 
-    #[test]
-    fn real_pty_output_enters_ring() {
-        let (code, _total, out) = run_to_exit("spawn-smoke", sh_opts("printf hello-pty"));
-        assert_eq!(code, 0);
-        let text = String::from_utf8_lossy(&out);
-        assert!(text.contains("hello-pty"), "got {text:?}");
-    }
+    // 注：`real_pty_output` 烟雾与 `ring_truncation` PTY 版已删
+    //（环截断由 `session::ring_*` 覆盖；PTY 烟雾由环境透传用例覆盖）。
 
     #[test]
     fn caller_env_replaces_daemon_env() {
@@ -501,22 +496,7 @@ mod tests {
         assert!(!text.contains("cargo=/"), "daemon env leaked: {text:?}");
     }
 
-    #[test]
-    fn ring_truncation_keeps_tail_only() {
-        // 1 MiB 输出 + 收尾停顿 → 环稳定保留最近 512 KiB。
-        // 停顿让读线程在 PTY 关闭前排空，避免 CI 抖动造成尾部丢失。
-        let (code, total, out) = run_to_exit(
-            "spawn-truncate",
-            sh_opts("head -c 1048576 /dev/zero; sleep 0.2"),
-        );
-        assert_eq!(code, 0);
-        assert!(
-            total >= crate::session::REPLAY_LIMIT_BYTES as u64,
-            "expected more than the replay limit, got {total}"
-        );
-        assert_eq!(out.len(), crate::session::REPLAY_LIMIT_BYTES);
-        assert!(out.iter().all(|&b| b == 0));
-    }
+    // 注：PTY 版截断已删（见上）。
 
     #[test]
     fn exit_code_propagates() {

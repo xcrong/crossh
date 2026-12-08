@@ -392,6 +392,7 @@ mod tests {
 
     #[test]
     fn cache_root_respects_env_and_debug_suffix() {
+        // 缓存根是信任边界：显式覆盖优先，调试后缀隔离正式缓存。
         let base = PathBuf::from("/tmp/cache");
         assert_eq!(
             cache_root_with(Some(base.clone()), Some("/tmp/custom".into()), true),
@@ -408,21 +409,17 @@ mod tests {
     }
 
     #[test]
-    fn target_mapping_is_stable() {
-        assert_eq!(UpdateTarget::MacosAarch64.key(), "macos-aarch64");
-        assert_eq!(UpdateTarget::WindowsX86_64.key(), "windows-x86_64");
-        assert_eq!(
-            UpdateTarget::LinuxAarch64Tarball.key(),
-            "linux-aarch64-tarball"
-        );
-        assert_eq!(
-            UpdateTarget::LinuxX86_64Tarball.key(),
-            "linux-x86_64-tarball"
-        );
-    }
-
-    #[test]
-    fn newer_manifest_produces_candidate() {
+    fn target_keys_and_newer_candidate_are_stable() {
+        // 平台 key 一旦漂移，下载 URL 与文件名全错：锁死四元组。
+        for (target, key) in [
+            (UpdateTarget::MacosAarch64, "macos-aarch64"),
+            (UpdateTarget::WindowsX86_64, "windows-x86_64"),
+            (UpdateTarget::LinuxAarch64Tarball, "linux-aarch64-tarball"),
+            (UpdateTarget::LinuxX86_64Tarball, "linux-x86_64-tarball"),
+        ] {
+            assert_eq!(target.key(), key);
+        }
+        // 高版本产出候选：与“低版本被忽略”共用同一版本比较入口。
         let manifest = manifest("1.0.1");
         let current = Version::parse("1.0.0").unwrap();
         let candidate = manifest
@@ -433,37 +430,32 @@ mod tests {
     }
 
     #[test]
-    fn equal_or_older_manifest_is_ignored() {
+    fn stale_and_unsafe_manifest_inputs_are_rejected() {
+        // 同版/旧版不出候选：与高版本产出共用版本比较入口。
         let current = Version::parse("1.0.1").unwrap();
-        assert!(
-            manifest("1.0.1")
-                .candidate(&current, UpdateTarget::MacosAarch64)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            manifest("1.0.0")
-                .candidate(&current, UpdateTarget::MacosAarch64)
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn unsafe_artifact_paths_are_rejected() {
-        let mut item = artifact(ArtifactFormat::Zip, "crossh.zip");
-        item.filename = "../crossh.zip".into();
+        for version in ["1.0.1", "1.0.0"] {
+            assert!(
+                manifest(version)
+                    .candidate(&current, UpdateTarget::MacosAarch64)
+                    .unwrap()
+                    .is_none(),
+                "{version} must not produce a candidate"
+            );
+        }
+        // 目录穿越的文件名拒绝落盘。
+        let mut unsafe_name = artifact(ArtifactFormat::Zip, "crossh.zip");
+        unsafe_name.filename = "../crossh.zip".into();
         assert!(matches!(
-            item.validate(),
+            unsafe_name.validate(),
             Err(ManifestError::UnsafeFilename)
         ));
-    }
-
-    #[test]
-    fn non_https_artifacts_are_rejected() {
-        let mut item = artifact(ArtifactFormat::Zip, "crossh.zip");
-        item.url = "http://example.com/crossh.zip".into();
-        assert!(matches!(item.validate(), Err(ManifestError::InsecureUrl)));
+        // 非 https 产物地址拒绝下载。
+        let mut insecure = artifact(ArtifactFormat::Zip, "crossh.zip");
+        insecure.url = "http://example.com/crossh.zip".into();
+        assert!(matches!(
+            insecure.validate(),
+            Err(ManifestError::InsecureUrl)
+        ));
     }
 
     #[test]
@@ -695,7 +687,27 @@ mod tests {
     }
 
     #[test]
+    fn spec_20260818_manifest_sig_sign_verify_roundtrip() {
+        let key = test_signing_key();
+        let mut unsigned = manifest("1.0.1");
+        unsigned.signature = None;
+        let signed = sign_manifest(&unsigned, &key).expect("signing cannot fail");
+        assert!(signed.signature.is_some(), "sign must attach a signature");
+        crate::signature::verify_manifest_signature_with_key(&signed, &key.verifying_key())
+            .expect("roundtrip must verify");
+    }
+
+    #[test]
+    fn spec_20260818_manifest_sig_invalid_signing_key_rejected() {
+        let short = base64::engine::general_purpose::STANDARD.encode([1u8; 31]);
+        for bad in ["not-base64", short.as_str()] {
+            assert!(parse_signing_key(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
     fn spec_20260818_manifest_sig_compat_client_ignores_signature_field() {
+        // 兼容是信任边界：不认识 signature 字段的旧客户端必须忽略未知字段正常解析。
         // 模拟不认识 signature 字段的旧解析逻辑（serde 忽略未知字段）。
         #[derive(Deserialize)]
         struct CompatManifest {
@@ -730,26 +742,6 @@ mod tests {
         assert_eq!(artifact.format, ArtifactFormat::Zip);
         assert_eq!(artifact.sha256, "00".repeat(32));
         assert_eq!(artifact.size, 1);
-    }
-
-    #[test]
-    fn spec_20260818_manifest_sig_sign_verify_roundtrip() {
-        let key = test_signing_key();
-        let mut unsigned = manifest("1.0.1");
-        unsigned.signature = None;
-        let signed = sign_manifest(&unsigned, &key).expect("signing cannot fail");
-        assert!(signed.signature.is_some(), "sign must attach a signature");
-        crate::signature::verify_manifest_signature_with_key(&signed, &key.verifying_key())
-            .expect("roundtrip must verify");
-    }
-
-    #[test]
-    fn spec_20260818_manifest_sig_invalid_signing_key_rejected() {
-        assert!(parse_signing_key("not-base64").is_err());
-        assert!(
-            parse_signing_key(&base64::engine::general_purpose::STANDARD.encode([1u8; 31]))
-                .is_err()
-        );
     }
 
     #[test]

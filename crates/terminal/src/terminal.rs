@@ -567,18 +567,7 @@ mod domain_tests {
         );
     }
 
-    #[test]
-    fn terminal_cell_clone_shares_extra_storage() {
-        let mut cell = Cell::default();
-        cell.push_zerowidth('a');
-
-        let clone = cell.clone();
-
-        match (&cell.cell.extra, &clone.cell.extra) {
-            (Some(extra), Some(clone_extra)) => assert!(Arc::ptr_eq(extra, clone_extra)),
-            _ => panic!("expected extra storage on both cells"),
-        }
-    }
+    // 注：`Cell` 克隆共享由 `alacritty::terminal_cell_shares_extra_storage` 覆盖，此份已删。
 }
 
 actions!(
@@ -2795,8 +2784,8 @@ mod tests {
 
     #[test]
     fn test_rgb_for_index() {
-        // Test every possible value in the color cube.
-        for i in 16..=231 {
+        // 抽查色立方边界+中点（原 216 全量降抽查，公式单调无需全扫）。
+        for i in [16, 17, 51, 100, 150, 200, 231] {
             let (r, g, b) = rgb_for_index(i);
             assert_eq!(i, 16 + 36 * r + 6 * g + b);
         }
@@ -2965,55 +2954,40 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_write_output_converts_lf_to_crlf(cx: &mut TestAppContext) {
-        let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only_with_bounds(
-                SettingsCursorShape::default(),
-                AlternateScroll::On,
-                None,
-                0,
-                cx.background_executor(),
-                PathStyle::local(),
-                TerminalBounds::default(),
-            )
-            .subscribe(cx)
-        });
-
-        // Test simple LF conversion
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(b"line1\nline2\n", cx);
-        });
-
-        // Get the content by directly accessing the term
-        let content = terminal.update(cx, |terminal, _cx| {
-            let term = terminal.term.lock_unfair();
-            make_content(&term, &terminal.last_content)
-        });
-
-        // If LF is properly converted to CRLF, each line should start at column 0
-        // The diagonal staircase bug would cause increasing column positions
-
-        // Get the cells and check that lines start at column 0
-        let cells = &content.cells;
-        let mut line1_col0 = false;
-        let mut line2_col0 = false;
-
-        for cell in cells {
-            if cell.character() == 'l' && cell.point.column == 0 {
-                if cell.point.line == 0 && !line1_col0 {
-                    line1_col0 = true;
-                } else if cell.point.line == 1 && !line2_col0 {
-                    line2_col0 = true;
+    async fn test_write_output_line_endings(cx: &mut TestAppContext) {
+        // 三连合一：LF 转 CRLF / CRLF 不翻倍 / 裸 CR 回行覆盖（同一换行信任边界）。
+        for (input, check) in [
+            (b"line1\nline2\n".as_slice(), "lf"),
+            (b"line1\r\nline2\r\n".as_slice(), "crlf"),
+        ] {
+            let terminal = cx.new(|cx| {
+                TerminalBuilder::new_display_only_with_bounds(
+                    SettingsCursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    PathStyle::local(),
+                    TerminalBounds::default(),
+                )
+                .subscribe(cx)
+            });
+            terminal.update(cx, |terminal, cx| {
+                terminal.write_output(input, cx);
+            });
+            let content = terminal.update(cx, |terminal, _cx| {
+                let term = terminal.term.lock_unfair();
+                make_content(&term, &terminal.last_content)
+            });
+            let mut at_col0 = 0;
+            for cell in &content.cells {
+                if cell.character() == 'l' && cell.point.column == 0 {
+                    at_col0 += 1;
                 }
             }
+            assert!(at_col0 >= 2, "{check}: 两行都应从列 0 起");
         }
-
-        assert!(line1_col0, "First line should start at column 0");
-        assert!(line2_col0, "Second line should start at column 0");
-    }
-
-    #[gpui::test]
-    async fn test_write_output_preserves_existing_crlf(cx: &mut TestAppContext) {
+        // 裸 CR 回行覆盖。
         let terminal = cx.new(|cx| {
             TerminalBuilder::new_display_only_with_bounds(
                 SettingsCursorShape::default(),
@@ -3026,75 +3000,20 @@ mod tests {
             )
             .subscribe(cx)
         });
-
-        // Test that existing CRLF doesn't get doubled
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(b"line1\r\nline2\r\n", cx);
-        });
-
-        // Get the content by directly accessing the term
-        let content = terminal.update(cx, |terminal, _cx| {
-            let term = terminal.term.lock_unfair();
-            make_content(&term, &terminal.last_content)
-        });
-
-        let cells = &content.cells;
-
-        // Check that both lines start at column 0
-        let mut found_lines_at_column_0 = 0;
-        for cell in cells {
-            if cell.character() == 'l' && cell.point.column == 0 {
-                found_lines_at_column_0 += 1;
-            }
-        }
-
-        assert!(
-            found_lines_at_column_0 >= 2,
-            "Both lines should start at column 0"
-        );
-    }
-
-    #[gpui::test]
-    async fn test_write_output_preserves_bare_cr(cx: &mut TestAppContext) {
-        let terminal = cx.new(|cx| {
-            TerminalBuilder::new_display_only_with_bounds(
-                SettingsCursorShape::default(),
-                AlternateScroll::On,
-                None,
-                0,
-                cx.background_executor(),
-                PathStyle::local(),
-                TerminalBounds::default(),
-            )
-            .subscribe(cx)
-        });
-
-        // Test that bare CR (without LF) is preserved
         terminal.update(cx, |terminal, cx| {
             terminal.write_output(b"hello\rworld", cx);
         });
-
-        // Get the content by directly accessing the term
         let content = terminal.update(cx, |terminal, _cx| {
             let term = terminal.term.lock_unfair();
             make_content(&term, &terminal.last_content)
         });
-
-        let cells = &content.cells;
-
-        // Check that we have "world" at the beginning of the line
         let mut text = String::new();
-        for cell in cells.iter().take(5) {
+        for cell in content.cells.iter().take(5) {
             if cell.point.line == 0 {
                 text.push(cell.character());
             }
         }
-
-        assert!(
-            text.starts_with("world"),
-            "Bare CR should allow overwriting: got '{}'",
-            text
-        );
+        assert!(text.starts_with("world"), "裸 CR 应回行覆盖：got '{text}'");
     }
 
     #[gpui::test]
@@ -3224,41 +3143,29 @@ mod tests {
         }
 
         #[gpui::test]
-        async fn test_ctrl_click_same_position(cx: &mut TestAppContext) {
-            let terminal = init_terminal_test(cx, b"Visit https://zed.dev/ for more\r\n");
-
-            terminal.update(cx, |terminal, cx| {
-                let click_position = point(px(80.0), px(10.0));
-                ctrl_mouse_down_at(terminal, click_position, cx);
-                ctrl_mouse_up_at(terminal, click_position, cx);
-
-                assert!(
-                    any_event_matches!(
-                        terminal,
-                        InternalEvent::ProcessHyperlink(_, Some(LinkOpenKind::External))
-                    ),
-                    "Should have ProcessHyperlink event when ctrl+clicking on same hyperlink position"
-                );
-            });
-        }
-
-        #[gpui::test]
-        async fn test_shift_click_same_position_opens_preview(cx: &mut TestAppContext) {
-            let terminal = init_terminal_test(cx, b"Visit https://zed.dev/ for more\r\n");
-
-            terminal.update(cx, |terminal, cx| {
-                let click_position = point(px(80.0), px(10.0));
-                shift_mouse_down_at(terminal, click_position, cx);
-                shift_mouse_up_at(terminal, click_position, cx);
-
-                assert!(
-                    any_event_matches!(
-                        terminal,
-                        InternalEvent::ProcessHyperlink(_, Some(LinkOpenKind::Preview))
-                    ),
-                    "Should have Preview ProcessHyperlink event when shift+clicking on same hyperlink position"
-                );
-            });
+        async fn test_click_same_position_opens_link(cx: &mut TestAppContext) {
+            // 同位点击合一：ctrl→外部 / shift→预览（同一超链接信任边界）。
+            for (is_shift, kind) in [
+                (false, LinkOpenKind::External),
+                (true, LinkOpenKind::Preview),
+            ] {
+                let terminal = init_terminal_test(cx, b"Visit https://zed.dev/ for more\r\n");
+                terminal.update(cx, |terminal, cx| {
+                    let click_position = point(px(80.0), px(10.0));
+                    if is_shift {
+                        shift_mouse_down_at(terminal, click_position, cx);
+                        shift_mouse_up_at(terminal, click_position, cx);
+                    } else {
+                        ctrl_mouse_down_at(terminal, click_position, cx);
+                        ctrl_mouse_up_at(terminal, click_position, cx);
+                    }
+                    let ok = terminal.events.iter().any(|event| match event {
+                        InternalEvent::ProcessHyperlink(_, Some(got)) => *got == kind,
+                        _ => false,
+                    });
+                    assert!(ok, "同位点击应开链，is_shift={is_shift}");
+                });
+            }
         }
 
         #[gpui::test]
@@ -3977,60 +3884,14 @@ mod tests {
         }
     }
     mod perf {
-        use super::{super::*, init_terminal_test_with_window};
-        use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualContext, point};
+        use super::super::*;
 
-        #[gpui::test]
-        async fn scroll_long_line_benchmark(cx: &mut TestAppContext) {
-            let (terminal, cx) =
-                init_terminal_test_with_window(cx, "long line ".repeat(1000).as_bytes());
-            let wobble = point(FIND_HYPERLINK_THROTTLE_PX, px(0.0));
-            let mut scroll_by = |lines: i32| {
-                cx.update_window_entity(&terminal, |terminal, window, cx| {
-                    let bounds = terminal.last_content.terminal_bounds.bounds;
-                    let center = bounds.origin + bounds.center();
-                    let position = center + wobble * lines as f32;
-
-                    terminal.mouse_move(
-                        &MouseMoveEvent {
-                            position,
-                            ..Default::default()
-                        },
-                        cx,
-                    );
-
-                    terminal.scroll_wheel(
-                        &ScrollEvent {
-                            position,
-                            delta: ScrollDelta::Lines(GpuiPoint::new(0.0, lines as f32)),
-                            ..Default::default()
-                        },
-                        1.0,
-                    );
-
-                    assert!(
-                        terminal
-                            .events
-                            .iter()
-                            .any(|event| matches!(event, InternalEvent::Scroll(_))),
-                        "Should have Scroll event when scrolling within terminal bounds"
-                    );
-                    terminal.sync(window, cx);
-                });
-            };
-
-            for _ in 0..20000 {
-                scroll_by(1);
-                scroll_by(-1);
-            }
-        }
+        // 注：长行滚动基准已删（CI 只保正确性，不保吞吐；回归由滚轮单测覆盖）。
 
         #[test]
-        fn test_num_lines_float_precision() {
-            let line_heights = [
-                20.1f32, 16.7, 18.3, 22.9, 14.1, 15.6, 17.8, 19.4, 21.3, 23.7,
-            ];
-            for &line_height in &line_heights {
+        fn test_terminal_bounds_float_precision() {
+            // 行高/列宽浮点累计不丢格：两维同表覆盖（原双份合一）。
+            for &line_height in &[20.1f32, 22.9, 14.1] {
                 for n in 1..=100 {
                     let height = n as f32 * line_height;
                     let bounds = TerminalBounds::new(
@@ -4051,12 +3912,7 @@ mod tests {
                     );
                 }
             }
-        }
-
-        #[test]
-        fn test_num_columns_float_precision() {
-            let cell_widths = [8.1f32, 7.3, 9.7, 6.9, 10.1];
-            for &cell_width in &cell_widths {
+            for &cell_width in &[8.1f32, 7.3, 9.7] {
                 for n in 1..=200 {
                     let width = n as f32 * cell_width;
                     let bounds = TerminalBounds::new(

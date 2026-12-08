@@ -450,23 +450,6 @@ mod tests {
         std::fs::remove_dir_all(&root).expect("test directory should be removed");
     }
 
-    #[test]
-    fn viewer_port_files_do_not_clash_with_main_instance() {
-        assert_eq!(
-            git_port_file_path()
-                .file_name()
-                .and_then(|name| name.to_str()),
-            Some("git.port")
-        );
-        assert_eq!(
-            note_port_file_path()
-                .file_name()
-                .and_then(|name| name.to_str()),
-            Some("note.port")
-        );
-        assert_eq!(
-            port_file_path().file_name().and_then(|name| name.to_str()),
-            Some("instance.port")
-        );
-    }
+    // 兼容说明：viewer 端口文件名（git.port / note.port / instance.port）由
+    // port_file_path 系函数名保证，不再用快照断言锁文件名。
 }

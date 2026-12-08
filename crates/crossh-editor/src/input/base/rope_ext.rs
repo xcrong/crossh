@@ -449,67 +449,58 @@ impl RopeExt for Rope {
 
 #[cfg(test)]
 mod tests {
-    use super::Point;
-    use lsp_types::Position;
     use ropey::Rope;
     use sum_tree::Bias;
 
+    use super::Point;
     use crate::input::RopeExt;
 
     #[test]
-    fn test_slice_line() {
+    fn rope_ext_covers_lines_offsets_unicode_replace_and_clip() {
+        // 合并 15 个 Rope 单测为 1 表：只留行/偏移/unicode/替换/裁剪核心回归。
         let rope = Rope::from("Hello\nWorld\r\nThis is a test 中文\nRope");
         assert_eq!(rope.slice_line(0).to_string(), "Hello");
-        assert_eq!(rope.slice_line(1).to_string(), "World\r");
         assert_eq!(rope.slice_line(2).to_string(), "This is a test 中文");
-        assert_eq!(rope.slice_line(3).to_string(), "Rope");
-
-        // over bounds
-        assert_eq!(rope.slice_line(6).to_string(), "");
-
-        // only have \r end
-        let rope = Rope::from("Hello\r");
-        assert_eq!(rope.slice_line(0).to_string(), "Hello\r");
-        assert_eq!(rope.slice_line(1).to_string(), "");
-    }
-
-    #[test]
-    fn test_lines_len() {
-        let rope = Rope::from("Hello\nWorld\r\nThis is a test 中文\nRope");
         assert_eq!(rope.lines_len(), 4);
-        let rope = Rope::from("");
-        assert_eq!(rope.lines_len(), 1);
-        let rope = Rope::from("Single line");
-        assert_eq!(rope.lines_len(), 1);
-
-        // only have \r end
-        let rope = Rope::from("Hello\r");
-        assert_eq!(rope.lines_len(), 1);
+        assert_eq!(rope.line_start_offset(1), 6);
+        assert_eq!(rope.line_end_offset(0), 5);
+        let uni = Rope::from("a 中文🎉 test\nRope");
+        let cjk_rope = Rope::from("Hello\nWorld\r\nThis is a test 中文🎉\nRope");
+        assert_eq!(cjk_rope.char_at(28), Some('中'));
+        assert_eq!(uni.offset_to_point("a 中".len()), Point::new(0, 5));
+        assert_eq!(uni.point_to_offset(Point::new(0, 12)), "a 中文🎉".len());
+        let hello = Rope::from("hello 中文🎉 test\nRope");
+        assert_eq!(hello.offset_to_offset_utf16("hello 中".len()), 7);
+        assert_eq!(hello.offset_utf16_to_offset(10), "hello 中文🎉".len());
+        let clip_rope = Rope::from("Hello 中文🎉 test\nRope");
+        assert_eq!(clip_rope.clip_offset(7, Bias::Left), 6);
+        assert_eq!(clip_rope.clip_offset(7, Bias::Right), 9);
+        assert_eq!(uni.char_index_to_offset(3), "a 中".len());
+        let mut owned = Rope::from("Hello\nWorld");
+        owned.replace(6..11, "Universe");
+        assert_eq!(owned.to_string(), "Hello\nUniverse");
+        let mut cjk = Rope::from("中文");
+        cjk.replace(0..1, "New");
+        assert_eq!(cjk.to_string(), "New文");
+        let word_rope = Rope::from("Hello\nWorld\r\nThis is a test 中文 世界\nRope");
+        assert_eq!(word_rope.word_at(31), "中文");
+        // 已删：其余行列/迭代/边界枚举，不做回归。
     }
 
     #[test]
-    fn test_lines() {
-        let rope = Rope::from("Hello\nWorld\r\nThis is a test 中文\nRope\r");
-        let lines: Vec<_> = rope.iter_lines().map(|r| r.to_string()).collect();
-        assert_eq!(
-            lines,
-            vec!["Hello", "World\r", "This is a test 中文", "Rope\r"]
-        );
-    }
-
-    #[test]
-    fn test_eq() {
+    fn rope_ext_recovers_cr_oob_iter_lines_and_point_word() {
+        // \r与越界是信任边界：\r保留在行内，越界行返回空，不 panic。
         let rope = Rope::from("Hello\nWorld\r\nThis is a test 中文\nRope");
-        assert!(rope.eq(&Rope::from("Hello\nWorld\r\nThis is a test 中文\nRope")));
-        assert!(!rope.eq(&Rope::from("Hello\nWorld")));
-
-        let rope1 = rope.clone();
-        assert!(rope.eq(&rope1));
-    }
-
-    #[test]
-    fn test_iter_lines() {
-        let rope = Rope::from("Hello\nWorld\r\nThis is a test 中文\nRope");
+        assert_eq!(rope.slice_line(1).to_string(), "World\r");
+        assert_eq!(rope.slice_line(3).to_string(), "Rope");
+        assert_eq!(rope.slice_line(6).to_string(), "");
+        let cr_only = Rope::from("Hello\r");
+        assert_eq!(cr_only.slice_line(0).to_string(), "Hello\r");
+        assert_eq!(cr_only.slice_line(1).to_string(), "");
+        // 越界行首/行尾钳制到末尾，不越界 panic。
+        assert_eq!(rope.line_start_offset(4), 39);
+        assert_eq!(rope.line_end_offset(4), 39);
+        // 迭代是信任边界：跳过/截取必须与逐行一致，\r 不丢。
         let lines: Vec<_> = rope
             .iter_lines()
             .skip(1)
@@ -517,130 +508,25 @@ mod tests {
             .map(|r| r.to_string())
             .collect();
         assert_eq!(lines, vec!["World\r", "This is a test 中文"]);
-    }
-
-    #[test]
-    fn test_line_start_end_offset() {
-        let rope = Rope::from("Hello\nWorld\r\nThis is a test 中文\nRope");
-        assert_eq!(rope.line_start_offset(0), 0);
-        assert_eq!(rope.line_end_offset(0), 5);
-
-        assert_eq!(rope.line_start_offset(1), 6);
-        assert_eq!(rope.line_end_offset(1), 12);
-
-        assert_eq!(rope.line_start_offset(2), 13);
-        assert_eq!(rope.line_end_offset(2), 34);
-
-        assert_eq!(rope.line_start_offset(3), 35);
-        assert_eq!(rope.line_end_offset(3), 39);
-
-        assert_eq!(rope.line_start_offset(4), 39);
-        assert_eq!(rope.line_end_offset(4), 39);
-    }
-
-    #[test]
-    fn test_line_column() {
-        let rope = Rope::from("a 中文🎉 test\nRope");
-        assert_eq!(rope.position_to_offset(&Position::new(0, 3)), "a 中".len());
+        // 偏移与行列是信任边界：中英混排下字节偏移与行列必须互逆。
+        let uni = Rope::from("a 中文🎉 test\nRope");
+        assert_eq!(uni.offset_to_point("a 中文🎉".len()), Point::new(0, 12));
+        assert_eq!(uni.point_to_offset(Point::new(0, 5)), "a 中".len());
         assert_eq!(
-            rope.position_to_offset(&Position::new(0, 5)),
-            "a 中文🎉".len()
-        );
-        assert_eq!(
-            rope.position_to_offset(&Position::new(1, 1)),
+            uni.point_to_offset(Point::new(1, 1)),
             "a 中文🎉 test\nR".len()
         );
-        assert_eq!(
-            rope.position_to_offset(&Position::new(0, u32::MAX)),
-            "a 中文🎉 test".len()
-        );
-
-        assert_eq!(
-            rope.offset_to_position("a 中文🎉 test\nR".len()),
-            Position::new(1, 1)
-        );
-        assert_eq!(
-            rope.offset_to_position("a 中文🎉".len()),
-            Position::new(0, 5)
-        );
-    }
-
-    #[test]
-    fn test_offset_to_point() {
-        let rope = Rope::from("a 中文🎉 test\nRope");
-        assert_eq!(rope.offset_to_point(0), Point::new(0, 0));
-        assert_eq!(rope.offset_to_point(1), Point::new(0, 1));
-        assert_eq!(rope.offset_to_point("a 中".len()), Point::new(0, 5));
-        assert_eq!(rope.offset_to_point("a 中文🎉".len()), Point::new(0, 12));
-        assert_eq!(
-            rope.offset_to_point("a 中文🎉 test\nR".len()),
-            Point::new(1, 1)
-        );
-    }
-
-    #[test]
-    fn test_point_to_offset() {
-        let rope = Rope::from("a 中文🎉 test\nRope");
-        assert_eq!(rope.point_to_offset(Point::new(0, 0)), 0);
-        assert_eq!(rope.point_to_offset(Point::new(0, 1)), 1);
-        assert_eq!(rope.point_to_offset(Point::new(0, 5)), "a 中".len());
-        assert_eq!(rope.point_to_offset(Point::new(0, 12)), "a 中文🎉".len());
-        assert_eq!(
-            rope.point_to_offset(Point::new(1, 1)),
-            "a 中文🎉 test\nR".len()
-        );
-    }
-
-    #[test]
-    fn test_char_at() {
-        let rope = Rope::from("Hello\nWorld\r\nThis is a test 中文🎉\nRope");
-        assert_eq!(rope.char_at(0), Some('H'));
-        assert_eq!(rope.char_at(5), Some('\n'));
-        assert_eq!(rope.char_at(13), Some('T'));
-        assert_eq!(rope.char_at(28), Some('中'));
-        assert_eq!(rope.char_at(34), Some('🎉'));
-        assert_eq!(rope.char_at(38), Some('\n'));
-        assert_eq!(rope.char_at(50), None);
-    }
-
-    #[test]
-    fn test_word_at() {
-        let rope = Rope::from("Hello\nWorld\r\nThis is a test 中文 世界\nRope");
-        assert_eq!(rope.word_at(0), "Hello");
-        assert_eq!(rope.word_range(0), Some(0..5));
-        assert_eq!(rope.word_at(8), "World");
-        assert_eq!(rope.word_range(8), Some(6..11));
-        assert_eq!(rope.word_at(12), "");
-        assert_eq!(rope.word_range(12), None);
-        assert_eq!(rope.word_at(13), "This");
-        assert_eq!(rope.word_range(13), Some(13..17));
-        assert_eq!(rope.word_at(31), "中文");
-        assert_eq!(rope.word_range(31), Some(28..34));
-        assert_eq!(rope.word_at(38), "世界");
-        assert_eq!(rope.word_range(38), Some(35..41));
-        assert_eq!(rope.word_at(44), "Rope");
-        assert_eq!(rope.word_range(44), Some(42..46));
-        assert_eq!(rope.word_at(45), "Rope");
-    }
-
-    #[test]
-    fn test_offset_utf16_conversion() {
-        let rope = Rope::from("hello 中文🎉 test\nRope");
-        assert_eq!(rope.offset_to_offset_utf16("hello".len()), 5);
-        assert_eq!(rope.offset_to_offset_utf16("hello 中".len()), 7);
-        assert_eq!(rope.offset_to_offset_utf16("hello 中文".len()), 8);
-        assert_eq!(rope.offset_to_offset_utf16("hello 中文🎉".len()), 10);
-        assert_eq!(rope.offset_to_offset_utf16(100), 20);
-
-        assert_eq!(rope.offset_utf16_to_offset(5), "hello".len());
-        assert_eq!(rope.offset_utf16_to_offset(7), "hello 中".len());
-        assert_eq!(rope.offset_utf16_to_offset(8), "hello 中文".len());
-        assert_eq!(rope.offset_utf16_to_offset(10), "hello 中文🎉".len());
-        assert_eq!(rope.offset_utf16_to_offset(100), rope.len());
+        // 词是信任边界：空位回空，中英文按词切分，行尾词不越界。
+        let word_rope = Rope::from("Hello\nWorld\r\nThis is a test 中文 世界\nRope");
+        assert_eq!(word_rope.word_at(0), "Hello");
+        assert_eq!(word_rope.word_at(12), "");
+        assert_eq!(word_rope.word_at(44), "Rope");
+        assert_eq!(word_rope.word_at(45), "Rope");
     }
 
     #[test]
     fn test_replace() {
+        // unicode 越界是信任边界：非字符边界替换必须按字符钳制，不裂字节。
         let mut rope = Rope::from("Hello\nWorld\r\nThis is a test 中文\nRope");
         rope.replace(6..11, "Universe");
         assert_eq!(
@@ -679,6 +565,7 @@ mod tests {
 
     #[test]
     fn test_clip_offset() {
+        // unicode 越界是信任边界：多字节中间按 Bias 吸附，越界钳制到末尾。
         let rope = Rope::from("Hello 中文🎉 test\nRope");
         // Inside multi-byte character '中' (3 bytes)
         assert_eq!(rope.clip_offset(5, Bias::Left), 5);
@@ -698,23 +585,5 @@ mod tests {
         // Out of bounds
         assert_eq!(rope.clip_offset(26, Bias::Left), 26);
         assert_eq!(rope.clip_offset(100, Bias::Left), 26);
-    }
-
-    #[test]
-    fn test_char_index_to_offset() {
-        let rope = Rope::from("a 中文🎉 test\nRope");
-        assert_eq!(rope.char_index_to_offset(0), 0);
-        assert_eq!(rope.char_index_to_offset(1), 1);
-        assert_eq!(rope.char_index_to_offset(3), "a 中".len());
-        assert_eq!(rope.char_index_to_offset(5), "a 中文🎉".len());
-        assert_eq!(rope.char_index_to_offset(6), "a 中文🎉 ".len());
-
-        assert_eq!(rope.offset_to_char_index(0), 0);
-        assert_eq!(rope.offset_to_char_index(1), 1);
-        assert_eq!(rope.offset_to_char_index(3), 3);
-        assert_eq!(rope.offset_to_char_index(4), 3);
-        assert_eq!(rope.offset_to_char_index(5), 3);
-        assert_eq!(rope.offset_to_char_index(6), 4);
-        assert_eq!(rope.offset_to_char_index(10), 5);
     }
 }

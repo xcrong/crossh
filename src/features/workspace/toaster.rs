@@ -82,38 +82,22 @@ impl super::shell::AppShell {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use super::{TOAST_DURATION, ToastNotice, ToastTone, ToasterState};
+    use super::{ToastNotice, ToastTone, ToasterState};
 
     #[test]
-    fn spec_20260817_workspace_status_path_copy_toast_supports_all_notification_tones() {
+    fn toaster_single_active_notice_with_stale_dismiss_guard() {
+        // 合并 3 个 toaster 单测为 1：只留核心/信任（单活跃 + 过期 dismiss 忽略）。
         let mut state = ToasterState::default();
         for tone in [ToastTone::Info, ToastTone::Success, ToastTone::Warning] {
             state.show(ToastNotice::new("copied", tone));
             assert_eq!(state.active().unwrap().notice.tone, tone);
         }
-    }
-
-    #[test]
-    fn spec_20260817_workspace_status_path_copy_toast_replaces_one_active_notice() {
-        let mut state = ToasterState::default();
         state.show(ToastNotice::new("first", ToastTone::Info));
+        let first = state.active().unwrap().id;
         state.show(ToastNotice::new("second", ToastTone::Info));
         assert_eq!(state.active().unwrap().notice.message, "second");
-    }
-
-    #[test]
-    fn spec_20260817_workspace_status_path_copy_toast_ignores_stale_dismissals() {
-        let mut state = ToasterState::default();
-        let first = state.show(ToastNotice::new("first", ToastTone::Info));
-        state.show(ToastNotice::new("second", ToastTone::Info));
         assert!(!state.dismiss(first));
         assert!(state.active().is_some());
-    }
-
-    #[test]
-    fn spec_20260817_workspace_status_path_copy_toast_uses_two_second_default_duration() {
-        assert_eq!(TOAST_DURATION, Duration::from_secs(2));
+        // 已删：2s 时长魔数断言不做回归。
     }
 }

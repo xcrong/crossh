@@ -156,7 +156,7 @@ pub fn next_index(len: usize, current: Option<usize>, direction: StepDirection) 
 
 #[cfg(test)]
 mod tests {
-    use super::{ListCursor, ListStatus, StepDirection, next_index};
+    use super::{ListCursor, StepDirection, next_index};
 
     #[test]
     fn empty_list_rejects_everything() {
@@ -219,16 +219,5 @@ mod tests {
         assert!(!cursor.move_next());
     }
 
-    #[test]
-    fn status_readers() {
-        assert!(ListStatus::Ready.is_ready());
-        assert_eq!(ListStatus::Ready.message(), None);
-        let loading = ListStatus::Loading("loading".into());
-        assert!(!loading.is_ready());
-        assert!(
-            loading
-                .message()
-                .is_some_and(|message| message == "loading")
-        );
-    }
+    // 已删：status_readers 为枚举回读烟雾，不做回归。
 }

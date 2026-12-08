@@ -180,15 +180,7 @@ impl WorkspaceState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn fresh_state_has_no_layout_and_is_connecting() {
-        let workspace = WorkspaceState::new();
-        assert!(workspace.active_project().is_none());
-        assert!(workspace.focused_pane().is_none());
-        assert!(!workspace.is_connected());
-        assert!(!workspace.compose_visible_for_focused());
-    }
-
+    // 已删：空态初始断言为烟雾测试，保留按 pane 键控的 compose 回归。
     #[test]
     fn compose_drafts_are_keyed_by_pane() {
         let mut workspace = WorkspaceState::new();

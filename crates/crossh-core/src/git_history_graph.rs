@@ -262,12 +262,12 @@ mod tests {
 
     #[test]
     fn keeps_a_linear_history_on_one_color() {
+        // 线性是信任边界：单链三提交必须同色同道，边色全 0 不分叉。
         let rows = layout_history(&[
             commit("tip", &["middle"]),
             commit("middle", &["root"]),
             commit("root", &[]),
         ]);
-
         assert_eq!(
             rows.iter().map(|row| row.node_color).collect::<Vec<_>>(),
             vec![0, 0, 0]

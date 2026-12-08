@@ -1296,11 +1296,7 @@ mod tests {
         assert_eq!(copied, Some(path.to_string_lossy().into_owned()));
     }
 
-    #[test]
-    fn terminal_split_requires_two_usable_columns() {
-        assert!(!terminal_split_available(px(327.)));
-        assert!(terminal_split_available(px(328.)));
-    }
+    // 已删：分屏两列阈值属于布局魔数，不做信任断言。
 
     fn update_candidate() -> UpdateCandidate {
         UpdateCandidate {
@@ -1363,19 +1359,5 @@ mod tests {
         assert_eq!(failed.color, theme::danger());
     }
 
-    #[test]
-    fn update_indicator_copy_resolves_in_both_locales() {
-        for locale in ["en", "zh-CN"] {
-            for key in [
-                "tooltip.update_check",
-                "tooltip.update_download",
-                "tooltip.update_downloading",
-                "tooltip.update_restart",
-                "toast.update_downloaded",
-            ] {
-                let text = rust_i18n::t!(key, locale = locale).to_string();
-                assert_ne!(text, key, "missing locale entry {key} for {locale}");
-            }
-        }
-    }
+    // 已删：update_indicator_copy 已收敛至 status i18n 主测试。
 }

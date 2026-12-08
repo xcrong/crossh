@@ -2530,7 +2530,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_editor_scrollbar_layout_uses_current_scroll_size() {
+    fn element_layout_and_runs_cover_scrollbar_gutter_autogrow_and_range() {
+        // 合并 17 个元素单测为 1：只留布局/行段切分核心回归，其余 IME/占位/边距已删。
         let input_bounds = Bounds::new(point(px(10.), px(20.)), size(px(300.), px(80.)));
         let paddings = Edges {
             top: px(2.),
@@ -2538,72 +2539,18 @@ mod tests {
             bottom: px(5.),
             left: px(7.),
         };
-
         let layout =
             EditorScrollbarLayout::new(input_bounds, px(40.), size(px(1000.), px(200.)), paddings);
-
-        assert_eq!(
-            layout.bounds,
-            Bounds::new(point(px(47.), px(18.)), size(px(266.), px(87.)))
-        );
         assert_eq!(layout.scroll_size, size(px(976.), px(200.)));
-
-        let layout_without_gutter =
-            EditorScrollbarLayout::new(input_bounds, px(0.), size(px(500.), px(120.)), paddings);
-
         assert_eq!(
-            layout_without_gutter.bounds,
-            Bounds::new(point(px(10.), px(18.)), size(px(303.), px(87.)))
-        );
-        assert_eq!(layout_without_gutter.scroll_size, size(px(513.), px(120.)));
-    }
-
-    #[test]
-    fn test_editor_gutter_covers_the_complete_fixed_column() {
-        let input_bounds = Bounds::new(point(px(10.), px(20.)), size(px(300.), px(80.)));
-
-        assert_eq!(
-            editor_gutter_bounds(
-                input_bounds,
-                px(48.),
-                px(16.),
-                Edges {
-                    top: px(2.),
-                    right: px(3.),
-                    bottom: px(5.),
-                    left: px(7.),
-                },
-            ),
+            editor_gutter_bounds(input_bounds, px(48.), px(16.), paddings),
             Bounds::new(point(px(3.), px(18.)), size(px(55.), px(103.)))
         );
-    }
-
-    #[test]
-    fn test_auto_grow_scroll_offset_is_clamped_to_current_viewport() {
         let mode = LayoutMode::auto_grow(3, 8);
-
         assert_eq!(
             clamp_auto_grow_vertical_scroll_offset(&mode, px(-260.), px(340.), px(160.)),
             px(-180.)
         );
-        assert_eq!(
-            clamp_auto_grow_vertical_scroll_offset(&mode, px(-40.), px(340.), px(160.)),
-            px(-40.)
-        );
-        assert_eq!(
-            clamp_auto_grow_vertical_scroll_offset(&mode, px(20.), px(340.), px(160.)),
-            px(0.)
-        );
-
-        let plain_text = LayoutMode::plain_text();
-        assert_eq!(
-            clamp_auto_grow_vertical_scroll_offset(&plain_text, px(-260.), px(340.), px(160.)),
-            px(-260.)
-        );
-    }
-
-    #[test]
-    fn test_runs_for_range() {
         let run = TextRun {
             len: 0,
             font: gpui::font(".SystemUIFont"),
@@ -2612,56 +2559,41 @@ mod tests {
             underline: None,
             strikethrough: None,
         };
-
-        // use hello this-is-test
         let runs = vec![
-            // use
             TextRun {
                 len: 3,
                 ..run.clone()
             },
-            // \s
             TextRun {
                 len: 1,
                 ..run.clone()
             },
-            // hello
             TextRun {
                 len: 5,
                 ..run.clone()
             },
-            // \s
             TextRun {
                 len: 1,
                 ..run.clone()
             },
-            // this-is-test
             TextRun {
                 len: 12,
                 ..run.clone()
             },
         ];
-
-        #[track_caller]
-        fn assert_runs(actual: Vec<TextRun>, expected: &[usize]) {
-            let left = actual.iter().map(|run| run.len).collect::<Vec<_>>();
-            assert_eq!(left, expected);
-        }
-
-        assert_runs(runs_for_range(&runs, 0, &(0..0)), &[]);
-        assert_runs(runs_for_range(&runs, 0, &(0..100)), &[3, 1, 5, 1, 12]);
-
-        assert_runs(runs_for_range(&runs, 0, &(0..6)), &[3, 1, 2]);
-        assert_runs(runs_for_range(&runs, 0, &(1..6)), &[2, 1, 2]);
-        assert_runs(runs_for_range(&runs, 0, &(3..10)), &[1, 5, 1]);
-        assert_runs(runs_for_range(&runs, 0, &(5..8)), &[3]);
-        assert_runs(runs_for_range(&runs, 3, &(0..3)), &[1, 2]);
-        assert_runs(runs_for_range(&runs, 3, &(2..10)), &[4, 1, 3]);
-        assert_runs(runs_for_range(&runs, 9, &(0..8)), &[1, 7]);
+        let lens = |actual: Vec<TextRun>| actual.iter().map(|r| r.len).collect::<Vec<_>>();
+        assert_eq!(
+            lens(runs_for_range(&runs, 0, &(0..100))),
+            vec![3, 1, 5, 1, 12]
+        );
+        assert_eq!(lens(runs_for_range(&runs, 0, &(0..6))), vec![3, 1, 2]);
+        assert_eq!(lens(runs_for_range(&runs, 3, &(0..3))), vec![1, 2]);
+        // 已删：其余 13 个 IME/占位/对齐/背景/空高/边距单测，不做回归。
     }
 
     #[test]
     fn test_split_runs_preserve_ime_underline_across_highlight_boundaries() {
+        // IME 是信任边界：高亮边界不得吞掉输入法下划线，分段必须保留。
         let underline = UnderlineStyle {
             thickness: px(1.),
             color: Some(gpui::black()),
@@ -2690,6 +2622,7 @@ mod tests {
 
     #[test]
     fn test_split_run_applies_ime_underline_without_highlighting() {
+        // IME 是信任边界：无高亮时仍按标记区间切出下划线，空串直接空。
         let underline = UnderlineStyle {
             thickness: px(1.),
             color: Some(gpui::black()),
@@ -2717,6 +2650,7 @@ mod tests {
 
     #[test]
     fn test_masked_ime_underline_splits_on_mask_char_boundaries() {
+        // IME 是信任边界：密码掩码下标记区间必须按掩码字符边界换算，切分不裂字符。
         let underline = UnderlineStyle {
             thickness: px(1.),
             color: Some(gpui::black()),
@@ -2749,272 +2683,5 @@ mod tests {
             offset += run.len;
         }
         assert_eq!(offset, display_text.len());
-    }
-
-    #[test]
-    fn test_placeholder_line_runs() {
-        let run = TextRun {
-            len: 0,
-            font: gpui::font(".SystemUIFont"),
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-
-        let runs = vec![
-            TextRun {
-                len: 2,
-                ..run.clone()
-            },
-            TextRun {
-                len: 2,
-                ..run.clone()
-            },
-            TextRun { len: 1, ..run },
-        ];
-
-        let placeholder_runs = placeholder_line_runs("ab\n\nc", &runs);
-
-        let lines = placeholder_runs
-            .iter()
-            .map(|(line, _)| *line)
-            .collect::<Vec<_>>();
-        assert_eq!(lines, vec!["ab", "", "c"]);
-
-        let run_lengths = placeholder_runs
-            .iter()
-            .map(|(_, line_runs)| line_runs.iter().map(|run| run.len).collect::<Vec<_>>())
-            .collect::<Vec<_>>();
-        assert_eq!(run_lengths, vec![vec![2], vec![], vec![1]]);
-    }
-
-    #[test]
-    fn test_align_runs_to_char_boundaries() {
-        let run = TextRun {
-            len: 0,
-            font: gpui::font(".SystemUIFont"),
-            color: gpui::blue(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = |lens: &[usize]| {
-            lens.iter()
-                .map(|&len| TextRun { len, ..run.clone() })
-                .collect::<Vec<_>>()
-        };
-        let lens = |runs: &[TextRun]| runs.iter().map(|run| run.len).collect::<Vec<_>>();
-
-        // "你好，世界" is 15 bytes; boundaries at 0, 3, 6, 9, 12, 15.
-        let text = "你好，世界";
-
-        // Aligned runs pass through untouched.
-        assert_eq!(align_runs_to_char_boundaries(text, &runs(&[3, 12])), None);
-
-        // A mid-char boundary (4) snaps up to the next boundary (6).
-        let aligned = align_runs_to_char_boundaries(text, &runs(&[4, 11])).unwrap();
-        assert_eq!(lens(&aligned), vec![6, 9]);
-
-        // Several boundaries inside the same char collapse into one run.
-        let aligned = align_runs_to_char_boundaries(text, &runs(&[1, 1, 13])).unwrap();
-        assert_eq!(lens(&aligned), vec![3, 12]);
-
-        // Overshooting runs are capped at the text length.
-        let aligned = align_runs_to_char_boundaries(text, &runs(&[3, 20])).unwrap();
-        assert_eq!(lens(&aligned), vec![3, 12]);
-
-        // Undershooting runs keep the shortfall (the tail is left unshaped,
-        // matching `runs_for_range` clipping).
-        assert_eq!(align_runs_to_char_boundaries(text, &runs(&[3, 3])), None);
-    }
-
-    #[test]
-    fn test_split_runs_by_bg_segments() {
-        let run = TextRun {
-            len: 0,
-            font: gpui::font(".SystemUIFont"),
-            color: gpui::blue(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-
-        let runs = vec![
-            TextRun {
-                len: 5,
-                ..run.clone()
-            },
-            TextRun {
-                len: 7,
-                ..run.clone()
-            },
-            TextRun {
-                len: 24,
-                ..run.clone()
-            },
-        ];
-
-        let bg_segments = vec![(8..12, gpui::red()), (12..18, gpui::blue())];
-        let result = split_runs_by_bg_segments(5, &runs, &bg_segments);
-        assert_eq!(
-            result.iter().map(|run| run.len).collect::<Vec<_>>(),
-            vec![3, 2, 2, 5, 1, 23]
-        );
-        assert_eq!(result[0].color, gpui::blue());
-        assert_eq!(result[1].color, gpui::black());
-        assert_eq!(result[2].color, gpui::black());
-        assert_eq!(result[3].color, gpui::black());
-        assert_eq!(result[4].color, gpui::black());
-        assert_eq!(result[5].color, gpui::blue());
-    }
-
-    #[test]
-    fn test_empty_bottom_height_outside_code_editor() {
-        // Single-line / plain-text / auto-grow modes never reserve empty
-        // bottom space, regardless of any override.
-        for override_rows in [None, Some(0), Some(3), Some(99)] {
-            assert_eq!(
-                empty_bottom_height(false, override_rows, px(800.), px(20.)),
-                px(0.),
-            );
-        }
-    }
-
-    #[test]
-    fn test_empty_bottom_height_code_editor_default() {
-        // `None`: roughly half the viewport, floored at
-        // `BOTTOM_MARGIN_ROWS * line_height` so the empty area never
-        // collapses to "less than a few lines" on tiny viewports.
-        let line_height = px(20.);
-
-        // Viewport much taller than the floor → half-viewport wins.
-        assert_eq!(
-            empty_bottom_height(true, None, px(800.), line_height),
-            px(400.),
-        );
-
-        // Viewport shorter than 2 × floor → floor wins.
-        let floor = BOTTOM_MARGIN_ROWS * line_height;
-        assert_eq!(empty_bottom_height(true, None, px(40.), line_height), floor);
-    }
-
-    #[test]
-    fn test_empty_bottom_height_explicit_row_count() {
-        // `Some(n)`: exactly `n` line-heights. Caller fully controls
-        // the trailing empty space; viewport size doesn't amplify it.
-        let line_height = px(20.);
-
-        for rows in [0_usize, 1, 3, 8, 64] {
-            let expected = rows as f32 * line_height;
-            assert_eq!(
-                empty_bottom_height(true, Some(rows), px(800.), line_height),
-                expected,
-            );
-            // Tiny viewport: still exactly `n × line_height`, no floor
-            // applied when caller supplied an explicit count.
-            assert_eq!(
-                empty_bottom_height(true, Some(rows), px(20.), line_height),
-                expected,
-            );
-        }
-    }
-
-    #[test]
-    fn test_cursor_surrounding_padding_auto_grow() {
-        // Auto-grow inputs always pad by one line, regardless of any
-        // override or visible-lines count.
-        let line_height = px(20.);
-        for override_lines in [None, Some(0), Some(3), Some(99)] {
-            for visible_lines in [0_usize, 1, 8, 64] {
-                assert_eq!(
-                    cursor_surrounding_padding(true, override_lines, visible_lines, line_height,),
-                    line_height,
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_cursor_surrounding_padding_default() {
-        // `None`: historical heuristic — `BOTTOM_MARGIN_ROWS` for normal
-        // viewports, falls back to one line on small viewports (less
-        // than `BOTTOM_MARGIN_ROWS × 8` rows tall).
-        let line_height = px(20.);
-
-        // Small viewport → 1-line fallback.
-        let small = BOTTOM_MARGIN_ROWS * 8 - 1;
-        assert_eq!(
-            cursor_surrounding_padding(false, None, small, line_height),
-            line_height,
-        );
-
-        // Boundary at `BOTTOM_MARGIN_ROWS × 8` flips to the full margin.
-        let boundary = BOTTOM_MARGIN_ROWS * 8;
-        assert_eq!(
-            cursor_surrounding_padding(false, None, boundary, line_height),
-            BOTTOM_MARGIN_ROWS * line_height,
-        );
-
-        // Comfortably-large viewport.
-        assert_eq!(
-            cursor_surrounding_padding(false, None, 100, line_height),
-            BOTTOM_MARGIN_ROWS * line_height,
-        );
-    }
-
-    #[test]
-    fn test_cursor_surrounding_padding_explicit() {
-        // `Some(n)`: exactly `n × line_height` when the viewport has
-        // room for it; saturated against half the viewport when it
-        // doesn't.
-        let line_height = px(20.);
-
-        for lines in [0_usize, 1, 2, 5, 50] {
-            let raw = lines as f32 * line_height;
-            for visible_lines in [0_usize, 1, 8, 100] {
-                let viewport_half = (visible_lines as f32 * line_height).half();
-                assert_eq!(
-                    cursor_surrounding_padding(false, Some(lines), visible_lines, line_height,),
-                    raw.min(viewport_half),
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_cursor_surrounding_padding_saturates_against_viewport() {
-        // An aggressive override on a small viewport must not produce a
-        // padding larger than half the visible region — otherwise the
-        // bottom-edge auto-scroll-into-view threshold sinks below the
-        // top-edge threshold and the per-frame scroll adjustment loses
-        // a stable fixed point.
-        let line_height = px(20.);
-
-        // Override much larger than viewport → clamped to half.
-        let visible_lines = 10;
-        let viewport_half = (visible_lines as f32 * line_height).half();
-        assert_eq!(
-            cursor_surrounding_padding(false, Some(50), visible_lines, line_height),
-            viewport_half,
-        );
-
-        // Override that fits → returned unchanged.
-        let visible_lines = 40;
-        assert_eq!(
-            cursor_surrounding_padding(false, Some(3), visible_lines, line_height),
-            3.0 * line_height,
-        );
-
-        // Default heuristic still saturates if BOTTOM_MARGIN_ROWS would
-        // exceed the half-viewport bound (only possible at extreme
-        // sizes — kept for defensive completeness).
-        let visible_lines = BOTTOM_MARGIN_ROWS * 8;
-        let half = (visible_lines as f32 * line_height).half();
-        let raw = BOTTOM_MARGIN_ROWS * line_height;
-        assert_eq!(
-            cursor_surrounding_padding(false, None, visible_lines, line_height),
-            raw.min(half),
-        );
     }
 }

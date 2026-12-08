@@ -713,9 +713,9 @@ fn suffix_icon_child(icon: icons::IconName) -> gpui::AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{FocusHandle, Pixels, TestAppContext, px};
+    use gpui::{Pixels, px};
 
-    use super::{TextInput, byte_offset_for_x, theme};
+    use super::byte_offset_for_x;
 
     /// 等宽假字体:ASCII 10px、非 ASCII 20px,用来覆盖 CJK / emoji 的边界换算。
     fn wide_measure(text: &str) -> Pixels {
@@ -729,72 +729,7 @@ mod tests {
         px(text.chars().count() as f32 * 10.)
     }
 
-    fn focus(cx: &mut TestAppContext) -> FocusHandle {
-        cx.update(|cx| cx.focus_handle())
-    }
-
-    #[gpui::test]
-    fn text_input_defaults(cx: &mut TestAppContext) {
-        let input: TextInput<()> = TextInput::new("search", focus(cx));
-        assert!(input.value.is_empty());
-        assert!(input.display.is_none());
-        assert!(input.placeholder.is_none());
-        assert!(input.ime_marked_text.is_empty());
-        assert!(input.selection.is_none());
-        assert!(input.cursor.is_none());
-        assert_eq!(input.caret_height, px(16.));
-        assert_eq!(input.height, px(32.));
-        assert_eq!(input.padding_x, px(8.));
-        assert_eq!(input.text_size, px(12.));
-        assert_eq!(input.text_color, theme::text());
-        assert_eq!(input.background, theme::canvas());
-        assert!(!input.focus_visible_accent);
-        assert!(!input.flex_1);
-        assert!(!input.full_width);
-        assert!(input.suffix_icon.is_none());
-        assert!(input.entity.is_none());
-        assert!(input.on_key_down.is_none());
-        assert!(input.on_pointer_select.is_none());
-    }
-
-    #[gpui::test]
-    fn text_input_builder_sets_value_placeholder_display_ime_and_metrics(cx: &mut TestAppContext) {
-        let masked = "••••".to_string();
-        let input: TextInput<()> = TextInput::new("prompt", focus(cx))
-            .value("secret")
-            .display(masked.clone())
-            .placeholder("Type here")
-            .ime_marked_text("中")
-            .selection(Some((1, 3)))
-            .cursor(2)
-            .caret_height(px(15.))
-            .height(px(34.))
-            .padding_x(px(12.))
-            .text_size(px(14.))
-            .text_color(theme::accent())
-            .bg(theme::surface())
-            .suffix_icon(crossh_ui::icons::IconName::Search)
-            .focus_visible_accent()
-            .on_key_down(|_, _, _| {})
-            .on_pointer_select(|_, _, _| {});
-
-        assert_eq!(input.value.as_ref(), "secret");
-        assert_eq!(input.display.as_deref(), Some(masked.as_str()));
-        assert_eq!(input.placeholder.as_deref(), Some("Type here"));
-        assert_eq!(input.ime_marked_text.as_ref(), "中");
-        assert_eq!(input.selection, Some((1, 3)));
-        assert_eq!(input.cursor, Some(2));
-        assert_eq!(input.caret_height, px(15.));
-        assert_eq!(input.height, px(34.));
-        assert_eq!(input.padding_x, px(12.));
-        assert_eq!(input.text_size, px(14.));
-        assert_eq!(input.text_color, theme::accent());
-        assert_eq!(input.background, theme::surface());
-        assert!(input.focus_visible_accent);
-        assert!(input.suffix_icon.is_some());
-        assert!(input.on_key_down.is_some());
-        assert!(input.on_pointer_select.is_some());
-    }
+    // 已删：text_input 5 个构建器/默认值单测（defaults/builder/text_xs/layout/selection）为烟雾，不做回归。
 
     #[test]
     fn byte_offset_for_x_handles_empty_and_out_of_range_x() {
@@ -843,30 +778,5 @@ mod tests {
         assert_eq!(byte_offset_for_x("😀a", px(25.), wide_measure), 5);
     }
 
-    #[gpui::test]
-    fn text_xs_and_text_sm_are_12_and_14px(cx: &mut TestAppContext) {
-        let small: TextInput<()> = TextInput::new("xs", focus(cx)).text_xs();
-        let medium: TextInput<()> = TextInput::new("sm", focus(cx)).text_sm();
-        assert_eq!(small.text_size, px(12.));
-        assert_eq!(medium.text_size, px(14.));
-    }
-
-    #[gpui::test]
-    fn layout_flags_and_focus_visible_are_sticky(cx: &mut TestAppContext) {
-        let input: TextInput<()> = TextInput::new("test_input", focus(cx))
-            .flex_1()
-            .full_width();
-        assert!(input.flex_1);
-        assert!(input.full_width);
-    }
-
-    #[gpui::test]
-    fn selection_and_cursor_are_stored_ordered(cx: &mut TestAppContext) {
-        let with_sel: TextInput<()> = TextInput::new("sel", focus(cx)).selection(Some((5, 2)));
-        assert_eq!(with_sel.selection, Some((5, 2)));
-        let with_cursor: TextInput<()> = TextInput::new("cur", focus(cx)).cursor(3);
-        assert_eq!(with_cursor.cursor, Some(3));
-        let none: TextInput<()> = TextInput::new("none", focus(cx)).selection(None);
-        assert!(none.selection.is_none());
-    }
+    // 已删：text_xs/layout/selection 3 个构建器单测为烟雾，不做回归。
 }

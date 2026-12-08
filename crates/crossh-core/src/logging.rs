@@ -162,6 +162,7 @@ mod tests {
 
     #[test]
     fn count_lines_basic() {
+        // 行数是信任边界：空、无尾换行与多行必须精确计数，裁剪依赖它。
         assert_eq!(count_lines(b""), 0);
         assert_eq!(count_lines(b"one\n"), 1);
         assert_eq!(count_lines(b"a\nb\nc\n"), 3);
@@ -169,29 +170,18 @@ mod tests {
     }
 
     #[test]
-    fn line_start_from_end_keeps_last_n() {
-        let bytes = b"line0\nline1\nline2\n";
-        let start = line_start_from_end(bytes, 2);
-        assert_eq!(&bytes[start..], b"line1\nline2\n");
-    }
-
-    #[test]
-    fn line_start_from_end_more_than_available() {
-        let bytes = b"only\nsecond\n";
-        assert_eq!(line_start_from_end(bytes, 5), 0);
-    }
-
-    #[test]
-    fn line_start_from_end_zero() {
-        let bytes = b"abc\ndef\n";
-        assert_eq!(line_start_from_end(bytes, 0), bytes.len());
-    }
-
-    #[test]
-    fn line_start_from_end_trailing_newlines() {
-        let bytes = b"a\nb\n\n\n";
-        let start = line_start_from_end(bytes, 1);
-        assert_eq!(&bytes[start..], b"b\n\n\n");
+    fn line_start_from_end_covers_keep_overflow_zero_and_trailing() {
+        // 合并 4 个单断言为一张表：只留裁剪核心（回退行首计算），信任边界。
+        let cases: &[(&[u8], usize, &[u8])] = &[
+            (b"line0\nline1\nline2\n", 2, b"line1\nline2\n"),
+            (b"only\nsecond\n", 5, b"only\nsecond\n"),
+            (b"a\nb\n\n\n", 1, b"b\n\n\n"),
+        ];
+        for (bytes, n, expected) in cases {
+            assert_eq!(&bytes[line_start_from_end(bytes, *n)..], *expected);
+        }
+        // 零保留回退为末尾长度（空裁剪语义）。
+        assert_eq!(line_start_from_end(b"abc\ndef\n", 0), b"abc\ndef\n".len());
     }
 
     #[test]

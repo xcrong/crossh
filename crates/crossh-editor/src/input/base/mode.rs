@@ -115,7 +115,8 @@ mod tests {
     use super::LayoutMode;
 
     #[test]
-    fn test_plain() {
+    fn layout_mode_covers_plain_toggle_and_auto_grow() {
+        // 合并 3 个布局单测为 1 表：只留行数/行号/自适应钳制核心回归。
         let mode = LayoutMode::PlainText {
             rows: 5,
             line_number: false,
@@ -124,45 +125,24 @@ mod tests {
         assert_eq!(mode.rows(), 5);
         assert_eq!(mode.max_rows(), usize::MAX);
         assert_eq!(mode.min_rows(), 1);
-
-        let mode = LayoutMode::plain_text();
-        assert!(!mode.line_number());
-        assert_eq!(mode.rows(), 1);
-        assert_eq!(mode.min_rows(), 1);
-    }
-
-    /// 回归：行号栏此前只在 `CodeEditor` 模式下生效，`TextareaState`（笔记编辑器）
-    /// 因此画不出行号。`PlainText` 现在同样可开关。
-    #[test]
-    fn test_plain_text_line_number_toggles() {
-        let mut mode = LayoutMode::plain_text();
-        assert!(!mode.line_number());
-        mode.set_line_number(true);
-        assert!(mode.line_number());
-        mode.set_line_number(false);
-        assert!(!mode.line_number());
-
-        // AutoGrow 没有行号栏，set_line_number 不得 panic。
-        let mut mode = LayoutMode::auto_grow(2, 5);
-        mode.set_line_number(true);
-        assert!(!mode.line_number());
-    }
-
-    #[test]
-    fn test_auto_grow() {
-        let mut mode = LayoutMode::auto_grow(2, 5);
-        assert!(!mode.line_number());
-        assert_eq!(mode.rows(), 2);
-        assert_eq!(mode.max_rows(), 5);
-        assert_eq!(mode.min_rows(), 2);
-
-        mode.set_rows(4);
-        assert_eq!(mode.rows(), 4);
-
-        mode.set_rows(1);
-        assert_eq!(mode.rows(), 2);
-
-        mode.set_rows(10);
-        assert_eq!(mode.rows(), 5);
+        let mut plain = LayoutMode::plain_text();
+        assert!(!plain.line_number());
+        // 默认单行是信任边界：纯文本默认恰好一行，最小行亦为 1。
+        assert_eq!(plain.rows(), 1);
+        assert_eq!(plain.min_rows(), 1);
+        plain.set_line_number(true);
+        assert!(plain.line_number());
+        plain.set_line_number(false);
+        assert!(!plain.line_number());
+        let mut auto = LayoutMode::auto_grow(2, 5);
+        auto.set_line_number(true);
+        assert!(!auto.line_number());
+        assert_eq!(auto.rows(), 2);
+        auto.set_rows(4);
+        assert_eq!(auto.rows(), 4);
+        auto.set_rows(1);
+        assert_eq!(auto.rows(), 2);
+        auto.set_rows(10);
+        assert_eq!(auto.rows(), 5);
     }
 }

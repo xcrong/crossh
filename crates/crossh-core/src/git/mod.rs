@@ -34,6 +34,7 @@ mod tests {
 
     #[test]
     fn parses_numstat_with_renames_and_binaries() {
+        // numstat 是信任边界：重命名与二进制必须按字节名精确映射，缺失返回 None。
         let bytes = b"2\t1\trenamed.txt\0-\t-\tb.bin\x000\t0\t\0old name\0new name\0";
         let map = numstat_map(bytes);
         assert_eq!(map.get(b"renamed.txt".as_slice()), Some(&(2, 1)));

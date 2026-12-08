@@ -241,7 +241,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frame_accepts_application_owned_content_and_style() {
+    fn input_base_style_covers_content_and_semantic_override() {
+        // 合并 2 个样式单测为 1：内容挂载 + 语义覆盖，只留核心回归。
         let _ = InputBase::new("input")
             .focused(true)
             .disabled(false)
@@ -252,16 +253,11 @@ mod tests {
             })
             .child("value")
             .opacity(0.8);
-    }
-
-    #[test]
-    fn semantic_state_styles_override_the_normal_style() {
         let focused = InputBase::new("focused")
             .focused(true)
             .border_color(gpui::red())
             .styles(|styles| styles.focused(|style| style.border_color(gpui::blue())));
         assert_eq!(focused.resolved_style().border_color, Some(gpui::blue()));
-
         let disabled = InputBase::new("disabled")
             .focused(true)
             .disabled(true)

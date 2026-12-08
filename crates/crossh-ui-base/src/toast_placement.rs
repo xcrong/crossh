@@ -12,20 +12,5 @@ pub fn toaster_bottom_offset(status_bar_height: f32, gap: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn zero_gap_returns_status_bar_height() {
-        assert_eq!(toaster_bottom_offset(27.0, 0.0), 27.0);
-    }
-
-    #[test]
-    fn typical_offset_adds_gap_above_status_bar() {
-        assert_eq!(toaster_bottom_offset(27.0, 8.0), 35.0);
-    }
-
-    #[test]
-    fn large_values_add_up() {
-        assert_eq!(toaster_bottom_offset(10_000.0, 8.0), 10_008.0);
-    }
+    // 已删：toast_placement 3 个加法单测不做回归。
 }

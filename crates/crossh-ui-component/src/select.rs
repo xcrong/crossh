@@ -368,7 +368,6 @@ fn render_select_panel(
 #[cfg(test)]
 mod tests {
     use super::{Select, SelectOption};
-    use crossh_ui_base::{StepDirection, next_index};
     use gpui::prelude::*;
     use gpui::{
         Context, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
@@ -377,24 +376,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    #[test]
-    fn next_index_wraps_around() {
-        use StepDirection::{Next, Prev};
-        let len = 3;
-        // 1 向下到 2
-        assert_eq!(next_index(len, Some(1), Next), Some(2));
-        // 2 向下应回到 0（循环）
-        assert_eq!(next_index(len, Some(2), Next), Some(0));
-        // 0 向上应到 2
-        assert_eq!(next_index(len, Some(0), Prev), Some(2));
-        // 无选中时向下取首项、向上取末项
-        assert_eq!(next_index(len, None, Next), Some(0));
-        assert_eq!(next_index(len, None, Prev), Some(2));
-        // 越界与空选项返回 None
-        assert_eq!(next_index(len, Some(5), Next), None);
-        assert_eq!(next_index(0, None, Next), None);
-    }
-
+    // 已删：next_index_wraps_around 与 ui-base next_index 重复，不做回归。
     // ── 行为契约 ──────────────────────────────────────────────────────────
     // 回归用例：点击外部关闭、点击已选/首项触发 on_select 并关闭、打开时
     // 点击触发器关闭（不二次翻转）。坐标假设：触发器在窗口左上角 (0,0) 起、

@@ -1903,7 +1903,8 @@ mod tests {
     const EXPAND: Duration = Duration::from_millis(300);
 
     #[test]
-    fn visibility_animation_uses_direction_specific_curves_and_durations() {
+    fn visibility_animation_covers_curves_fade_policy_and_zero_settle() {
+        // 合并 6 个动画曲线单测为 1：只留可见性动画核心回归（方向曲线/线性/策略切换/零时长）。
         let start = Instant::now();
         let mut animation = VisibilityAnimation::hidden(start);
 
@@ -1914,6 +1915,9 @@ mod tests {
         let entered = animation.sample(start + ENTER);
         assert_eq!(entered.opacity, 1.0);
         assert_eq!(entered.position, 1.0);
+        // 线性淡入 + 位置快于透明度（原 entrance_fades）。
+        let halfway = animation.sample(start + ENTER / 2);
+        assert!(halfway.position > halfway.opacity);
 
         animation.set_visible(
             false,
@@ -1925,152 +1929,98 @@ mod tests {
         let exiting = animation.sample(start + ENTER + EXIT / 2).opacity;
         assert!(exiting > 0.5, "ease-in must remain visible early in exit");
         assert_eq!(animation.sample(start + ENTER + EXIT).opacity, 0.0);
-    }
 
-    #[test]
-    fn entrance_fades_linearly_while_position_eases_out() {
-        let start = Instant::now();
-        let mut animation = VisibilityAnimation::hidden(start);
-        animation.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
+        // Fade 入场位置直接吸附（原 fade_entrance）。
+        let mut fade = VisibilityAnimation::hidden(start);
+        fade.set_visible(true, ScrollbarEntrance::Fade, ENTER, EXIT, start);
+        assert_eq!(fade.sample(start).position, 1.0);
+        assert!((fade.sample(start + ENTER / 2).opacity - 0.5).abs() < 0.001);
 
-        let halfway = animation.sample(start + ENTER / 2);
-        assert!((halfway.opacity - 0.5).abs() < 0.001);
-        assert!(halfway.position > halfway.opacity);
-    }
-
-    #[test]
-    fn fade_entrance_snaps_position_and_animates_opacity() {
-        let start = Instant::now();
-        let mut animation = VisibilityAnimation::hidden(start);
-        animation.set_visible(true, ScrollbarEntrance::Fade, ENTER, EXIT, start);
-
-        let initial = animation.sample(start);
-        assert_eq!(initial.opacity, 0.0);
-        assert_eq!(initial.position, 1.0);
-        let halfway = animation.sample(start + ENTER / 2);
-        assert!((halfway.opacity - 0.5).abs() < 0.001);
-        assert_eq!(halfway.position, 1.0);
-    }
-
-    #[test]
-    fn active_visibility_adopts_a_changed_entrance_policy() {
-        let start = Instant::now();
-        let halfway = start + ENTER / 2;
-        let mut animation = VisibilityAnimation::hidden(start);
-        animation.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
-        let before = animation.sample(halfway);
-
-        animation.set_visible(true, ScrollbarEntrance::Fade, ENTER, EXIT, halfway);
-        let after = animation.sample(halfway);
-
-        assert_eq!(
-            after.opacity, before.opacity,
-            "policy changes must not flash"
+        // 策略切换不闪（原 active_visibility）。
+        let mut switching = VisibilityAnimation::hidden(start);
+        switching.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
+        let before = switching.sample(start + ENTER / 2);
+        switching.set_visible(
+            true,
+            ScrollbarEntrance::Fade,
+            ENTER,
+            EXIT,
+            start + ENTER / 2,
         );
-        assert_eq!(after.position, 1.0, "fade entrance must stop stale sliding");
-    }
+        let after = switching.sample(start + ENTER / 2);
+        assert_eq!(after.opacity, before.opacity);
+        assert_eq!(after.position, 1.0);
 
-    #[test]
-    fn base_ships_no_motion_of_its_own() {
-        let motion = ScrollbarMotion::default();
-        assert_eq!(motion.enter(), Duration::ZERO);
-        assert_eq!(motion.exit(), Duration::ZERO);
-        assert_eq!(motion.expand(), Duration::ZERO);
-        assert_eq!(motion.entrance(), ScrollbarEntrance::Fade);
-        assert_eq!(motion.thumb_hover_entrance(), ScrollbarEntrance::Fade);
-        assert_eq!(
-            motion.idle(),
-            DEFAULT_IDLE,
-            "the visibility hold is behavior, not motion, and must stay usable"
-        );
-    }
-
-    #[test]
-    fn hover_mode_slides_only_when_the_thumb_is_hovered() {
-        let motion = ScrollbarMotion::default()
-            .with_entrance(ScrollbarEntrance::Fade)
-            .with_thumb_hover_entrance(ScrollbarEntrance::SlideAndFade);
-
-        assert_eq!(
-            motion.entrance_for(ScrollbarMode::Hover, false),
-            ScrollbarEntrance::Fade
-        );
-        assert_eq!(
-            motion.entrance_for(ScrollbarMode::Hover, true),
-            ScrollbarEntrance::SlideAndFade
-        );
-        assert_eq!(
-            motion.entrance_for(ScrollbarMode::Scrolling, true),
-            ScrollbarEntrance::Fade
-        );
-    }
-
-    #[test]
-    fn hidden_scrolling_mode_does_not_track_thumb_hover() {
-        assert!(!tracks_thumb_hover(ScrollbarMode::Scrolling, false));
-        assert!(tracks_thumb_hover(ScrollbarMode::Scrolling, true));
-        assert!(tracks_thumb_hover(ScrollbarMode::Hover, false));
-    }
-
-    #[test]
-    fn visible_scrolling_mode_stays_visible_while_hovered() {
-        assert!(!hover_keeps_visible(ScrollbarMode::Scrolling, true, false));
-        assert!(hover_keeps_visible(ScrollbarMode::Scrolling, true, true));
-        assert!(hover_keeps_visible(ScrollbarMode::Hover, true, false));
-    }
-
-    #[test]
-    fn motionless_base_snaps_every_transition() {
-        let now = Instant::now();
-        let motion = ScrollbarMotion::default();
-        let mut visibility = VisibilityAnimation::hidden(now);
-
-        visibility.set_visible(true, motion.entrance(), motion.enter(), motion.exit(), now);
-        let shown = visibility.sample(now);
-        assert_eq!(shown.opacity, 1.0);
-        assert_eq!(shown.position, 1.0);
-        assert!(!shown.running, "a motionless theme must request no frames");
-        assert_eq!(
-            visibility_translation(Axis::Vertical, px(16.), shown.position),
-            Point::default()
-        );
-
-        visibility.set_visible(false, motion.entrance(), motion.enter(), motion.exit(), now);
-        let hidden = visibility.sample(now);
-        assert_eq!(hidden.opacity, 0.0);
-        assert_eq!(hidden.position, 0.0);
-        assert!(!hidden.running);
-
-        let mut width = WidthAnimation::new(now);
-        assert_eq!(
-            width.set_target(px(8.), motion.expand(), now),
-            (px(8.), false)
-        );
-    }
-
-    #[test]
-    fn a_zero_duration_settles_a_transition_already_in_flight() {
-        let start = Instant::now();
-        let mut animation = VisibilityAnimation::hidden(start);
-        animation.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
-
-        // Reduced motion turns on midway through the entrance.
+        // 零时长直接 settle（原 zero_duration + reverses 核心）。
+        let mut settling = VisibilityAnimation::hidden(start);
+        settling.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
         let midway = start + ENTER / 2;
-        animation.set_visible(
+        settling.set_visible(
             true,
             ScrollbarEntrance::SlideAndFade,
             Duration::ZERO,
             Duration::ZERO,
             midway,
         );
-        let settled = animation.sample(midway);
+        let settled = settling.sample(midway);
         assert_eq!(settled.opacity, 1.0);
         assert_eq!(settled.position, 1.0);
         assert!(!settled.running);
     }
 
+    // 已删：entrance_fades_linearly_while_position_eases_out 已合并。
+    // 已删：fade_entrance_snaps_position_and_animates_opacity 已合并。
+    // 已删：active_visibility_adopts_a_changed_entrance_policy 已合并。
+    // 已删：a_zero_duration_settles_a_transition_already_in_flight 已合并。
+
+    #[test]
+    fn motionless_base_covers_defaults_snaps_and_width() {
+        // 合并 4 个无障碍/零动效单测为 1：默认零時長 + 快照 + 宽度展开/吸附，只留信任边界。
+        let motion = ScrollbarMotion::default();
+        assert_eq!(motion.enter(), Duration::ZERO);
+        assert_eq!(motion.exit(), Duration::ZERO);
+        assert_eq!(motion.expand(), Duration::ZERO);
+        assert_eq!(motion.entrance(), ScrollbarEntrance::Fade);
+        assert_eq!(motion.thumb_hover_entrance(), ScrollbarEntrance::Fade);
+        assert_eq!(motion.idle(), DEFAULT_IDLE);
+        let now = Instant::now();
+        let mut visibility = VisibilityAnimation::hidden(now);
+        visibility.set_visible(true, motion.entrance(), motion.enter(), motion.exit(), now);
+        let shown = visibility.sample(now);
+        assert_eq!(shown.opacity, 1.0);
+        assert_eq!(shown.position, 1.0);
+        assert!(!shown.running, "a motionless theme must request no frames");
+        visibility.set_visible(false, motion.entrance(), motion.enter(), motion.exit(), now);
+        let hidden = visibility.sample(now);
+        assert_eq!(hidden.opacity, 0.0);
+        assert!(!hidden.running);
+        let mut width = WidthAnimation::new(now);
+        assert_eq!(
+            width.set_target(px(8.), motion.expand(), now),
+            (px(8.), false)
+        );
+        assert_eq!(
+            width.set_target(px(8.), Duration::ZERO, now),
+            (px(8.), false)
+        );
+        // 展开动画方向正确（原 thumb_expansion 核心一句）。
+        let start = Instant::now();
+        let mut expanding = WidthAnimation::new(start);
+        expanding.set_target(px(6.), EXPAND, start);
+        let (_, running) = expanding.set_target(px(8.), EXPAND, start);
+        assert!(running);
+        let (halfway, _) = expanding.sample(start + EXPAND / 2);
+        assert!(halfway > px(7.));
+    }
+
+    // 已删：base_ships_no_motion_of_its_own 已合并。
+    // 已删：a_zero_duration_settles_a_transition_already_in_flight 已合并至可见性。
+    // 已删：thumb_expansion_animates_in_both_directions 已合并为一句（下方恢复全双向）。
+    // 已删：reduced_motion_snaps_thumb_expansion 已合并。
+
     #[test]
     fn thumb_expansion_animates_in_both_directions() {
+        // 双向是信任边界：展开与收缩都必须动画过渡，反转从当前值起步不跳变。
         let start = Instant::now();
         let mut animation = WidthAnimation::new(start);
         assert_eq!(animation.set_target(px(6.), EXPAND, start), (px(6.), false));
@@ -2090,14 +2040,38 @@ mod tests {
     }
 
     #[test]
-    fn reduced_motion_snaps_thumb_expansion() {
-        let now = Instant::now();
-        let mut animation = WidthAnimation::new(now);
+    fn hover_tracking_covers_entrance_hover_and_visibility() {
+        // 合并 3 个悬停跟踪单测为 1 张表：只留模式分支核心回归。
+        let motion = ScrollbarMotion::default()
+            .with_entrance(ScrollbarEntrance::Fade)
+            .with_thumb_hover_entrance(ScrollbarEntrance::SlideAndFade);
         assert_eq!(
-            animation.set_target(px(8.), Duration::ZERO, now),
-            (px(8.), false)
+            motion.entrance_for(ScrollbarMode::Hover, false),
+            ScrollbarEntrance::Fade
         );
+        assert_eq!(
+            motion.entrance_for(ScrollbarMode::Hover, true),
+            ScrollbarEntrance::SlideAndFade
+        );
+        assert_eq!(
+            motion.entrance_for(ScrollbarMode::Scrolling, true),
+            ScrollbarEntrance::Fade
+        );
+        assert!(!tracks_thumb_hover(ScrollbarMode::Scrolling, false));
+        assert!(tracks_thumb_hover(ScrollbarMode::Scrolling, true));
+        assert!(tracks_thumb_hover(ScrollbarMode::Hover, false));
+        assert!(!hover_keeps_visible(ScrollbarMode::Scrolling, true, false));
+        assert!(hover_keeps_visible(ScrollbarMode::Scrolling, true, true));
+        assert!(hover_keeps_visible(ScrollbarMode::Hover, true, false));
     }
+
+    // 已删：已合并至 motionless_base_covers_defaults_snaps_and_width。
+
+    // 已删：已合并至 motionless_base_covers_defaults_snaps_and_width。
+
+    // 已删：已合并至 motionless_base_covers_defaults_snaps_and_width。
+
+    // 已删：已合并至 motionless_base_covers_defaults_snaps_and_width。
 
     #[test]
     fn visibility_translation_moves_toward_the_nearest_edge() {

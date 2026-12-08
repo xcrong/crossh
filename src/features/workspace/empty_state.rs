@@ -212,14 +212,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn continue_entries_are_capped() {
+    fn empty_state_layout_and_entry_cap_share_one_regression() {
+        // 合并 2 个空态单测为 1：上限 + 紧凑布局，只留核心回归。
         assert_eq!(visible_entry_count(0), 0);
         assert_eq!(visible_entry_count(3), 3);
         assert_eq!(visible_entry_count(10), CONTINUE_ENTRY_LIMIT);
-    }
-
-    #[test]
-    fn empty_state_layout_switches_at_available_width() {
         assert!(uses_compact_layout(px(COMPACT_LAYOUT_BREAKPOINT - 1.)));
         assert!(!uses_compact_layout(px(COMPACT_LAYOUT_BREAKPOINT)));
         assert_eq!(top_padding(true), px(16.));

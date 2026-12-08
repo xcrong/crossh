@@ -60,28 +60,19 @@ mod tests {
     }
 
     #[test]
-    fn right_side_measures_from_left_edge() {
+    fn split_drag_geometry_covers_sides_height_and_clamp() {
+        // 合并 4 个几何单测为 1 张表：只留手柄换算核心回归。
         let bounds = bounds();
-        assert_eq!(drag_width(SplitHandleSide::Right, &bounds, px(140.)), 100.0);
-        assert_eq!(drag_width(SplitHandleSide::Right, &bounds, px(40.)), 0.0);
-    }
-
-    #[test]
-    fn left_side_measures_from_right_edge() {
-        let bounds = bounds();
-        assert_eq!(drag_width(SplitHandleSide::Left, &bounds, px(140.)), 100.0);
-        assert_eq!(drag_width(SplitHandleSide::Left, &bounds, px(240.)), 0.0);
-    }
-
-    #[test]
-    fn height_measures_from_top_edge() {
-        let bounds = bounds();
+        for (side, x, expected) in [
+            (SplitHandleSide::Right, 140., 100.0),
+            (SplitHandleSide::Right, 40., 0.0),
+            (SplitHandleSide::Left, 140., 100.0),
+            (SplitHandleSide::Left, 240., 0.0),
+        ] {
+            assert_eq!(drag_width(side, &bounds, px(x)), expected);
+        }
         assert_eq!(drag_height(&bounds, px(60.)), 50.0);
         assert_eq!(drag_height(&bounds, px(10.)), 0.0);
-    }
-
-    #[test]
-    fn size_clamps_to_given_range() {
         assert_eq!(clamp_size(20.0, 80.0, 600.0), 80.0);
         assert_eq!(clamp_size(700.0, 80.0, 600.0), 600.0);
         assert_eq!(clamp_size(200.0, 80.0, 600.0), 200.0);

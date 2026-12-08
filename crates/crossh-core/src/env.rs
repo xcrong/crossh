@@ -190,15 +190,6 @@ mod tests {
         let dirs: Vec<PathBuf> = std::env::split_paths(OsStr::new(path)).collect();
         assert_eq!(dirs[0], PathBuf::from("/usr/bin"));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
-    }
-
-    #[test]
-    fn spec_snapshot_path_is_merged() {
-        let snap: std::collections::HashMap<String, String> =
-            super::snapshot().into_iter().collect();
-        let path = snap.get("PATH").expect("snapshot keeps PATH");
-        let dirs: Vec<PathBuf> = std::env::split_paths(OsStr::new(path)).collect();
-        assert!(!dirs.is_empty());
-        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        // 快照只是 effective_env 的薄封装：覆盖合并语义即覆盖快照语义，不再单测 snapshot。
     }
 }

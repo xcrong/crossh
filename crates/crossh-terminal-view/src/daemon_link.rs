@@ -194,13 +194,4 @@ async fn run_link(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replay_done_never_shakes_frontend() {
-        // 新+新走 daemon nudge，新 GUI+旧 daemon 单流显示：两种都不抖。
-        assert!(!replay_done_needs_resize());
-    }
-}
+// （测试已精简：回放不抖由 `replay_done_needs_resize` 恒假保证，无需单测桩。）

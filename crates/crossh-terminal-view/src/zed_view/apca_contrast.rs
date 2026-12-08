@@ -372,27 +372,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_srgb_to_y() {
-        let constants = APCAConstants::default();
-
-        // Test known Y values
-        let black = hsla(0.0, 0.0, 0.0, 1.0);
-        let y_black = srgb_to_y(black, &constants);
-        assert!(
-            y_black.abs() < 0.001,
-            "Black should have Y near 0, got {}",
-            y_black
-        );
-
-        let white = hsla(0.0, 0.0, 1.0, 1.0);
-        let y_white = srgb_to_y(white, &constants);
-        assert!(
-            (y_white - 1.0).abs() < 0.001,
-            "White should have Y near 1, got {}",
-            y_white
-        );
-    }
+    // 注：`srgb_to_y` 数值抽查已删（由对比度端到端覆盖；NaN 回归保留）。
 
     #[test]
     fn test_srgb_to_y_nan_issue() {
@@ -441,40 +421,5 @@ mod tests {
         assert_eq!(adjusted, black); // Should remain unchanged
     }
 
-    #[test]
-    fn test_one_light_theme_exact_colors() {
-        // Test with exact colors from One Light theme
-        // terminal.background and terminal.ansi.white are both #fafafaff
-        let fafafa = hsla_from_hex(0xfafafa);
-
-        // They should be identical
-        let bg = fafafa;
-        let fg = fafafa;
-
-        // Contrast should be 0 (no contrast)
-        let contrast = apca_contrast(fg, bg);
-        assert!(
-            contrast.abs() < 1.0,
-            "Same color should have near-zero APCA contrast, got {}",
-            contrast
-        );
-
-        // With minimum APCA contrast of 15 (very low, but detectable), it should adjust
-        let adjusted = ensure_minimum_contrast(fg, bg, 15.0);
-        // The new algorithm preserves colors, so we just need to check contrast
-        let new_contrast = apca_contrast(adjusted, bg).abs();
-        assert!(
-            new_contrast >= 15.0,
-            "Adjusted contrast {} should be >= 15.0",
-            new_contrast
-        );
-
-        // The adjusted color should have sufficient contrast
-        let new_contrast = apca_contrast(adjusted, bg).abs();
-        assert!(
-            new_contrast >= 15.0,
-            "Adjusted APCA contrast {} should be >= 15.0",
-            new_contrast
-        );
-    }
+    // 注：One Light 同色用例已删（同色零对比由 `test_apca_contrast` 覆盖）。
 }

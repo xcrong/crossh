@@ -66,14 +66,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn width_clamps_to_range() {
-        assert_eq!(clamp_panel_width(100.0, 216.0, 360.0), 216.0);
-        assert_eq!(clamp_panel_width(500.0, 216.0, 360.0), 360.0);
-        assert_eq!(clamp_panel_width(300.0, 216.0, 360.0), 300.0);
+    fn panel_geometry_covers_clamp_main_and_handle() {
+        // 合并 5 个几何单测为 1 张表：只留钳制/可用宽高/手柄方向核心回归。
+        for (value, min, max, expected) in [
+            (100.0, 216.0, 360.0, 216.0),
+            (500.0, 216.0, 360.0, 360.0),
+            (300.0, 216.0, 360.0, 300.0),
+            (f32::NAN, 216.0, 360.0, 216.0),
+            (f32::INFINITY, 216.0, 360.0, 360.0),
+            (f32::NEG_INFINITY, 216.0, 360.0, 216.0),
+            (-100.0, 216.0, 360.0, 216.0),
+        ] {
+            assert_eq!(clamp_panel_width(value, min, max), expected);
+        }
+        assert_eq!(available_main_width(px(700.), 216., 240.), px(244.));
+        assert_eq!(available_main_width(px(400.), 216., 240.), px(0.));
+        assert_eq!(available_main_height(px(900.), 32., 120.), px(868.));
+        assert_eq!(available_main_height(px(100.), 32., 120.), px(120.));
+        assert_eq!(handle_side_for(PanelSide::Left), SplitHandleSide::Right);
+        assert_eq!(handle_side_for(PanelSide::Right), SplitHandleSide::Left);
     }
 
     #[test]
     fn width_absorbs_nan_negative_and_overflow() {
+        // 非法宽度是信任边界：NaN/负数/无穷必须钳制到合法区间，不撑破布局。
         assert_eq!(clamp_panel_width(f32::NAN, 216.0, 360.0), 216.0);
         assert_eq!(clamp_panel_width(f32::INFINITY, 216.0, 360.0), 360.0);
         assert_eq!(clamp_panel_width(f32::NEG_INFINITY, 216.0, 360.0), 216.0);
@@ -82,25 +98,15 @@ mod tests {
 
     #[test]
     fn main_width_truncates_at_zero() {
+        // 主区宽度是信任边界：可用宽不足时截断为零，616 为窄轨距回归值。
         assert_eq!(available_main_width(px(700.), 216., 240.), px(244.));
         assert_eq!(available_main_width(px(700.), 44., 40.), px(616.));
         assert_eq!(available_main_width(px(400.), 216., 240.), px(0.));
     }
 
     #[test]
-    fn main_height_respects_chrome_and_floor() {
-        assert_eq!(available_main_height(px(900.), 16. + 16., 120.), px(868.));
-        assert_eq!(available_main_height(px(100.), 32., 120.), px(120.));
-    }
-
-    #[test]
-    fn handle_side_follows_panel_side() {
-        assert_eq!(handle_side_for(PanelSide::Left), SplitHandleSide::Right);
-        assert_eq!(handle_side_for(PanelSide::Right), SplitHandleSide::Left);
-    }
-
-    #[test]
     fn rail_pitch_is_avatar_plus_gap() {
+        // 导轨间距是布局常量：头像尺寸加间隙锁死 34，避免图标错位。
         assert_eq!(RAIL_AVATAR_SIZE + RAIL_AVATAR_GAP, 34.0);
     }
 }

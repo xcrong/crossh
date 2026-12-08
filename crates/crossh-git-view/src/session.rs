@@ -613,24 +613,17 @@ mod tests {
     }
 
     #[test]
-    fn first_refresh_request_captures_repository_and_generation() {
-        let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
-
-        let request = session
-            .begin_refresh()
-            .expect("the first refresh should start");
-
-        assert_eq!(request.generation, 1);
-        assert_eq!(request.cwd, PathBuf::from("/tmp/repository"));
-        assert!(session.refresh.in_flight());
-        assert!(session.initial_loading);
-    }
-
-    #[test]
     fn overlapping_refresh_requests_are_coalesced() {
         let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
-
-        assert!(session.begin_refresh().is_some());
+        // 首刷是信任边界：首个请求必须携带仓库与代际，首刷期间标记加载中。
+        assert!(session.initial_loading);
+        let first = session
+            .begin_refresh()
+            .expect("the first refresh should start");
+        assert_eq!(first.generation, 1);
+        assert_eq!(first.cwd, PathBuf::from("/tmp/repository"));
+        assert!(session.refresh.in_flight());
+        assert!(session.initial_loading);
         assert!(session.begin_refresh().is_none());
         assert!(session.refresh.in_flight());
     }
@@ -680,7 +673,7 @@ mod tests {
         };
         let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
         session.changes = vec![change("a.rs", false)];
-        session.selected = Some(key);
+        session.selected = Some(key.clone());
         let diff = FileDiff {
             lines: vec![DiffLine {
                 kind: DiffLineKind::Added,
@@ -694,6 +687,8 @@ mod tests {
 
         let request = session.begin_diff().unwrap();
         assert!(session.apply_diff(request, Ok(Some(diff.clone()))));
+        // 首个 diff 即进入 Ready（带选中键与渲染数据），无需 UI 兜底。
+        assert!(matches!(&session.diff, DiffState::Ready(ready, Some(_)) if ready == &key));
         let request = session.begin_diff().unwrap();
         assert!(!session.apply_diff(request, Ok(Some(diff))));
     }
@@ -791,12 +786,9 @@ mod tests {
         assert!(completion.accepted);
         assert_eq!(session.operation, OperationState::Idle);
         assert_eq!(session.selected_keys().len(), 1);
-    }
 
-    #[test]
-    fn worktree_remove_refused_without_force_is_an_operation_error() {
-        let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
-        let request = session
+        // 需二次确认的删除同样是已接受的操作：进 Error，不卡住后续操作。
+        let refused = session
             .begin_operation(
                 GitOperation::WorktreeRemove {
                     path: "/tmp/linked".to_string(),
@@ -807,7 +799,7 @@ mod tests {
             )
             .unwrap();
         let completion = session.apply_operation(
-            request,
+            refused,
             Err(crossh_core::git::GitError::CommandFailed(
                 "工作树有未提交改动，需二次确认后强制删除".to_string(),
             )),
@@ -930,17 +922,6 @@ mod tests {
     }
 
     #[test]
-    fn selection_helpers_keep_staged_and_working_entries_distinct() {
-        let changes = vec![change("same.rs", true), change("same.rs", false)];
-        let selected = ChangeKey {
-            path: "same.rs".to_string(),
-            staged: false,
-        };
-
-        assert_eq!(selected_index(&changes, Some(&selected)), Some(1));
-    }
-
-    #[test]
     fn selection_supports_replacement_toggle_and_range_selection() {
         let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
         session.changes = vec![
@@ -987,18 +968,27 @@ mod tests {
                 staged: false,
             }]
         );
-    }
 
-    #[test]
-    fn selected_paths_are_grouped_by_stage_state_without_duplicates() {
-        let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
+        // 同名暂存/未暂存靠 staged 区分：selected_index 必须落到未暂存那一行。
+        session.changes = vec![change("same.rs", true), change("same.rs", false)];
+        assert_eq!(
+            selected_index(
+                &session.changes,
+                Some(&ChangeKey {
+                    path: "same.rs".to_string(),
+                    staged: false,
+                })
+            ),
+            Some(1)
+        );
+
+        // 全选按 stage 分组去重计数。
         session.changes = vec![
             change("same.rs", true),
             change("same.rs", false),
             change("other.rs", false),
         ];
         session.select_all();
-
         assert_eq!(session.selected_paths(true), vec!["same.rs".to_string()]);
         assert_eq!(
             session.selected_paths(false),

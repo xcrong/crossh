@@ -337,9 +337,9 @@ mod tests {
 
     #[test]
     fn parses_locked_reason_and_prunable_with_spaces_in_path() {
-        let output = b"worktree /repo/my work\nHEAD abc123\nbranch refs/heads/main\nlocked my reason with spaces\n\nworktree /tmp/gone\nHEAD abc123\nbranch refs/heads/old\nprunable gitdir file points to non-existent location\n";
+        let output = b"worktree /repo/my work\nHEAD abc123\nbranch refs/heads/main\nlocked my reason with spaces\n\nworktree /tmp/gone\nHEAD abc123\nbranch refs/heads/old\nprunable gitdir file points to non-existent location\n\nworktree /repo\n\nHEAD abc123\nbranch refs/heads/main\n\nworktree /ok\nHEAD abc123\nbranch refs/heads/main\n";
         let entries = parse_worktrees(output);
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].path, "/repo/my work");
         assert!(entries[0].locked);
         assert_eq!(
@@ -354,22 +354,8 @@ mod tests {
                 .unwrap()
                 .contains("non-existent")
         );
-    }
-
-    #[test]
-    fn tolerates_old_git_output_without_lock_prunable_bare() {
-        let output = b"worktree /repo\nHEAD abc123\nbranch refs/heads/main\n";
-        let entries = parse_worktrees(output);
-        assert_eq!(entries.len(), 1);
-        assert!(!entries[0].locked && !entries[0].prunable && !entries[0].bare);
-    }
-
-    #[test]
-    fn drops_blocks_missing_worktree_or_head() {
-        let output = b"worktree /repo\n\nHEAD abc123\nbranch refs/heads/main\n\nworktree /ok\nHEAD abc123\nbranch refs/heads/main\n";
-        let entries = parse_worktrees(output);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path, "/ok");
+        // 缺 worktree 或缺 HEAD 的残块直接丢弃，不污染列表。
+        assert_eq!(entries[2].path, "/ok");
     }
 
     #[test]

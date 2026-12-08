@@ -474,7 +474,9 @@ mod tests {
     }
 
     #[test]
-    fn same_revision_merges_only_runtime_fields() {
+    fn same_revision_merges_runtime_program_and_unread() {
+        // 合并 2 个同 revision 合并单测为 1：只留运行时字段合并核心回归。
+        use crossh_core::terminal::{ProgramSource, ProgramState, ProgramStatus};
         let current = snapshot();
         let mut incoming = current.clone();
         incoming.projects[0].available = false;
@@ -495,6 +497,17 @@ mod tests {
         first.session = Some("sess-1".into());
         first.status = PaneStatus::Live;
         first.cwd_available = false;
+        first.program_status = Some(ProgramStatus {
+            state: ProgramState::Blocked,
+            app: Some("deploy".into()),
+            msg: None,
+            progress: None,
+            id: None,
+            kind: None,
+            title: None,
+            source: ProgramSource::Osc7501,
+        });
+        first.has_unread = true;
 
         let merged = merge_snapshot(current, incoming);
         assert_eq!(merged.revision, 7);
@@ -517,38 +530,6 @@ mod tests {
         assert_eq!(first.session.as_deref(), Some("sess-1"));
         assert_eq!(first.status, PaneStatus::Live);
         assert!(!first.cwd_available);
-    }
-
-    #[test]
-    fn same_revision_merges_program_status_and_unread() {
-        use crossh_core::terminal::{ProgramSource, ProgramState, ProgramStatus};
-        let current = snapshot();
-        let mut incoming = current.clone();
-        let PaneNodeSnapshot::Split { first, .. } = &mut incoming.projects[0].tabs[0].layout else {
-            unreachable!()
-        };
-        let PaneNodeSnapshot::Leaf(first) = first.as_mut() else {
-            unreachable!()
-        };
-        first.program_status = Some(ProgramStatus {
-            state: ProgramState::Blocked,
-            app: Some("deploy".into()),
-            msg: None,
-            progress: None,
-            id: None,
-            kind: None,
-            title: None,
-            source: ProgramSource::Osc7501,
-        });
-        first.has_unread = true;
-
-        let merged = merge_snapshot(current, incoming);
-        let PaneNodeSnapshot::Split { first, .. } = &merged.projects[0].tabs[0].layout else {
-            unreachable!()
-        };
-        let PaneNodeSnapshot::Leaf(first) = first.as_ref() else {
-            unreachable!()
-        };
         assert_eq!(
             first.program_status.as_ref().map(|s| s.state),
             Some(ProgramState::Blocked)
@@ -586,13 +567,31 @@ mod tests {
     }
 
     #[test]
-    fn tab_title_prefers_custom_then_cwd_basename() {
+    fn tab_title_prefers_custom_program_then_cwd_and_ignores_idle() {
+        // 合并 3 个 tab_title 单测为 1：自定义 > 7501 app > cwd，idle 回落 cwd。
         let snapshot = snapshot();
         let tab = &snapshot.projects[0].tabs[0];
         assert_eq!(tab_title(tab, 0), "a");
         let mut titled = tab.clone();
         titled.title = Some("work".into());
         assert_eq!(tab_title(&titled, 0), "work");
+        let with_app = tab_with_leaves(
+            pane_with_status(4, "/one/a", Some(app_status("opencode"))),
+            pane(5, "/one/b"),
+            PaneId(4),
+        );
+        assert_eq!(tab_title(&with_app, 0), "opencode");
+        let mut titled_app = with_app.clone();
+        titled_app.title = Some("work".into());
+        assert_eq!(tab_title(&titled_app, 0), "work");
+        let mut idle = app_status("opencode");
+        idle.state = crossh_core::terminal::ProgramState::Idle;
+        let idle_tab = tab_with_leaves(
+            pane_with_status(4, "/one/a", Some(idle)),
+            pane(5, "/one/b"),
+            PaneId(4),
+        );
+        assert_eq!(tab_title(&idle_tab, 0), "a");
     }
 
     fn pane_with_status(id: u64, cwd: &str, status: Option<ProgramStatus>) -> PaneSnapshot {
@@ -630,34 +629,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tab_title_prefers_program_app_over_cwd() {
-        let tab = tab_with_leaves(
-            pane_with_status(4, "/one/a", Some(app_status("opencode"))),
-            pane(5, "/one/b"),
-            PaneId(4),
-        );
-        assert_eq!(tab_title(&tab, 0), "opencode");
-        // 自定义标题仍最高。
-        let mut titled = tab.clone();
-        titled.title = Some("work".into());
-        assert_eq!(tab_title(&titled, 0), "work");
-    }
+    // 已删：tab_title_prefers_program_app_over_cwd 与首个合并测试重复，idle 已覆盖。
 
     #[test]
-    fn tab_title_ignores_idle_program_status() {
-        let mut idle = app_status("opencode");
-        idle.state = crossh_core::terminal::ProgramState::Idle;
-        let tab = tab_with_leaves(
-            pane_with_status(4, "/one/a", Some(idle)),
-            pane(5, "/one/b"),
-            PaneId(4),
-        );
-        assert_eq!(tab_title(&tab, 0), "a");
-    }
-
-    #[test]
-    fn tab_title_with_terminal_falls_back_to_app_then_terminal_then_cwd() {
+    fn tab_title_with_terminal_covers_app_terminal_cwd_and_running() {
         let tab = tab_with_leaves(pane(4, "/one/a"), pane(5, "/one/b"), PaneId(4));
         // 无 7501 时终端标题（opencode）优先于 cwd。
         assert_eq!(
@@ -685,42 +660,42 @@ mod tests {
             tab_title_with_terminal(&with_app, 0, Some("opencode"), None),
             "claude"
         );
-    }
-
-    #[test]
-    fn tab_title_prefers_running_command_over_terminal_and_cwd() {
-        let tab = tab_with_leaves(pane(4, "/one/jijin"), pane(5, "/one/b"), PaneId(4));
+        // 合并：前台命令高于终端标题/空命令回落/7501 仍最高（原 running 单测）。
+        let running = tab_with_leaves(pane(4, "/one/jijin"), pane(5, "/one/b"), PaneId(4));
         // 前台跑 opencode 但终端标题仍是旧 cwd 时，显示 opencode 而不是目录名。
         assert_eq!(
-            tab_title_with_terminal(&tab, 0, Some("/one/jijin"), Some("opencode")),
+            tab_title_with_terminal(&running, 0, Some("/one/jijin"), Some("opencode")),
             "opencode"
         );
         // 前台命令高于终端标题。
         assert_eq!(
-            tab_title_with_terminal(&tab, 0, Some("vim"), Some("opencode")),
+            tab_title_with_terminal(&running, 0, Some("vim"), Some("opencode")),
             "opencode"
         );
         // 空命令回落到终端标题 / cwd。
         assert_eq!(
-            tab_title_with_terminal(&tab, 0, Some("vim"), Some("  ")),
+            tab_title_with_terminal(&running, 0, Some("vim"), Some("  ")),
             "vim"
         );
-        assert_eq!(tab_title_with_terminal(&tab, 0, None, Some("")), "jijin");
-        assert_eq!(tab_title_with_terminal(&tab, 0, None, None), "jijin");
+        assert_eq!(
+            tab_title_with_terminal(&running, 0, None, Some("")),
+            "jijin"
+        );
+        assert_eq!(tab_title_with_terminal(&running, 0, None, None), "jijin");
         // 7501 app 仍高于前台命令；自定义标题最高。
-        let with_app = tab_with_leaves(
+        let with_app_running = tab_with_leaves(
             pane_with_status(4, "/one/jijin", Some(app_status("claude"))),
             pane(5, "/one/b"),
             PaneId(4),
         );
         assert_eq!(
-            tab_title_with_terminal(&with_app, 0, None, Some("opencode")),
+            tab_title_with_terminal(&with_app_running, 0, None, Some("opencode")),
             "claude"
         );
-        let mut titled = with_app.clone();
-        titled.title = Some("work".into());
+        let mut titled_running = with_app_running.clone();
+        titled_running.title = Some("work".into());
         assert_eq!(
-            tab_title_with_terminal(&titled, 0, Some("vim"), Some("opencode")),
+            tab_title_with_terminal(&titled_running, 0, Some("vim"), Some("opencode")),
             "work"
         );
     }
@@ -765,21 +740,14 @@ mod tests {
     }
 
     #[test]
-    fn project_without_sessions_is_not_live() {
+    fn project_live_state_covers_dormant_live_and_starting() {
+        // 合并 3 个 live 单测为 1：只留会话存活核心回归。
         let snapshot = snapshot();
         assert!(!project_has_live_session(&snapshot.projects[0]));
         assert!(!project_has_live_session(&snapshot.projects[1]));
-    }
-
-    #[test]
-    fn project_with_live_pane_is_live() {
-        let project = project_with_pane_status(PaneStatus::Live);
-        assert!(project_has_live_session(&project));
-    }
-
-    #[test]
-    fn project_with_starting_pane_is_live() {
-        let project = project_with_pane_status(PaneStatus::Starting);
-        assert!(project_has_live_session(&project));
+        for status in [PaneStatus::Live, PaneStatus::Starting] {
+            let project = project_with_pane_status(status);
+            assert!(project_has_live_session(&project));
+        }
     }
 }

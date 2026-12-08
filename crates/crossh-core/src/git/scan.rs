@@ -172,6 +172,7 @@ mod tests {
 
     #[test]
     fn line_totals_include_untracked() {
+        // 行数汇总是信任边界：未追踪行必须累加到总数，空工作区不丢暂存计数。
         let mut staged = HashMap::new();
         staged.insert(b"a.txt".to_vec(), (2, 1));
         let working = HashMap::new();

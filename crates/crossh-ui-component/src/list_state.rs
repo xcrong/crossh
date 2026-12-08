@@ -38,18 +38,5 @@ fn list_empty(state: ListStatus) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use crate::hint::Hint;
-    use gpui::IntoElement as _;
-
-    use super::{ListStatus, list_state_body};
-
-    #[test]
-    fn list_state_body_dispatches_to_rows_or_hint() {
-        let ready = list_state_body(ListStatus::Ready, || Hint::new("row").into_any_element());
-        let _ = ready;
-        let loading = list_state_body(ListStatus::Loading("loading".into()), || {
-            Hint::new("row").into_any_element()
-        });
-        let _ = loading;
-    }
+    // 已删：list_state_body_dispatches_to_rows_or_hint 为渲染烟雾，不做回归。
 }

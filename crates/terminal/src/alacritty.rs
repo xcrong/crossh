@@ -987,30 +987,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_hyperlink_from_alacritty_keeps_alacritty_storage() {
+    fn terminal_conversions_share_storage_and_round_trip() {
+        // 超链接：保留 Alacritty 存储（零拷贝语义）。
         let hyperlink = AlacHyperlink::new(Some("id"), "https://example.com".to_string());
         let hyperlink = terminal_hyperlink_from_alacritty(hyperlink);
-
         assert!(matches!(&hyperlink.data, HyperlinkData::Alacritty(_)));
         assert_eq!(hyperlink.id(), Some("id"));
         assert_eq!(hyperlink.uri(), "https://example.com");
-    }
-
-    #[test]
-    fn terminal_cell_from_alacritty_shares_extra_storage() {
+        // 单元格：转换与克隆共享 `extra`（原双份合一）。
         let mut cell = AlacCell::default();
         cell.push_zerowidth('a');
-
         let converted = terminal_cell_from_alacritty(&cell);
-
         match (&cell.extra, &converted.cell.extra) {
             (Some(extra), Some(converted_extra)) => assert!(Arc::ptr_eq(extra, converted_extra)),
             _ => panic!("expected extra storage on both cells"),
         }
+        let mut owned = Cell::default();
+        owned.push_zerowidth('a');
+        let cloned = owned.clone();
+        match (&owned.cell.extra, &cloned.cell.extra) {
+            (Some(a), Some(b)) => assert!(Arc::ptr_eq(a, b)),
+            _ => panic!("expected extra storage on both cells"),
+        }
+        // 模式位往返（合并表仅抽查关键位，全位由下方独立单测锁死）。
+        let alacritty_modes = TermMode::APP_CURSOR
+            | TermMode::BRACKETED_PASTE
+            | TermMode::ALT_SCREEN
+            | TermMode::MOUSE_DRAG
+            | TermMode::SGR_MOUSE
+            | TermMode::VI;
+        let terminal_modes = terminal_modes_from_alacritty(alacritty_modes);
+        assert!(terminal_modes.contains(Modes::APP_CURSOR));
+        assert!(terminal_modes.contains(Modes::ALT_SCREEN));
+        assert!(terminal_modes.intersects(Modes::MOUSE_MODE));
+        assert!(!terminal_modes.contains(Modes::MOUSE_REPORT_CLICK));
+        let back = terminal_modes.to_alacritty();
+        assert!(back.contains(TermMode::APP_CURSOR));
+        assert!(back.contains(TermMode::ALT_SCREEN));
+        assert!(!back.contains(TermMode::MOUSE_REPORT_CLICK));
+        // 选区往返。
+        let alacritty_range = AlacSelectionRange {
+            start: AlacPoint::new(Line(-2), Column(3)),
+            end: AlacPoint::new(Line(4), Column(8)),
+            is_block: true,
+        };
+        let terminal_range = terminal_selection_range_from_alacritty(alacritty_range);
+        assert_eq!(
+            terminal_range,
+            SelectionRange {
+                start: Point {
+                    line: -2,
+                    column: 3
+                },
+                end: Point { line: 4, column: 8 },
+                is_block: true,
+            }
+        );
     }
 
     #[test]
     fn terminal_modes_round_trip_alacritty_flags() {
+        // 全位是信任边界：六个模式位必须双向往返，误报点击位必须为 false。
         let alacritty_modes = TermMode::APP_CURSOR
             | TermMode::BRACKETED_PASTE
             | TermMode::ALT_SCREEN
@@ -1036,28 +1073,6 @@ mod tests {
         assert!(alacritty_modes.contains(TermMode::SGR_MOUSE));
         assert!(alacritty_modes.contains(TermMode::VI));
         assert!(!alacritty_modes.contains(TermMode::MOUSE_REPORT_CLICK));
-    }
-
-    #[test]
-    fn terminal_selection_range_round_trip_alacritty_range() {
-        let alacritty_range = AlacSelectionRange {
-            start: AlacPoint::new(Line(-2), Column(3)),
-            end: AlacPoint::new(Line(4), Column(8)),
-            is_block: true,
-        };
-
-        let terminal_range = terminal_selection_range_from_alacritty(alacritty_range);
-        assert_eq!(
-            terminal_range,
-            SelectionRange {
-                start: Point {
-                    line: -2,
-                    column: 3
-                },
-                end: Point { line: 4, column: 8 },
-                is_block: true,
-            }
-        );
     }
 
     #[test]

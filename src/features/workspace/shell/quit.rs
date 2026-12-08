@@ -90,6 +90,7 @@ mod tests {
 
     #[test]
     fn shutdown_delays_quit_only_when_close_sent() {
+        // 关机语义是信任边界：无临时终端直接退，有临时终端须等回执再退。
         // 无临时终端：无 Close，直接退。
         assert!(!shutdown_needs_close_grace(false));
         // 有临时终端：Close 已入队，等回执/超时再退。
@@ -98,6 +99,7 @@ mod tests {
 
     #[test]
     fn shutdown_grace_stays_within_one_to_two_seconds() {
+        // 竞态窗口是信任边界：pump 调度 + TCP roundtrip 太短盖不住，太长拖退出体验。
         // 竞态窗口：pump 调度 + TCP roundtrip；太短盖不住，太长拖退出体验。
         assert!(SHUTDOWN_CLOSE_GRACE >= Duration::from_secs(1));
         assert!(SHUTDOWN_CLOSE_GRACE <= Duration::from_secs(2));

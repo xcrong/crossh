@@ -83,7 +83,8 @@ mod tests {
     use ropey::Rope;
 
     #[test]
-    fn test_word_range() {
+    fn text_selector_covers_word_and_line_ranges() {
+        // 合并 2 个选区单测为 1：词/行边界表，只留核心回归。
         use indoc::indoc;
 
         let rope = Rope::from(indoc! {
@@ -98,7 +99,7 @@ mod tests {
             "#
         });
 
-        let tests = vec![
+        let word_cases = vec![
             (0, 0, Some("test")),
             (0, 4, Some(" ")),
             (1, 0, Some("abcde")),
@@ -120,7 +121,7 @@ mod tests {
             (6, 8, Some("île")),
         ];
 
-        for (line, column, expected) in tests {
+        for (line, column, expected) in word_cases {
             let line_start_offset = rope.line_start_offset(line);
             let offset = line_start_offset + column;
             let range = TextSelector::word_range(&rope, offset);
@@ -129,24 +130,18 @@ mod tests {
             let expect = expected.map(|s| s.to_string());
             assert_eq!(actual, expect, "line {}, column {}", line, column);
         }
-    }
-
-    #[test]
-    fn test_line_range() {
-        let rope = Rope::from("first line\nsecond line\nthird");
-        let tests = vec![
+        let line_rope = Rope::from("first line\nsecond line\nthird");
+        for (line, column, expected) in [
             (0, 0, "first line"),
             (0, 5, "first line"),
             (1, 3, "second line"),
             (2, 1, "third"),
-        ];
-
-        for (line, column, expected) in tests {
-            let line_start_offset = rope.line_start_offset(line);
+        ] {
+            let line_start_offset = line_rope.line_start_offset(line);
             let offset = line_start_offset + column;
-            let range = TextSelector::line_range(&rope, offset);
+            let range = TextSelector::line_range(&line_rope, offset);
 
-            let actual = rope.slice(range).to_string();
+            let actual = line_rope.slice(range).to_string();
             assert_eq!(actual, expected, "line {}, column {}", line, column);
         }
     }

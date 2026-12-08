@@ -140,6 +140,10 @@ mod tests {
         assert_eq!(branches[0].ahead, 1);
         assert_eq!(branches[0].behind, 0);
         assert!(branches.iter().any(|branch| branch.name == "release/v1"));
+        // 纯解析口径：gone/空串都不应 panic 或误计数。
+        assert_eq!(parse_tracking("[ahead 2, behind 3]"), (2, 3, false));
+        assert_eq!(parse_tracking("[gone]"), (0, 0, true));
+        assert_eq!(parse_tracking(""), (0, 0, false));
     }
 
     #[test]
@@ -152,13 +156,6 @@ mod tests {
         assert_eq!(current_branch(&dir), "feature/history");
         assert!(switch_branch(&dir, "--version").is_err());
         assert!(switch_branch(&dir, "missing/branch").is_err());
-    }
-
-    #[test]
-    fn parses_tracking_ahead_behind_and_gone_states() {
-        assert_eq!(parse_tracking("[ahead 2, behind 3]"), (2, 3, false));
-        assert_eq!(parse_tracking("[gone]"), (0, 0, true));
-        assert_eq!(parse_tracking(""), (0, 0, false));
     }
 
     fn repository() -> std::path::PathBuf {

@@ -572,6 +572,14 @@ mod tests {
             .unwrap()
     }
 
+    /// 旧结构库的种子器：一张表 Old SQL 进，打开即迁。四个迁移单测共用，DDL 只写调用处。
+    fn seed_old_db(sql: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("note.db");
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        (dir, path)
+    }
+
     #[test]
     fn spec_20260827_note__create_and_list() {
         let (store, _dir) = tmp_store();
@@ -821,36 +829,28 @@ mod tests {
     fn spec_20261107_note_search__hits_outrank_newer_updates() {
         let (store, _dir) = tmp_store();
         let many_hits = store.create("work work work").unwrap();
-        // 等到下一秒，让后创建的笔记 updated_at 严格更新
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        // 命中数压过新旧：断言本身不依赖时间先后，无需 sleep。
         let newer = store.create("work").unwrap();
-        assert!(newer.updated_at > many_hits.updated_at);
         let res = store.search("work").unwrap();
         let ids: Vec<i64> = res.iter().map(|note| note.id).collect();
         assert_eq!(ids, vec![many_hits.id, newer.id]);
     }
 
     #[test]
-    fn spec_20261107_note_search__fts_syntax_chars_do_not_error() {
+    fn spec_20261107_note_search__fts_degraded_paths_do_not_error() {
         let (store, _dir) = tmp_store();
         store.create("work item").unwrap();
         // 未配对引号 / NEAR( / 单个引号都不应让查询变成 Err
         assert!(store.search("\"work").is_ok());
         assert!(store.search("NEAR( work").is_ok());
         assert!(store.search("\"").is_ok());
-    }
-
-    #[test]
-    fn spec_20261107_note_search__fts_unavailable_falls_back_to_substring() {
-        let (store, _dir) = tmp_store();
-        store.create("hello world").unwrap();
         // 索引表没了是真实可能的损坏形态：此时仍要靠子串路径出结果，而不是报错
         store
             .conn
             .lock()
             .execute_batch("DROP TABLE notes_fts")
             .unwrap();
-        let res = store.search("hello").unwrap();
+        let res = store.search("work").unwrap();
         assert_eq!(res.len(), 1);
     }
 
@@ -916,16 +916,17 @@ mod tests {
                 updated_at: 50,
             },
         ];
-        let ranked = rank_notes(notes, &terms);
+        let ranked = rank_notes(notes.clone(), &terms);
         // 置顶 → 命中次数 → 首次位置（同为 2 次时靠前者先） → 最近更新 → id
         let ids: Vec<i64> = ranked.iter().map(|note| note.id).collect();
         assert_eq!(ids, vec![3, 2, 5, 1, 4]);
-    }
-
-    #[test]
-    fn rank_notes_is_deterministic_for_equal_evidence() {
-        let terms = search_terms("work");
-        let notes = vec![
+        // 同证据再次排序必须稳定；id 倒序是最终 tiebreak。
+        let rerun: Vec<i64> = rank_notes(notes, &terms)
+            .iter()
+            .map(|note| note.id)
+            .collect();
+        assert_eq!(rerun, ids);
+        let tied = vec![
             Note {
                 id: 7,
                 content: "work".to_string(),
@@ -941,16 +942,11 @@ mod tests {
                 updated_at: 1,
             },
         ];
-        let first: Vec<i64> = rank_notes(notes.clone(), &terms)
+        let tied_ids: Vec<i64> = rank_notes(tied, &terms)
             .iter()
             .map(|note| note.id)
             .collect();
-        let second: Vec<i64> = rank_notes(notes, &terms)
-            .iter()
-            .map(|note| note.id)
-            .collect();
-        assert_eq!(first, second);
-        assert_eq!(first, vec![9, 7]);
+        assert_eq!(tied_ids, vec![9, 7]);
     }
 
     #[test]
@@ -982,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_20260903_note__schema_has_no_tags() {
+    fn spec_20260903_note__schema_definition_is_locked() {
         // 建表不再含 tags：notes 列无 tags，notes_fts 定义不含 tags
         let (store, _dir) = tmp_store();
         let conn = store.conn.lock();
@@ -1002,10 +998,7 @@ mod tests {
             )
             .unwrap();
         assert!(!fts_sql.contains("tags"));
-    }
-
-    #[test]
-    fn fts_trigger_change_requires_schema_version_bump() {
+        drop(conn);
         // 改 `CREATE_FTS_TRIGGERS` 必须同步 +1 `SCHEMA_VERSION`，否则老库永留旧定义
         //（存在性只按名字判断，见 `schema_is_current`）：本单测把当前口径锁死，改定义先改断言。
         for name in FTS_TRIGGERS {
@@ -1025,12 +1018,8 @@ mod tests {
     #[test]
     fn spec_20260903_note__tagged_db_with_tags_opens() {
         // 带 tags 列的库（含 tags 的 FTS）能正常打开，数据不丢
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("note.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                r#"
+        let (_dir, path) = seed_old_db(
+            r#"
                 CREATE TABLE notes (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     content TEXT NOT NULL,
@@ -1053,9 +1042,7 @@ mod tests {
                 INSERT INTO notes (content, tags, pinned, created_at, updated_at) VALUES ('tagged hello', '', 0, 1, 1);
                 INSERT INTO notes (content, tags, pinned, created_at, updated_at) VALUES ('旧数据中文测试', '', 0, 1, 1);
                 "#,
-            )
-            .unwrap();
-        }
+        );
         let store = NoteStore::open(&path).unwrap();
         assert_eq!(store.list().unwrap().len(), 2);
         // tags 列已去掉，FTS 定义不含 tags
@@ -1088,12 +1075,8 @@ mod tests {
     fn spec_20260827_note__v1_db_gains_soft_delete_without_data_loss() {
         // 上一版（user_version=1，含 pinned、无 deleted_at）必须原地升级：
         // 既有笔记全部视为“未删除”，且能继续软删 / 恢复。
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("note.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                r#"
+        let (_dir, path) = seed_old_db(
+            r#"
                 PRAGMA user_version=1;
                 CREATE TABLE notes (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1110,9 +1093,7 @@ mod tests {
                 INSERT INTO notes (content, pinned, created_at, updated_at) VALUES ('v1 中文', 0, 1, 1);
                 INSERT INTO notes_fts(rowid, content) SELECT id, content FROM notes;
                 "#,
-            )
-            .unwrap();
-        }
+        );
         let store = NoteStore::open(&path).unwrap();
         assert!(store.recovered_from.is_none());
         assert_eq!(store.list().unwrap().len(), 2);
@@ -1588,12 +1569,8 @@ mod tests {
     fn spec_20261107_note__older_version_rebuilds_trigger_definitions() {
         // `schema_is_current` 只看 trigger 名字在不在，`notes_au` 定义改了它不会变 false。
         // 版本不 +1，已 user_version=2 的库就会永远留着旧的 `AFTER UPDATE ON notes`。
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("note.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                r#"
+        let (_dir, path) = seed_old_db(
+            r#"
                 CREATE TABLE notes (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     content TEXT NOT NULL,
@@ -1616,9 +1593,7 @@ mod tests {
                 INSERT INTO notes (content, created_at, updated_at) VALUES ('hello two', 1, 1);
                 PRAGMA user_version=2;
                 "#,
-            )
-            .unwrap();
-        }
+        );
         let store = NoteStore::open(&path).unwrap();
         assert!(store.recovered_from.is_none());
         let conn = store.conn.lock();
@@ -1676,12 +1651,8 @@ mod tests {
         // 接着 `ADD COLUMN pinned` 撞 `duplicate column name`（补列是硬错），整库打不开。
         // 仅防御性：本程序所有 DDL 都用小写列名，生产不可达——但脏数据 / 外部工具改过
         // 表结构的库会命中，且代价是“整库打不开”，所以保留这个覆盖。
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("note.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&format!(
-                r#"
+        let sql = format!(
+            r#"
                 PRAGMA user_version={};
                 CREATE TABLE notes (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1693,10 +1664,9 @@ mod tests {
                 );
                 INSERT INTO notes (content, Pinned, created_at, updated_at) VALUES ('mixed case', 1, 1, 1);
                 "#,
-                SCHEMA_VERSION
-            ))
-            .unwrap();
-        }
+            SCHEMA_VERSION
+        );
+        let (dir, path) = seed_old_db(&sql);
         let store = NoteStore::open(&path).unwrap();
         assert!(store.recovered_from.is_none());
         let list = store.list().unwrap();

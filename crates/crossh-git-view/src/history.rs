@@ -515,6 +515,7 @@ mod tests {
 
     #[test]
     fn unknown_file_cannot_be_selected() {
+        // 未知文件是信任边界：不在详情文件列表中的路径不得被选中，防止越界取差分。
         let mut state = HistoryState::default();
         let id = "1111111111111111111111111111111111111111";
         state.entries = vec![summary(id)];

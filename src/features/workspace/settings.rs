@@ -74,22 +74,20 @@ mod tests {
     }
 
     #[test]
-    fn spec_20260820_open_project_in_editor_normalization_cleans_editor_settings() {
-        let settings = WorkspaceSettings {
+    fn spec_20260820_open_project_in_editor_normalization_trims_and_idempotent() {
+        // 合并 2 个幂等单测为 1：空白归一 + 二次归一不变，只留信任边界。
+        let blank = WorkspaceSettings {
             editor_command: Some("  ".into()),
             ..WorkspaceSettings::default()
         }
         .normalized();
-        assert_eq!(settings.editor_command, None, "空白命令归一为未配置");
-    }
-
-    #[test]
-    fn spec_20260820_open_project_in_editor_normalization_is_idempotent() {
+        assert_eq!(blank.editor_command, None, "空白命令归一为未配置");
         let once = WorkspaceSettings {
             editor_command: Some(" zed ".into()),
             ..WorkspaceSettings::default()
         }
         .normalized();
+        assert_eq!(once.editor_command.as_deref(), Some("zed"));
         assert_eq!(once.clone().normalized(), once);
     }
 
