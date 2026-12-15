@@ -61,8 +61,8 @@ crossh-update = { path = "crates/crossh-update", default-features = false }
 crossh-ui = { path = "crates/crossh-ui" }
 crossh-ui-component = { path = "crates/crossh-ui-component" }
 crossh-editor = { path = "crates/crossh-editor" }
-gpui = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc", features = ["font-kit", "wayland", "x11"] }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 crossh-session = { path = "crates/crossh-session" }
 itertools = "0.15"
 semver = "1"
@@ -92,8 +92,8 @@ unicode-width = "0.2"
 embed-resource = "3"
 
 [dev-dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc", features = ["test-support"] }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc", features = ["font-kit", "test-support", "wayland", "x11"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "test-support", "wayland", "x11"] }
 terminal = { path = "crates/terminal" }
 async-channel = "2"
 
@@ -117,6 +117,8 @@ panic = "abort"
 incremental = false
 
 [patch.crates-io]
-# 配套 Zed rev 2664a0aa：Zed 升级时同步检查这三处是否仍配套，见 Cargo.lock。
-async-process = { git = "https://github.com/zed-industries/async-process", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }
+# gpui 0.3.0 README 推荐的 Linux EGL 修复，上游未发版，rev 与 README 一致：
+# EGL 调用失败却报 EGL_SUCCESS 时返回错误而不是 panic。
+# README 里的 calloop 补丁没加：fork 版本还停在 0.14.3，而 gpui 0.3.0 解析到
+# registry calloop 0.14.5，Cargo 只会把它标成 patch.unused 并在每次构建告警。
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }

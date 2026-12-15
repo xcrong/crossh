@@ -20,4 +20,4 @@ pub(crate) mod system_monitor;
 pub(crate) mod tab_strip;
 pub(crate) mod toaster;
 pub(crate) mod view;
-pub(crate) use shell::{AppShell, open_main_window};
+pub(crate) use shell::{AppShell, open_main_window, open_main_window_with};

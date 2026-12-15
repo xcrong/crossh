@@ -14,8 +14,8 @@ and were removed when Crossh adopted the Zed terminal core (2026-08-08).
 - [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
 
 The screen emulator is the vendored Zed `terminal` crate
-(`crates/terminal`). The Zed revision it tracks is pinned by the `rev` key in
-`Cargo.toml`; always resolve it there instead of hardcoding a revision here.
+(`crates/terminal`). The Zed revision it tracks is recorded in
+`THIRD_PARTY_NOTICES.md`; resolve it there instead of hardcoding a revision here.
 That crate uses `alacritty_terminal` and `vte` internally. Crossh must not
 duplicate that screen state.
 

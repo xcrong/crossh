@@ -6,8 +6,8 @@ Crossh is distributed under the GNU General Public License, version 3 or
 later (`GPL-3.0-or-later`). Interactive terminals use Zed's `assets`,
 `terminal`, `task`, settings, and theme infrastructure directly. Crossh also
 maintains a local, application-free fork of the required Zed `terminal_view`
-`TerminalElement` and APCA helper sources. The fork is derived from the Zed
-revision pinned in `Cargo.toml`; editor, LSP, workspace, search, and other Zed
+`TerminalElement` and APCA helper sources. The fork is derived from Zed revision
+`2664a0aa1eae5dabf8f8273c03f88d53061ca7dc` (2026-11-24); editor, LSP, workspace, search, and other Zed
 Crossh adds its workspace, command-management, and Git/Note layers around
 that foundation.
 
@@ -45,12 +45,14 @@ Feather MIT notice documented in Lucide's official `LICENSE` file.
 
 ## Core dependencies
 
-- **gpui / gpui_platform** — UI toolkit and platform integration, direct git
-  dependencies from the Zed project at the pinned revision in `Cargo.toml`.
-  APACHE-2.0 / GPL-3.0-or-later (source: zed-industries/zed).
-- **terminal** — Zed's terminal emulator and PTY integration at the same pinned
-  revision. It owns process I/O, emulation, resize, and terminal scrollback.
-  GPL-3.0-or-later.
+- **gpui / gpui_platform / gpui-macros** — UI toolkit, platform integration,
+  and proc macros, published on crates.io as `0.3.0` (`Cargo.toml` pins the
+  version, `Cargo.lock` the exact release). Apache-2.0 (source:
+  zed-industries/gpui). The root `[patch.crates-io]` pins one transitive fork
+  the gpui README recommends (`khronos-egl`, Linux EGL only).
+- **terminal** — Zed's terminal emulator and PTY integration at Zed revision
+  `2664a0aa1eae5dabf8f8273c03f88d53061ca7dc`. It owns process I/O, emulation,
+  resize, and terminal scrollback. GPL-3.0-or-later.
 - **terminal_view source fork** — Crossh's
   `crates/crossh-terminal-view/src/zed_view/` is derived from Zed's
   `crates/terminal_view/src/terminal_element.rs`; that file is kept as a
@@ -58,7 +60,7 @@ Feather MIT notice documented in Lucide's official `LICENSE` file.
   `terminal_element_paint.rs`, and `terminal_element_input.rs` (see the split
   map in the parent file's header). Its local APCA helper is
   derived from Zed's `crates/ui/src/utils/apca_contrast.rs`. Both are
-  GPL-3.0-or-later and retain the pinned revision in their source headers. The fork keeps
+  GPL-3.0-or-later and retain that Zed revision in their source headers. The fork keeps
   GPUI painting, keyboard/mouse input, selection, IME, and terminal scrolling,
   while removing Zed editor/workspace application integrations.
 - **crossh-editor input engine** — Vendored from `longbridge/gpui-component`
@@ -80,8 +82,8 @@ Feather MIT notice documented in Lucide's official `LICENSE` file.
   `src/paths.rs` (`PathStyle`, `UrlExt`, `PathWithPosition`),
   `src/theme.rs` (terminal palette) and `src/result_ext.rs` are vendored from
   Zed's `util::shell`, `util::shell_builder`, `util::paths`, `path`,
-  `gpui_util`, `task`, `theme`, `collections` and `release_channel` at the
-  pinned revision in `Cargo.toml`. The direct dependencies on those Zed
+  `gpui_util`, `task`, `theme`, `collections` and `release_channel` at Zed
+  revision `2664a0aa1eae5dabf8f8273c03f88d53061ca7dc`. The direct dependencies on those Zed
   crates are removed; Crossh keeps `gpui`/`gpui_platform` only.
   Licensing follows the Zed source (GPL-3.0-or-later).
 - **alacritty_terminal / vte** — transitive dependencies of Zed's `terminal`
@@ -99,8 +101,8 @@ app's graphite background) and is not a Lucide asset. Its source is
 `crates/crossh-ui-base` is original Crossh code licensed `Apache-2.0 OR MIT`
 (see `crates/crossh-ui-base/LICENSE-APACHE` and `LICENSE-MIT`). Its behavior
 semantics were informed by the design ideas behind gpui-kit `gpui-base`; no
-third-party source was copied into it. It links the same pinned `gpui`
-revision as the rest of the workspace (licensing unchanged, see Core
+third-party source was copied into it. It links the same crates.io `gpui`
+release as the rest of the workspace (licensing unchanged, see Core
 dependencies above). The GPL-3.0-or-later workspace `LICENSE` still governs
 the combined binaries.
 

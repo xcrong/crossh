@@ -18,13 +18,13 @@ edition = "2024"
 doctest = false
 
 [features]
-inspector = ["gpui_macros/inspector", "gpui/inspector"]
+inspector = ["gpui-macros/inspector", "gpui/inspector"]
 
 [dependencies]
 aho-corasick = "1.1.3"
 futures = "0.3"
-gpui = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc" }
-gpui_macros = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc" }
+gpui = "0.3.0"
+gpui-macros = "0.3.0"
 instant = { version = "0.1", features = ["wasm-bindgen"] }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 markdown = { version = "1.0.0", features = ["serde"] }
@@ -49,7 +49,7 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
 
 [dev-dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", rev = "2664a0aa1eae5dabf8f8273c03f88d53061ca7dc", features = ["test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
 indoc = "2"
 
 [lints]

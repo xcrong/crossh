@@ -8,7 +8,7 @@
 
 ## 根因
 
-本仓库 pin 的 upstream gpui（`Cargo.toml` 的 `rev`）**没有窗口合成树**：
+本仓库用的 upstream gpui（crates.io `0.3.0`，以及之前的 git rev）**没有窗口合成树**：
 `enable_window_composition` / `WindowCompositionSurface` 均不存在（这是 Zed 的
 `gpui-fast` 分支与相关 PR 才有的能力）。因此只能走 wry 的"子视图"路径：
 `WebViewBuilder::build_as_child(&*window)` 把 WKWebView `addSubview` 到

@@ -7,6 +7,7 @@
 | 主题 | 典型症状 | 关键词 | 文档 |
 | --- | --- | --- | --- |
 | GPUI 首窗口与 CLI 生命周期 | Dock 有图标但没有窗口；GUI 命令阻塞终端；关闭隐藏窗口后命令才退出 | `GPUI`, `open_window`, `defer`, `Dock`, `CLI`, `detached process`, `cold start` | [GPUI 窗口启动生命周期](gpui-window-startup.md) |
+| 迁移 gpui 0.3.0 后 `open_window` 报类型不匹配；启动开两个窗；`main window has no AppShell after reopen` | `gpui 0.3.0`, `Task<Result<WindowHandle`, `E0373`, `'static`, `async open_window`, `两个窗口`, `TestAppContext::open_window` | [GPUI 0.3.0 的 open_window 变成异步任务](gpui-open-window-async.md) |
 | GPUI Flex 滚动容器 | 设置 `max_h` 和 `overflow_y_scroll` 后滚轮仍无效；长列表被压缩 | `GPUI`, `flex_shrink_0`, `overflow_y_scroll`, `max_h`, 滚轮无效 | [GPUI Flex 滚动容器](gpui-flex-scroll.md) |
 | GPUI 轮询与大列表性能 | Git 视图静止时周期性卡顿；多终端持续启动 Git；长 diff 滚动变慢 | `GPUI`, `Git`, `polling`, `notify`, `UniformList`, `diff`, 卡顿 | [GPUI 轮询与大列表性能](gpui-polling-performance.md) |
 | Git 查看器新增/未跟踪文件看不到内容；写入后 diff 不刷新 | `Git`, `git viewer`, 未跟踪文件, 新增文件, 看不到内容, diff 不刷新, `reload_diff`, `apply_diff`, 元数据 | [Git 查看器看不到新增文件内容](git-view-stale-diff.md) |

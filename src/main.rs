@@ -129,7 +129,7 @@ fn run_gui() {
             // 监听失败不阻断启动：退化为无复用，新窗口照常打开。
             log::warn!("single-instance listener unavailable: {error}");
         }
-        crate::features::workspace::open_main_window(cx);
+        // 启动即“确保主窗口并激活”：无窗口时 show_main_window 会建主窗口。
         infrastructure::app_menu::show_main_window(cx);
         infrastructure::app_menu::serve_project_requests(cx, open_rx);
     });

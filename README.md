@@ -1,6 +1,6 @@
 # crossh
 
-基于 [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui) 的本地优先终端工作环境（macOS / Linux / Windows），
+基于 [gpui](https://github.com/zed-industries/gpui) 的本地优先终端工作环境（macOS / Linux / Windows），
 以项目目录组织多会话本地终端为核心，Git Viewer、Note 为独立二进制。
 
 ## 特性
@@ -79,4 +79,4 @@ UI 图标统一放在 `crates/crossh-assets/assets/icons/`，由 `crossh-assets`
 
 ## 许可证与致谢
 
-GPL-3.0-or-later。交互式终端使用 Zed 的 `terminal` 基础设施，并将 Zed `terminal_view` 的必要 `TerminalElement` 与 APCA 辅助代码按 `Cargo.toml` 中的固定 revision 本地裁剪维护，以避免引入编辑器、LSP 和工作区应用层依赖；Crossh 自有代码只提供薄宿主和工作区适配。具体依赖、源代码归属和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。UI 图标为 [Lucide](https://lucide.dev/) 1.27.0 官方 SVG；应用图标为自绘。
+GPL-3.0-or-later。交互式终端使用 Zed 的 `terminal` 基础设施，并将 Zed `terminal_view` 的必要 `TerminalElement` 与 APCA 辅助代码按固定 Zed revision（记录在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）本地裁剪维护，以避免引入编辑器、LSP 和工作区应用层依赖；Crossh 自有代码只提供薄宿主和工作区适配。具体依赖、源代码归属和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。UI 图标为 [Lucide](https://lucide.dev/) 1.27.0 官方 SVG；应用图标为自绘。

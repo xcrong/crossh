@@ -3094,7 +3094,7 @@ mod tests {
     use super::*;
 
     use crate::theme::Theme;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, px, size};
 
     use crate::input::{InputMode, TextareaMode};
 
@@ -3120,18 +3120,15 @@ mod tests {
         ) -> Self {
             let mut input: Option<Entity<InputBaseState<M>>> = None;
 
-            let window = cx.update(|cx| {
-                cx.open_window(Default::default(), |window, cx| {
-                    // Set up the theme first
-                    cx.set_global(Theme::default());
-                    // Initialize input keybindings
-                    super::super::init(cx);
-
-                    input = Some(cx.new(|cx| make(window, cx)));
-
-                    cx.new(|_| TestRoot(input.clone().unwrap()))
-                })
-                .unwrap()
+            cx.update(|cx| {
+                // Set up the theme first
+                cx.set_global(Theme::default());
+                // Initialize input keybindings
+                super::super::init(cx);
+            });
+            let window = cx.open_window(size(px(1920.), px(1080.)), |window, cx| {
+                input = Some(cx.new(|cx| make(window, cx)));
+                TestRoot(input.clone().unwrap())
             });
 
             Self {

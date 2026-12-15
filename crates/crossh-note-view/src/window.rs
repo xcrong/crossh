@@ -1835,7 +1835,7 @@ fn create_note_window(cx: &mut App) {
         },
         cx,
     );
-    let window_result = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(text("note.title").into()),
@@ -1850,18 +1850,21 @@ fn create_note_window(cx: &mut App) {
         },
         |window, cx| cx.new(|cx| NoteWindow::new(window, cx)),
     );
-    let handle = match window_result {
-        Ok(handle) => handle,
-        // 无显示或系统资源不足时 open_window 会失败：不应 panic。
-        Err(error) => {
-            log::error!("打开 Note 窗口失败: {error}");
-            return;
-        }
-    };
-    let _ = handle.update(cx, |note, window, cx| {
-        window.focus(&note.content_state.read(cx).focus_handle(cx), cx);
-    });
-    cx.activate(true);
+    cx.spawn(async move |cx| {
+        let handle = match opening.await {
+            Ok(handle) => handle,
+            // 无显示或系统资源不足时 open_window 会失败：不应 panic。
+            Err(error) => {
+                log::error!("打开 Note 窗口失败: {error}");
+                return;
+            }
+        };
+        let _ = handle.update(cx, |note, window, cx| {
+            window.focus(&note.content_state.read(cx).focus_handle(cx), cx);
+        });
+        cx.update(|cx| cx.activate(true));
+    })
+    .detach();
 }
 
 #[cfg(test)]

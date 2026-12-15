@@ -1,4 +1,4 @@
-use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window, WindowOptions, div};
+use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window, div, px, size};
 use terminal::terminal_settings::{AlternateScroll, CursorShape};
 use terminal::{Modes, Terminal, TerminalBuilder};
 
@@ -52,10 +52,7 @@ fn replay(
     cx: &mut TestAppContext,
 ) -> TerminalSnapshot {
     let terminal = display_terminal(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| TestRoot))
-            .expect("test window")
-    });
+    let window = cx.open_window(size(px(1920.), px(1080.)), |_, _| TestRoot);
 
     let sizes = chunk_sizes.into_iter().collect::<Vec<_>>();
     assert!(!sizes.is_empty(), "at least one chunk size is required");
@@ -123,10 +120,7 @@ fn replay_remote(
     cx: &mut TestAppContext,
 ) -> TerminalSnapshot {
     let terminal = remote_terminal(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| TestRoot))
-            .expect("test window")
-    });
+    let window = cx.open_window(size(px(1920.), px(1080.)), |_, _| TestRoot);
 
     let sizes = chunk_sizes.into_iter().collect::<Vec<_>>();
     assert!(!sizes.is_empty(), "at least one chunk size is required");

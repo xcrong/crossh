@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, WeakEntity, Window,
+    StatefulInteractiveElement, Styled, Subscription, TaskExt, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowOptions, div, px, relative,
 };
 
@@ -929,7 +929,7 @@ pub fn open_settings_section(shell: WeakEntity<AppShell>, section: SettingsSecti
                 }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let notify_shell = shell.clone();
                 // 平台侧关闭（Cmd+W / 红按钮）时通知主窗口刷新按钮高亮。
                 window.on_window_should_close(cx, move |_window, cx| {
@@ -943,7 +943,7 @@ pub fn open_settings_section(shell: WeakEntity<AppShell>, section: SettingsSecti
                 })
             },
         )
-        .ok();
+        .detach_and_log_err(cx);
     });
 }
 

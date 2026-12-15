@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use gpui::SystemMenuType;
 
 use crate::features::settings::{self, SettingsSection};
-use crate::features::workspace::{AppShell, open_main_window};
+use crate::features::workspace::{AppShell, open_main_window, open_main_window_with};
 use crate::{
     About, CheckForUpdates, CloseActiveTab, CloseWindow, MinimizeWindow, NewTerminal, OpenProject,
     OpenSettings, Quit, ToggleCommandPalette, ToggleFullScreen, ToggleHostSidebar,
@@ -161,16 +161,19 @@ pub(crate) fn refresh(cx: &App) {
 
 fn defer_open_settings(section: SettingsSection, check_for_updates: bool, cx: &mut App) {
     cx.defer(move |cx| {
-        // 主窗口重建失败则跳过本次设置页请求，不再 panic。
-        let Some(shell) = ensure_main_shell(cx) else {
-            log::warn!("app_menu: skip open settings, main shell unavailable");
-            return;
+        let open_settings = move |shell: Entity<AppShell>, cx: &mut App| {
+            if check_for_updates {
+                let updates = shell.read(cx).updates.clone();
+                updates.update(cx, |updates, cx| updates.check(cx));
+            }
+            settings::open_settings_section(shell.downgrade(), section, cx);
         };
-        if check_for_updates {
-            let updates = shell.read(cx).updates.clone();
-            updates.update(cx, |updates, cx| updates.check(cx));
+        if let Some(shell) = find_main_shell(cx) {
+            open_settings(shell, cx);
+            return;
         }
-        settings::open_settings_section(shell.downgrade(), section, cx);
+        // 主窗口已关闭：先重建，建成后再开设置页（失败只记日志，不再 panic）。
+        open_main_window_with(cx, open_settings);
     });
 }
 
@@ -201,20 +204,6 @@ fn defer_active_window_action(cx: &mut App, action: fn(&Window)) {
     });
 }
 
-fn ensure_main_shell(cx: &mut App) -> Option<Entity<AppShell>> {
-    if let Some(shell) = find_main_shell(cx) {
-        return Some(shell);
-    }
-
-    open_main_window(cx);
-    // 重建窗口后仍无 AppShell（窗口创建竞态）：记错并返回 None，调用方降级。
-    let Some(shell) = find_main_shell(cx) else {
-        log::warn!("app_menu: main window has no AppShell after reopen");
-        return None;
-    };
-    Some(shell)
-}
-
 fn find_main_shell(cx: &App) -> Option<Entity<AppShell>> {
     find_main_window(cx).and_then(|handle| handle.entity(cx).ok())
 }
@@ -229,38 +218,31 @@ fn find_main_window(cx: &App) -> Option<gpui::WindowHandle<AppShell>> {
 /// 项目激活由 `crossh open` 在 daemon 中完成，GUI attach 后自然收敛。
 pub(crate) fn show_main_window(cx: &mut App) {
     cx.activate(true);
-    // 重建失败只记日志，无窗口时跳过激活，绝不 panic。
-    if ensure_main_shell(cx).is_none() {
-        log::warn!("app_menu: main shell unavailable after reopen");
-    }
     if let Some(window) = find_main_window(cx) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
     }
+    // 主窗口已关闭：重建（open_main_window 建成后会激活应用与窗口；失败只记日志）。
+    open_main_window(cx);
 }
 
 /// 单实例投递桥的前台消费端：监听线程只收包，`open_rx` 的每个请求都在 UI
 /// 线程经 [`show_main_window`] 落地（无窗口时重建，单实例载荷只表示聚焦）。
 ///
-/// 任务经 `Context::spawn` 挂到前台执行器、只捕获 `WeakEntity`（GPUI 的
-/// `Context::spawn` 直接委托 `App::spawn`，与 entity 生命周期解耦），窗口
-/// 关闭重建后同一任务继续生效；进程级单例，随应用退出而结束。
+/// 任务经 `App::spawn` 挂到前台执行器，不依赖任何 entity 存活：窗口关闭
+/// 重建后同一任务继续生效；进程级单例，随应用退出而结束。
 pub(crate) fn serve_project_requests(
     cx: &mut App,
     mut open_rx: tokio::sync::mpsc::UnboundedReceiver<Option<PathBuf>>,
 ) {
-    // 主窗口不可用则不挂载投递循环，只记日志，绝不 panic。
-    let Some(shell) = ensure_main_shell(cx) else {
-        log::warn!("app_menu: skip project requests, main shell unavailable");
-        return;
-    };
-    shell.update(cx, |_, cx| {
-        cx.spawn(async move |_, cx| {
-            while open_rx.recv().await.is_some() {
-                cx.update(show_main_window);
-            }
-        })
-        .detach();
-    });
+    // 投递循环挂在 App 的前台执行器上，不要求主窗口此刻已存在：
+    // 每个请求到达时经 show_main_window 落地（无窗口则重建）。
+    cx.spawn(async move |cx| {
+        while open_rx.recv().await.is_some() {
+            cx.update(show_main_window);
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]
@@ -284,16 +266,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn deferred_menu_work_can_read_the_dispatching_window(cx: &mut TestAppContext) {
-        let window = cx.update(|cx| {
-            let opened = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| TestRoot));
-            // 测试窗口必须建成：建失败记错后失败，保持测试语义，不再裸 unwrap。
-            let Some(window) = opened.ok() else {
-                log::error!("app_menu test: open_window failed");
-                panic!("test window should open");
-            };
-            window
-        });
+    async fn deferred_menu_work_can_read_the_dispatching_window(cx: &mut TestAppContext) {
+        let opened =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| TestRoot)));
+        // 测试窗口必须建成：建失败记错后失败，保持测试语义，不再裸 unwrap。
+        let Some(window) = opened.await.ok() else {
+            log::error!("app_menu test: open_window failed");
+            panic!("test window should open");
+        };
         let did_read = Rc::new(Cell::new(false));
         let did_read_in_handler = did_read.clone();
 

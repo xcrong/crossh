@@ -1047,8 +1047,17 @@ impl AppShell {
 
 /// 打开主窗口。在 main.rs 中调用。
 pub fn open_main_window(cx: &mut App) {
+    open_main_window_with(cx, |_, _| {});
+}
+
+/// 同 [`open_main_window`]；`then` 在新窗口建成后的同一前台任务里、拿到
+/// `AppShell` 后调用（设置页等“没窗口要先重建再落地”的请求用它）。
+pub fn open_main_window_with(
+    cx: &mut App,
+    then: impl FnOnce(Entity<AppShell>, &mut App) + 'static,
+) {
     let bounds = gpui::Bounds::centered(None, size(px(1100.), px(720.)), cx);
-    let window_result = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -1109,12 +1118,24 @@ pub fn open_main_window(cx: &mut App) {
             shell
         },
     );
-    if let Err(error) = window_result {
-        // 无显示或系统资源不足时 open_window 会失败：启动路径不应 panic。
-        log::error!("打开主窗口失败: {error}");
-        return;
-    }
-    cx.activate(true);
+    cx.spawn(async move |cx| {
+        let window = match opening.await {
+            Ok(window) => window,
+            Err(error) => {
+                // 无显示或系统资源不足时 open_window 会失败：启动路径不应 panic。
+                log::error!("打开主窗口失败: {error}");
+                return;
+            }
+        };
+        cx.update(|cx| {
+            cx.activate(true);
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+            if let Ok(shell) = window.entity(cx) {
+                then(shell, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]

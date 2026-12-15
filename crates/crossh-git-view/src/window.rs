@@ -1860,7 +1860,7 @@ fn create_git_window(cwd: PathBuf, cx: &mut App) {
         },
         cx,
     );
-    let window_result = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(path_display_name(&cwd).into()),
@@ -1873,12 +1873,15 @@ fn create_git_window(cwd: PathBuf, cx: &mut App) {
             }),
             ..Default::default()
         },
-        |_window, cx| cx.new(|cx| GitWindow::new(cwd.clone(), cx)),
+        move |_window, cx| cx.new(|cx| GitWindow::new(cwd.clone(), cx)),
     );
-    if let Err(error) = window_result {
-        // 无显示或系统资源不足时 open_window 会失败：不应 panic。
-        log::error!("打开 Git 窗口失败: {error}");
-        return;
-    }
-    cx.activate(true);
+    cx.spawn(async move |cx| {
+        if let Err(error) = opening.await {
+            // 无显示或系统资源不足时 open_window 会失败：不应 panic。
+            log::error!("打开 Git 窗口失败: {error}");
+            return;
+        }
+        cx.update(|cx| cx.activate(true));
+    })
+    .detach();
 }
