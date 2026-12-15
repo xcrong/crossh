@@ -22,7 +22,7 @@ use terminal::shell::Shell;
 use terminal::terminal_settings::CursorShape;
 use terminal::theme::CrosshTheme;
 
-use crossh_ui::theme;
+use crossh_ui::{icons, theme};
 
 use crate::daemon_link::{DaemonLink, LinkCmd, LinkMode, UiMsg};
 use crate::text;
@@ -1151,9 +1151,15 @@ impl TerminalView {
 
     /// error/closed 状态下的覆盖层文案：surface 小卡片，错误走 danger、关闭走 muted。
     fn connection_overlay(&self) -> Option<AnyElement> {
-        let (message, color) = match &self.state {
-            ConnectionState::Error(message) => (message.clone(), theme::danger()),
-            ConnectionState::Closed => (text::text("terminal.closed"), theme::muted_text()),
+        let (message, color, icon) = match &self.state {
+            ConnectionState::Error(message) => {
+                (message.clone(), theme::danger(), icons::IconName::CircleX)
+            }
+            ConnectionState::Closed => (
+                text::text("terminal.closed"),
+                theme::muted_text(),
+                icons::IconName::Terminal,
+            ),
             ConnectionState::Connecting | ConnectionState::Connected => return None,
         };
         Some(
@@ -1161,15 +1167,25 @@ impl TerminalView {
                 .absolute()
                 .top_2()
                 .left_2()
+                .flex()
+                .items_center()
+                .gap_2()
                 .px_2()
                 .py_1()
                 .text_xs()
                 .rounded(px(theme::RADIUS_SM))
                 .bg(theme::surface())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border_strong())
+                .shadow(theme::elevation_mid())
                 .text_color(color)
-                .child(SharedString::from(message))
+                .child(icons::icon(icon, 13.).flex_shrink_0().text_color(color))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(message)),
+                )
                 .into_any_element(),
         )
     }
@@ -1184,14 +1200,23 @@ impl TerminalView {
                 .absolute()
                 .top_2()
                 .right_2()
+                .flex()
+                .items_center()
+                .gap_2()
                 .px_2()
                 .py_1()
                 .text_xs()
                 .rounded(px(theme::RADIUS_SM))
                 .bg(theme::surface())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border_strong())
+                .shadow(theme::elevation_low())
                 .text_color(theme::muted_text())
+                .child(
+                    icons::icon(icons::IconName::ShieldAlert, 13.)
+                        .flex_shrink_0()
+                        .text_color(theme::warning()),
+                )
                 .child(text::text("terminal.readonly"))
                 .into_any_element(),
         )

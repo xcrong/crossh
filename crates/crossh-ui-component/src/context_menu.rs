@@ -7,21 +7,23 @@
 
 use std::rc::Rc;
 
+use crossh_ui::motion;
 use crossh_ui::theme;
 use crossh_ui_base::{PopupRequest, place_popup};
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, size,
+    AnimationExt, AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, px, size,
 };
 
 /// 菜单固定宽度；定位钳制时按此估算。
-pub const CONTEXT_MENU_WIDTH: f32 = 216.0;
+pub const CONTEXT_MENU_WIDTH: f32 = 224.0;
 /// 单个菜单项高度。
-const ITEM_HEIGHT: f32 = 28.0;
+const ITEM_HEIGHT: f32 = 32.0;
 /// 分隔线实际行高：1px 线 + my_1 上下各 4px。
 const SEPARATOR_HEIGHT: f32 = 9.0;
 /// 分组标题高度。
-const SECTION_HEADER_HEIGHT: f32 = 24.0;
+const SECTION_HEADER_HEIGHT: f32 = 26.0;
 /// 菜单与屏幕边缘的最小距离。
 const MENU_PADDING: f32 = 8.0;
 /// 菜单内部上下内边距：对应渲染侧 `.p_1()`（上下各 4px）。
@@ -167,6 +169,7 @@ where
         .flex()
         .items_center()
         .gap_2()
+        .rounded(px(theme::RADIUS_XS))
         .text_xs()
         .text_color(if item.disabled {
             theme::faint_text()
@@ -199,7 +202,13 @@ where
         row = row.child(
             div()
                 .flex_shrink_0()
-                .text_xs()
+                .px(px(5.))
+                .py(px(1.))
+                .rounded(px(theme::RADIUS_XS))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::canvas())
+                .text_size(px(10.))
                 .text_color(theme::faint_text())
                 .child(SharedString::from(hint.clone())),
         );
@@ -247,8 +256,8 @@ pub fn render_context_menu<A: Clone + 'static, T: 'static>(
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border_strong())
-        .rounded(px(theme::RADIUS_SM))
-        .shadow_sm();
+        .rounded(px(theme::RADIUS_MD))
+        .shadow(theme::elevation_mid());
 
     for entry in &state.entries {
         match entry {
@@ -263,6 +272,10 @@ pub fn render_context_menu<A: Clone + 'static, T: 'static>(
             }
         }
     }
+
+    let menu = menu.with_animation("ctx-menu-enter", motion::enter_popover(), |el, t| {
+        el.opacity(t).mt(px((1.0 - t) * 4.0))
+    });
 
     div()
         .absolute()

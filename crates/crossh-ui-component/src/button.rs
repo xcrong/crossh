@@ -31,10 +31,16 @@ impl ButtonVariant {
 
     fn style(self, selected: bool) -> ButtonStyle {
         if selected && !matches!(self, Self::Primary) {
+            // Ghost/Link 本来无容器边框:选中只换底色与前景,避免侧栏导航被描边成胶囊。
+            let border = if matches!(self, Self::Ghost | Self::Link) {
+                transparent_black().into()
+            } else {
+                theme::accent()
+            };
             return ButtonStyle {
                 background: theme::accent_soft(),
                 foreground: theme::accent(),
-                border: theme::accent(),
+                border,
                 hover_background: theme::accent_soft(),
                 active_background: theme::accent_soft(),
             };
@@ -45,8 +51,8 @@ impl ButtonVariant {
                 background: theme::raised(),
                 foreground: theme::text(),
                 border: theme::border_strong(),
-                hover_background: theme::surface(),
-                active_background: theme::border(),
+                hover_background: theme::overlay(),
+                active_background: theme::surface(),
             },
             Self::Primary => ButtonStyle {
                 background: theme::accent(),
@@ -58,17 +64,16 @@ impl ButtonVariant {
             Self::Secondary => ButtonStyle {
                 background: theme::surface(),
                 foreground: theme::text(),
-                // 精致化：次按钮用强边框，在深底上有清晰轮廓但不抢主按钮。
-                border: theme::border_strong(),
+                border: theme::border(),
                 hover_background: theme::raised(),
-                active_background: theme::border(),
+                active_background: theme::overlay(),
             },
             Self::Ghost => ButtonStyle {
                 background: transparent_black().into(),
                 foreground: theme::muted_text(),
                 border: transparent_black().into(),
                 hover_background: theme::raised(),
-                active_background: theme::border(),
+                active_background: theme::overlay(),
             },
             Self::Danger => ButtonStyle {
                 background: theme::danger(),
@@ -245,9 +250,10 @@ impl RenderOnce for Button {
             .when(focused && !disabled, |this| {
                 this.border_color(theme::focus_ring())
             })
-            .when(!disabled && self.variant.no_container(), |this| {
-                this.border_0()
-            })
+            .when(
+                !disabled && self.variant.no_container() && !focused,
+                |this| this.border_0(),
+            )
             .when(!disabled && !self.variant.no_container(), |this| {
                 this.cursor_pointer()
             })
@@ -256,9 +262,9 @@ impl RenderOnce for Button {
             });
 
         button = match self.size {
-            ButtonSize::Small => button.h(px(28.)).px_2().text_xs(),
-            ButtonSize::Medium => button.h(px(32.)).px_3().text_xs(),
-            ButtonSize::Large => button.h(px(36.)).px_4().text_sm(),
+            ButtonSize::Small => button.h(px(theme::CONTROL_SM)).px_2().text_xs(),
+            ButtonSize::Medium => button.h(px(theme::CONTROL_MD)).px_3().text_xs(),
+            ButtonSize::Large => button.h(px(theme::CONTROL_LG)).px_4().text_sm(),
             ButtonSize::Icon(size) => button.w(size).h(size).px_0().text_xs(),
         };
         if self.full_width {

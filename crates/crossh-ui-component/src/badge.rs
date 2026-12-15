@@ -1,4 +1,4 @@
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, px};
+use gpui::{App, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, px};
 
 use crate::layout::h_flex;
 use crate::theme;
@@ -50,12 +50,13 @@ impl Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _window: &mut gpui::Window, _cx: &mut App) -> impl IntoElement {
-        let (background, foreground) = match self.tone.canonical() {
-            BadgeTone::Neutral => (theme::raised(), theme::muted_text()),
-            BadgeTone::Accent => (theme::accent(), theme::canvas()),
-            BadgeTone::Info => (theme::info(), theme::canvas()),
-            BadgeTone::Warning => (theme::warning(), theme::canvas()),
-            BadgeTone::Danger => (theme::danger(), theme::canvas()),
+        // 语义徽标用同色系低透明度底 + 亮色文字，比实心色块更克制、不抢相邻内容。
+        let (background, foreground): (Hsla, gpui::Rgba) = match self.tone.canonical() {
+            BadgeTone::Neutral => (Hsla::from(theme::raised()), theme::muted_text()),
+            BadgeTone::Accent => (Hsla::from(theme::accent()).opacity(0.16), theme::accent()),
+            BadgeTone::Info => (Hsla::from(theme::info()).opacity(0.16), theme::info()),
+            BadgeTone::Warning => (Hsla::from(theme::warning()).opacity(0.16), theme::warning()),
+            BadgeTone::Danger => (Hsla::from(theme::danger()).opacity(0.16), theme::danger()),
             BadgeTone::Success => unreachable!("canonical() maps Success to Accent"),
         };
         h_flex()
@@ -63,7 +64,7 @@ impl RenderOnce for Badge {
             .justify_center()
             .px(px(6.))
             .py(px(2.))
-            .rounded(px(theme::RADIUS_SM))
+            .rounded(px(theme::RADIUS_XS))
             .bg(background)
             .text_xs()
             .text_color(foreground)

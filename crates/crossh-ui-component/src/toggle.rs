@@ -51,30 +51,34 @@ impl RenderOnce for ToggleSwitch {
         let new_state = next_state(self.on);
         let mut track = div()
             .id(self.id)
-            .w(px(42.))
-            .h(px(24.))
-            .p_1()
+            .w(px(40.))
+            .h(px(22.))
+            .p(px(3.))
             .flex()
             .items_center()
             .rounded_full()
             .cursor_pointer()
-            .bg(if self.on {
+            .border_1()
+            .border_color(if self.on {
                 theme::accent()
             } else {
                 theme::border_strong()
+            })
+            .bg(if self.on {
+                theme::accent()
+            } else {
+                theme::raised()
             });
         track = if self.on {
             track.justify_end()
         } else {
             track.justify_start()
         };
-        track = track.child(
-            div()
-                .w(px(18.))
-                .h(px(18.))
-                .rounded_full()
-                .bg(theme::canvas()),
-        );
+        track = track.child(div().w(px(16.)).h(px(16.)).rounded_full().bg(if self.on {
+            theme::canvas()
+        } else {
+            theme::muted_text()
+        }));
         if let Some(on_toggle) = self.on_toggle {
             track = track.on_click(move |event, window, cx| {
                 on_toggle(new_state, event, window, cx);

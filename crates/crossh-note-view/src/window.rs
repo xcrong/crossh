@@ -24,11 +24,11 @@ use crossh_ui_component::{
     BadgeTone, Button, ButtonSize, ButtonVariant, SplitResizer, StatusBar, StatusMetric,
     TextPointerEvent, TextPointerPhase,
     context_menu::{ContextMenuState, render_context_menu},
-    filter_row, filter_text_input,
+    filter_text_input, pane_toolbar, status_divider,
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ListSizingBehavior, ParentElement, Pixels, Point, SharedString, Size,
     StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, UTF16Selection,
     UniformListScrollHandle, Window, WindowBounds, WindowOptions, div, point, px, uniform_list,
@@ -52,8 +52,8 @@ const LIST_PANE_MIN_WIDTH: f32 = 180.;
 const LIST_PANE_MAX_WIDTH: f32 = 420.;
 // 编辑器内容的呼吸空间（px）。走 `set_editor_paddings` 而非外壳 padding，
 // 这样行号栏紧贴左边缘，分隔线与文字之间不留多余空档。
-pub(super) const EDITOR_PADDING_X: f32 = 16.;
-pub(super) const EDITOR_PADDING_Y: f32 = 12.;
+pub(super) const EDITOR_PADDING_X: f32 = theme::SPACE_4;
+pub(super) const EDITOR_PADDING_Y: f32 = theme::SPACE_3;
 
 fn clamp_list_pane_width(width: f32) -> f32 {
     width.clamp(LIST_PANE_MIN_WIDTH, LIST_PANE_MAX_WIDTH)
@@ -1004,71 +1004,79 @@ impl NoteWindow {
             a: 0.,
         };
 
-        div()
+        // 选中态只留左侧 2px accent bar + accent_soft 底（与共享 selectable_row 同构），
+        // 不再描一圈完整边框；hover 用 raised，已选行不覆盖 accent_soft。
+        let mut row = div()
             .id(("note-item", id as usize))
             .w_full()
-            .px_2()
-            .py_1()
+            .px(px(theme::SPACE_2))
+            .py(px(theme::SPACE_1))
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(theme::SPACE_1))
             .rounded(px(theme::RADIUS_SM))
             .bg(if is_selected {
                 theme::accent_soft()
             } else {
                 transparent
             })
-            .border_1()
+            .border_l_2()
             .border_color(if is_selected {
                 theme::accent()
             } else {
                 transparent
             })
-            .cursor_pointer()
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.select_note_focused(id, window, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_sm()
-                            .text_color(theme::text())
-                            .child(title),
-                    )
-                    .child(
-                        Button::new(("pin", id as usize))
-                            .size(ButtonSize::Icon(px(18.)))
-                            .variant(ButtonVariant::Ghost)
-                            .icon(icons::icon(icons::IconName::Pin, 10.).text_color(
-                                if note.pinned {
-                                    theme::accent()
-                                } else {
-                                    theme::muted_text()
-                                },
-                            ))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.toggle_pin(id, window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme::muted_text())
-                    .child(meta),
-            )
-            .into_any_element()
+            .cursor_pointer();
+        if !is_selected {
+            row = row.hover(|style| style.bg(theme::raised()));
+        }
+        row.on_click(
+            cx.listener(move |this, _, window, cx| this.select_note_focused(id, window, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(theme::SPACE_1))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text())
+                        .child(title),
+                )
+                .child(
+                    Button::new(("pin", id as usize))
+                        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+                        .variant(ButtonVariant::Ghost)
+                        .icon(
+                            icons::icon(icons::IconName::Pin, 13.).text_color(if note.pinned {
+                                theme::accent()
+                            } else {
+                                theme::faint_text()
+                            }),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.toggle_pin(id, window, cx)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .truncate()
+                .text_xs()
+                // 时间/字数用 Lilex 等宽数字对齐，弱化为 faint 与标题的 text 拉开层级。
+                .font_family("Lilex")
+                .text_color(theme::faint_text())
+                .child(meta),
+        )
+        .into_any_element()
     }
 
     fn render_status_bar(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1105,7 +1113,7 @@ impl NoteWindow {
             .min_w_0()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(theme::SPACE_2))
             .child(icons::icon(icons::IconName::FileText, 13.).text_color(theme::accent()))
             .child(
                 div()
@@ -1116,7 +1124,8 @@ impl NoteWindow {
                     .child(SharedString::from(state.title.clone())),
             );
         if state.total > 0 {
-            left = left.child(
+            // 标题与计数之间用共享竖线分隔：28px 底栏内标题是身份、其余是状态。
+            left = left.child(status_divider()).child(
                 StatusMetric::new(
                     rust_i18n::t!("note.status.note_count", count = state.total).to_string(),
                 )
@@ -1182,10 +1191,10 @@ impl NoteWindow {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(theme::SPACE_1))
             .child(
                 Button::new("note-status-new")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .icon(icons::icon(icons::IconName::Plus, 13.).text_color(theme::muted_text()))
                     .tooltip(text("note.action.new_note"))
@@ -1193,7 +1202,7 @@ impl NoteWindow {
             )
             .child(
                 Button::new("note-status-save")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .icon(icons::icon(icons::IconName::Save, 13.).text_color(
                         if state.dirty && !state.save_disabled {
@@ -1221,7 +1230,7 @@ impl NoteWindow {
                     .flex_shrink_0()
                     .child(
                         Button::new("note-status-undo")
-                            .size(ButtonSize::Icon(px(22.)))
+                            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                             .variant(ButtonVariant::Ghost)
                             .icon(
                                 icons::icon(icons::IconName::RefreshCw, 13.)
@@ -1245,7 +1254,7 @@ impl NoteWindow {
         cx: &mut Context<Self>,
     ) -> Button {
         Button::new("note-status-delete")
-            .size(ButtonSize::Icon(px(22.)))
+            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
             // 二次确认进行中变红，松手即 UI 级确认（无弹窗）。
             .variant(if state.delete_armed {
                 ButtonVariant::Danger
@@ -1270,7 +1279,7 @@ impl NoteWindow {
 
     fn render_note_status_preview_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("note-status-preview")
-            .size(ButtonSize::Icon(px(22.)))
+            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
             .variant(ButtonVariant::Ghost)
             .selected(self.preview)
             .icon(if self.preview {
@@ -1287,6 +1296,7 @@ impl NoteWindow {
     }
 
     /// 列表顶部横幅：库错误 / 查询失败 / 中性提示 / 洗库提示，按此顺序堆叠。
+    /// 统一低透明度 tinted 底 + 同色低透明边框 + 亮色字，不用满强边框横贯列表。
     fn render_list_banners(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut banners: Vec<AnyElement> = Vec::new();
         // 列表顶部错误行：store 打不开 / 查询失败 / 洗过库时可见。
@@ -1294,11 +1304,14 @@ impl NoteWindow {
             banners.push(
                 div()
                     .id("note-store-error")
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(theme::danger())
+                    .mx(px(theme::SPACE_2))
+                    .mt(px(theme::SPACE_2))
+                    .px(px(theme::SPACE_2))
+                    .py(px(theme::SPACE_1))
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(Hsla::from(theme::danger()).opacity(0.12))
+                    .border_1()
+                    .border_color(Hsla::from(theme::danger()).opacity(0.4))
                     .text_xs()
                     .text_color(theme::danger())
                     .child(SharedString::from(e))
@@ -1309,11 +1322,14 @@ impl NoteWindow {
             banners.push(
                 div()
                     .id("note-list-error")
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(theme::danger())
+                    .mx(px(theme::SPACE_2))
+                    .mt(px(theme::SPACE_2))
+                    .px(px(theme::SPACE_2))
+                    .py(px(theme::SPACE_1))
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(Hsla::from(theme::danger()).opacity(0.12))
+                    .border_1()
+                    .border_color(Hsla::from(theme::danger()).opacity(0.4))
                     .text_xs()
                     .text_color(theme::danger())
                     .child(SharedString::from(e))
@@ -1327,11 +1343,14 @@ impl NoteWindow {
                 div()
                     .id("note-list-notice")
                     .debug_selector(|| "note-list-notice".into())
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(theme::accent())
+                    .mx(px(theme::SPACE_2))
+                    .mt(px(theme::SPACE_2))
+                    .px(px(theme::SPACE_2))
+                    .py(px(theme::SPACE_1))
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(Hsla::from(theme::accent()).opacity(0.12))
+                    .border_1()
+                    .border_color(Hsla::from(theme::accent()).opacity(0.4))
                     .text_xs()
                     .text_color(theme::accent())
                     .child(SharedString::from(msg))
@@ -1346,14 +1365,17 @@ impl NoteWindow {
                 div()
                     .id("note-recovery-notice")
                     .debug_selector(|| "note-recovery-notice".into())
-                    .w_full()
-                    .px_2()
-                    .py_1()
+                    .mx(px(theme::SPACE_2))
+                    .mt(px(theme::SPACE_2))
+                    .px(px(theme::SPACE_2))
+                    .py(px(theme::SPACE_1))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(theme::warning())
+                    .gap(px(theme::SPACE_1))
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(Hsla::from(theme::warning()).opacity(0.12))
+                    .border_1()
+                    .border_color(Hsla::from(theme::warning()).opacity(0.4))
                     .text_xs()
                     .text_color(theme::warning())
                     .child(div().min_w_0().flex_1().child(SharedString::from(msg)))
@@ -1365,10 +1387,10 @@ impl NoteWindow {
                             .flex_shrink_0()
                             .child(
                                 Button::new("note-recovery-dismiss")
-                                    .size(ButtonSize::Icon(px(18.)))
+                                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                                     .variant(ButtonVariant::Ghost)
                                     .icon(
-                                        icons::icon(icons::IconName::X, 11.)
+                                        icons::icon(icons::IconName::X, 13.)
                                             .text_color(theme::warning()),
                                     )
                                     .tooltip(text("note.action.dismiss"))
@@ -1397,12 +1419,29 @@ impl NoteWindow {
                 .id("note-list-empty")
                 .flex_1()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .p_4()
-                .text_sm()
-                .text_color(theme::muted_text())
-                .child(empty_hint)
+                .gap(px(theme::SPACE_2))
+                .p(px(theme::SPACE_4))
+                .child(
+                    icons::icon(
+                        if is_searching {
+                            icons::IconName::Search
+                        } else {
+                            icons::IconName::FileText
+                        },
+                        20.,
+                    )
+                    .text_color(theme::muted_text()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_center()
+                        .text_color(theme::faint_text())
+                        .child(empty_hint),
+                )
                 .into_any_element()
         } else {
             // 虚拟列表：只渲染可视区的行。旧实现 `.children(notes.iter().map(..))`
@@ -1436,8 +1475,9 @@ impl NoteWindow {
     fn render_note_list_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let banners = self.render_list_banners(cx);
         let body = self.render_list_body(cx);
-        // 筛选条收敛到侧栏顶部：与侧栏/Git 同一样式（框内搜索图标 + 统一 m_2 边距）。
-        let search = filter_row("note-search-wrap").child(
+        // 搜索条收敛到 40px 工具栏（pane_toolbar 与标签条同高、hairline 下边）：
+        // 输入框本身仍走共享 filter_text_input（聚焦 accent 边 + elevation_low 已内置）。
+        let search = pane_toolbar().child(
             filter_text_input(
                 "note-search",
                 self.search_focus.clone(),
@@ -1503,7 +1543,7 @@ impl NoteWindow {
                         .max_w(px(PREVIEW_MAX_WIDTH))
                         .mx_auto()
                         .px(px(EDITOR_PADDING_X))
-                        .py_4()
+                        .py(px(theme::SPACE_4))
                         .child(render_markdown(&md)),
                 )
                 .into_any_element()
@@ -1517,13 +1557,13 @@ impl NoteWindow {
                     .flex_shrink_0()
                     .mx(px(EDITOR_PADDING_X))
                     .mt(px(EDITOR_PADDING_Y))
-                    .px_3()
-                    .py_2()
-                    .mb_2()
-                    .rounded(px(theme::RADIUS_SM))
-                    .bg(theme::danger().opacity(0.12))
+                    .px(px(theme::SPACE_3))
+                    .py(px(theme::SPACE_2))
+                    .mb(px(theme::SPACE_2))
+                    .rounded(px(theme::RADIUS_MD))
+                    .bg(Hsla::from(theme::danger()).opacity(0.12))
                     .border_1()
-                    .border_color(theme::danger())
+                    .border_color(Hsla::from(theme::danger()).opacity(0.4))
                     .text_xs()
                     .text_color(theme::danger())
                     .child(SharedString::from(e))

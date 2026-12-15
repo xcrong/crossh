@@ -29,7 +29,7 @@ use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Button, ButtonSize, ButtonVariant, ModalDialog, ModalField, SharedTextState, StatusBar,
-    Tooltip, git_line_metric, git_status_metrics,
+    Tooltip, git_line_metric, git_status_metrics, status_divider,
 };
 
 const TERMINAL_SPLIT_MIN_PANE_WIDTH: f32 = 160.0;
@@ -99,7 +99,7 @@ pub fn render_main(
                 .border_color(theme::border_strong())
                 .bg(theme::surface())
                 .text_sm()
-                .shadow_sm()
+                .shadow(theme::elevation_mid())
                 .text_color(theme::text())
                 .child(SharedString::from(status.clone())),
         );
@@ -511,9 +511,9 @@ fn render_open_in_editor_button(
         None => i18n::text("tooltip.open_in_editor"),
     };
     Button::new("status-open-in-editor")
-        .size(ButtonSize::Icon(px(22.)))
+        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
         .variant(ButtonVariant::Ghost)
-        .icon(icons::icon(icons::IconName::SquarePen, 13.).text_color(theme::muted_text()))
+        .icon(icons::icon(icons::IconName::SquarePen, 14.).text_color(theme::muted_text()))
         .tooltip(tooltip)
         .on_click(cx.listener(move |this, _event, _window, cx| {
             this.open_project_in_editor(&directory, cx);
@@ -627,44 +627,48 @@ fn render_status_left_pane(
     pane: Option<&PaneSnapshot>,
     cx: &mut Context<AppShell>,
 ) -> gpui::Div {
+    // 分组：开关类控件 | 当前目录与 Git 状态；竖线让底部信息有层次而不是一串等权图标。
+    left = left.child(status_divider());
+    let mut pane_group = div().flex().items_center().gap_1();
     if pane.is_some() {
         let show_timestamps = pane
             .and_then(|pane| shell.workspace.pane_view(pane.id))
             .map(|view| view.show_timestamps(cx))
             .unwrap_or(shell.terminal_settings.show_timestamps);
-        left = left.child(render_status_bar_toggle(
-            "status-timestamps",
-            icons::IconName::Clock,
-            "tooltip.timestamps",
-            show_timestamps,
-            AppShell::toggle_timestamps,
-            cx,
-        ));
-        left = left.child(render_workspace_terminal_toggle(
-            shell,
-            available_width,
-            available_height,
-            cx,
-        ));
-        left = left.child(render_status_bar_toggle(
-            "status-focus-follows-mouse",
-            icons::IconName::Crosshair,
-            "tooltip.focus_follows_mouse",
-            shell.workspace_settings.focus_follows_mouse,
-            AppShell::toggle_focus_follows_mouse,
-            cx,
-        ));
+        pane_group = pane_group
+            .child(render_status_bar_toggle(
+                "status-timestamps",
+                icons::IconName::Clock,
+                "tooltip.timestamps",
+                show_timestamps,
+                AppShell::toggle_timestamps,
+                cx,
+            ))
+            .child(render_workspace_terminal_toggle(
+                shell,
+                available_width,
+                available_height,
+                cx,
+            ))
+            .child(render_status_bar_toggle(
+                "status-focus-follows-mouse",
+                icons::IconName::Crosshair,
+                "tooltip.focus_follows_mouse",
+                shell.workspace_settings.focus_follows_mouse,
+                AppShell::toggle_focus_follows_mouse,
+                cx,
+            ));
     }
 
     let compose_active = shell.workspace.compose_visible_for_focused();
-    left = left.child(
+    pane_group = pane_group.child(
         Button::new("status-compose")
-            .size(ButtonSize::Icon(px(22.)))
+            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
             .variant(ButtonVariant::Ghost)
             .selected(compose_active)
             .disabled(pane.is_none())
             .icon(
-                icons::icon(icons::IconName::Keyboard, 13.).text_color(if compose_active {
+                icons::icon(icons::IconName::Keyboard, 14.).text_color(if compose_active {
                     theme::accent()
                 } else {
                     theme::muted_text()
@@ -676,13 +680,16 @@ fn render_status_left_pane(
             }))
             .into_any_element(),
     );
+    left = left.child(pane_group);
 
     if let Some(pane) = pane {
-        left = left.child(render_open_in_editor_button(pane.cwd.clone(), shell, cx));
-        left = left.child(render_status_path(pane.cwd.clone(), cx));
+        let mut target_group = div().min_w_0().flex().items_center().gap_1();
+        target_group = target_group
+            .child(render_open_in_editor_button(pane.cwd.clone(), shell, cx))
+            .child(render_status_path(pane.cwd.clone(), cx));
         if let Some(status) = shell.workspace.git_status.get(&pane.id) {
             let sync = shell.git_sync.get(&pane.id);
-            left = left.child(render_git_status(
+            target_group = target_group.child(render_git_status(
                 status,
                 pane.id,
                 pane.cwd.clone(),
@@ -690,6 +697,7 @@ fn render_status_left_pane(
                 cx,
             ));
         }
+        left = left.child(status_divider()).child(target_group);
     }
     left
 }
@@ -697,15 +705,16 @@ fn render_status_left_pane(
 /// 右侧开关：scratch、链接预览、系统监控、笔记与更新指示器。
 fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Div {
     div()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .gap_1()
         .child(
             Button::new("status-scratch")
-                .size(ButtonSize::Icon(px(22.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
                 .selected(shell.scratch_visible)
-                .icon(icons::icon(icons::IconName::Terminal, 13.).text_color(
+                .icon(icons::icon(icons::IconName::Terminal, 14.).text_color(
                     if shell.scratch_visible {
                         theme::accent()
                     } else {
@@ -719,12 +728,13 @@ fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Di
                 .into_any_element(),
         )
         .children(crate::features::workspace::shell::link_preview::render_status_toggle(shell, cx))
+        .child(status_divider())
         .child(
             Button::new("status-system-monitor")
-                .size(ButtonSize::Icon(px(22.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
                 .selected(shell.system_monitor.visible)
-                .icon(icons::icon(icons::IconName::Activity, 13.).text_color(
+                .icon(icons::icon(icons::IconName::Activity, 14.).text_color(
                     if shell.system_monitor.visible {
                         theme::accent()
                     } else {
@@ -739,9 +749,9 @@ fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Di
         )
         .child(
             Button::new("status-note")
-                .size(ButtonSize::Icon(px(22.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
-                .icon(icons::icon(icons::IconName::FileText, 13.).text_color(theme::muted_text()))
+                .icon(icons::icon(icons::IconName::FileText, 14.).text_color(theme::muted_text()))
                 .tooltip(i18n::text("tooltip.note"))
                 .on_click(cx.listener(|_, _ev, _window, _cx| {
                     if let Err(error) = crossh_core::note_launcher::spawn_note_process() {
@@ -771,12 +781,12 @@ fn render_workspace_terminal_toggle(
         .gap_1()
         .child(
             Button::new("terminal-split-toggle")
-                .size(ButtonSize::Icon(px(22.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
                 .selected(has_split)
                 .disabled(!can_split_horizontal)
                 .icon(
-                    icons::icon(icons::IconName::Columns2, 13.).text_color(if has_split {
+                    icons::icon(icons::IconName::Columns2, 14.).text_color(if has_split {
                         theme::accent()
                     } else {
                         theme::muted_text()
@@ -796,12 +806,12 @@ fn render_workspace_terminal_toggle(
         )
         .child(
             Button::new("terminal-vertical-split-toggle")
-                .size(ButtonSize::Icon(px(22.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
                 .selected(has_split)
                 .disabled(!can_split_vertical)
                 .icon(
-                    icons::icon(icons::IconName::Rows2, 13.).text_color(if has_split {
+                    icons::icon(icons::IconName::Rows2, 14.).text_color(if has_split {
                         theme::accent()
                     } else {
                         theme::muted_text()
@@ -858,10 +868,10 @@ fn render_update_indicator(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
     let indicator = update_indicator(&status);
     let mut row = div().flex().items_center().gap_1().child(
         Button::new("status-update")
-            .size(ButtonSize::Icon(px(22.)))
+            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
             .variant(ButtonVariant::Ghost)
             .disabled(indicator.disabled)
-            .icon(icons::icon(indicator.icon, 13.).text_color(indicator.color))
+            .icon(icons::icon(indicator.icon, 14.).text_color(indicator.color))
             .tooltip(indicator.tooltip)
             .on_click(cx.listener(|this, _ev, _window, cx| {
                 this.activate_update_indicator(cx);
@@ -975,9 +985,9 @@ fn render_status_bar_toggle(
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
     Button::new(id)
-        .size(ButtonSize::Icon(px(22.)))
+        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
         .variant(ButtonVariant::Ghost)
-        .icon(icons::icon(icon, 13.).text_color(if active {
+        .icon(icons::icon(icon, 14.).text_color(if active {
             theme::accent()
         } else {
             theme::muted_text()

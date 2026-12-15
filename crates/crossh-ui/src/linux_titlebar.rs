@@ -59,7 +59,7 @@ mod imp {
             .w_full()
             .px(px(8.))
             .gap(px(8.))
-            .bg(theme::surface())
+            .bg(theme::sidebar())
             .border_b_1()
             .border_color(theme::border())
             .map(|el| match decorations {

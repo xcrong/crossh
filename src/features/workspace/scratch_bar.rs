@@ -2,14 +2,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled,
-    Window, div, px,
+    AnimationExt, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Styled, Window, div, px,
 };
 
 use crate::features::workspace::AppShell;
 use crate::features::workspace::shell::scratch::{SCRATCH_MIN_HEIGHT, clamp_scratch_height};
 use crossh_core::i18n;
-use crossh_ui::{icons, theme};
+use crossh_ui::{icons, motion, theme};
 use crossh_ui_component::{Button, ButtonSize, ButtonVariant, SplitResizer};
 
 /// Scratch 卡片几何：随视口自适应，默认 80% 视口，高度受 MIN 与视口上界约束。
@@ -61,7 +61,7 @@ pub(crate) fn render_scratch_panel(
 /// Scratch 卡片头部：36px 高，左侧标题/图标，右侧关闭按钮。
 fn render_scratch_header(cx: &mut Context<AppShell>) -> impl IntoElement + use<> {
     div()
-        .h(px(36.))
+        .h(px(theme::TAB_HEIGHT))
         .flex_shrink_0()
         .flex()
         .flex_row()
@@ -78,16 +78,17 @@ fn render_scratch_header(cx: &mut Context<AppShell>) -> impl IntoElement + use<>
                 .items_center()
                 .gap_2()
                 .text_sm()
-                .text_color(theme::muted_text())
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme::text())
                 .child(icons::icon(icons::IconName::Terminal, 14.).text_color(theme::accent()))
                 .child(SharedString::from(i18n::text("scratch.title"))),
         )
         .child(
             div().flex().items_center().gap_1().child(
                 Button::new("scratch-close")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
-                    .icon(icons::icon(icons::IconName::X, 12.).text_color(theme::muted_text()))
+                    .icon(icons::icon(icons::IconName::X, 13.).text_color(theme::muted_text()))
                     .tooltip(i18n::text("scratch.close"))
                     .on_click(cx.listener(|this, _ev, _window, cx| {
                         this.hide_scratch_terminal(cx);
@@ -119,7 +120,7 @@ where
         .border_1()
         .border_color(theme::border_strong())
         .rounded(px(theme::RADIUS_MD))
-        .shadow_md()
+        .shadow(theme::elevation_high())
         .overflow_hidden()
         .child(header)
         .child(
@@ -175,7 +176,13 @@ fn render_scratch_scrim(card: impl IntoElement, cx: &mut Context<AppShell>) -> g
                         cx.stop_propagation();
                     }),
                 )
-                .child(card),
+                .child(
+                    div()
+                        .with_animation("scratch-card-enter", motion::enter_overlay(), |el, t| {
+                            el.opacity(t).mt(px((1.0 - t) * 10.0))
+                        })
+                        .child(card),
+                ),
         )
         .into_any_element()
 }

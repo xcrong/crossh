@@ -11,17 +11,24 @@ impl Render for SettingsWindow {
         let section_content = self.render_section_content(section, &settings, cx);
         let navigation = self.render_navigation(section, cx);
 
+        // mx_auto:窗口宽于最大内容宽时居中,而非贴着导航栏左对齐。
         let content_container = scroll_y(&self.scroll)
             .id("settings-content")
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .py_4()
-            .child(section_content);
+            .py_5()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
+                    .mx_auto()
+                    .child(section_content),
+            );
         let content_container = if self.compact_layout {
             content_container.px_4()
         } else {
-            content_container.px_5()
+            content_container.px_6()
         };
         let main = if self.compact_layout {
             div()
@@ -115,29 +122,29 @@ impl SettingsWindow {
             div()
                 .w_full()
                 .flex_shrink_0()
-                .p_3()
+                .p_2()
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .gap_2()
                 .bg(theme::sidebar())
                 .border_b_1()
-                .border_color(theme::border_strong())
+                .border_color(theme::border())
                 .child(general)
                 .child(terminal)
                 .child(updates)
                 .child(about)
         } else {
             div()
-                .w(px(180.))
+                .w(px(SETTINGS_NAV_WIDTH))
                 .flex_shrink_0()
                 .p_3()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_1()
                 .bg(theme::sidebar())
                 .border_r_1()
-                .border_color(theme::border_strong())
+                .border_color(theme::border())
                 .child(general)
                 .child(terminal)
                 .child(updates)

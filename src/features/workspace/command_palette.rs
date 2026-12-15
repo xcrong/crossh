@@ -1,18 +1,41 @@
-//! Command K 基础面板：静态命令列表 + 模糊过滤 + 键盘导航。
+//! Command K 命令面板：分组命令列表 + 模糊匹配 + 键盘导航。
+//!
+//! 查询为空时按分组展示全部命令；输入查询后按匹配得分排序并高亮命中字符，
+//! 底部常驻键位提示。列表与输入框共用同一套 `TextEditingState` 编辑语义。
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, ClipboardEntry, ClipboardItem, Context, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnimationExt, AnyElement, ClipboardEntry, ClipboardItem, Context, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, transparent_black,
 };
 
 use crossh_core::i18n;
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
-use crossh_ui::{icons, theme};
+use crossh_ui::{icons, motion, theme};
 use crossh_ui_component::{ModalField, SharedTextState};
 
 use super::AppShell;
+
+/// 命令分组：查询为空时作为列表小节标题，声明顺序即展示顺序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaletteGroup {
+    Terminal,
+    View,
+    Tools,
+    App,
+}
+
+impl PaletteGroup {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Terminal => "palette.group.terminal",
+            Self::View => "palette.group.view",
+            Self::Tools => "palette.group.tools",
+            Self::App => "palette.group.app",
+        }
+    }
+}
 
 /// 面板内单条命令的静态定义。
 #[derive(Clone, Debug)]
@@ -21,6 +44,7 @@ pub(crate) struct PaletteCommand {
     pub label: String,
     pub icon: icons::IconName,
     pub kind: PaletteCommandKind,
+    pub group: PaletteGroup,
     pub shortcut: Option<String>,
     /// 额外的英文搜索关键词（如 `zoom` 的 `maximize`）；过滤时与标签/id 同权。
     pub keywords: &'static [&'static str],
@@ -56,12 +80,14 @@ pub(crate) enum PaletteCommandKind {
     ZoomWindow,
 }
 
-/// 面板状态：输入 + 选中 + 焦点。
+/// 面板状态：输入 + 选中 + 焦点 + 输入框/列表各自滚动。
 pub(crate) struct CommandPaletteState {
     pub query: TextEditingState,
     pub focus: FocusHandle,
     pub selected: usize,
+    /// 输入框横向滚动（ModalField）。列表纵向滚动独立，避免两者互相抢位。
     pub scroll: ScrollHandle,
+    pub list_scroll: ScrollHandle,
 }
 
 impl CommandPaletteState {
@@ -71,19 +97,24 @@ impl CommandPaletteState {
             focus,
             selected: 0,
             scroll: ScrollHandle::new(),
+            list_scroll: ScrollHandle::new(),
         }
     }
 
-    /// 当前过滤后的命令列表（大小写不敏感的子串匹配）。
+    /// 当前过滤后的命令列表：空查询保持声明顺序；非空按匹配得分降序稳定排序。
     pub(crate) fn filtered(&self) -> Vec<PaletteCommand> {
         let query = self.query.value.trim().to_lowercase();
         let all = palette_commands();
         if query.is_empty() {
             return all;
         }
-        all.into_iter()
-            .filter(|cmd| cmd.matches_query(&query))
-            .collect()
+        let mut scored: Vec<(usize, i32, PaletteCommand)> = all
+            .into_iter()
+            .enumerate()
+            .filter_map(|(order, cmd)| cmd.match_score(&query).map(|score| (order, score, cmd)))
+            .collect();
+        scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        scored.into_iter().map(|(_, _, cmd)| cmd).collect()
     }
 
     pub(crate) fn move_selection(&mut self, delta: i32) {
@@ -106,28 +137,100 @@ impl CommandPaletteState {
     }
 }
 
+/// 模糊匹配结果：`score` 越大越靠前；`indices` 是命中字符在目标文本中的字符下标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FuzzyMatch {
+    pub score: i32,
+    pub indices: Vec<usize>,
+}
+
+fn char_eq(a: char, b: char) -> bool {
+    a.eq_ignore_ascii_case(&b)
+}
+
+/// 大小写不敏感的子序列匹配，按连续命中、词边界与起始位置打分。
+///
+/// 中文按字符精确比较、英文忽略 ASCII 大小写；空查询返回空命中（调用方按全量处理）。
+pub(crate) fn fuzzy_match(query: &str, text: &str) -> Option<FuzzyMatch> {
+    let query_chars: Vec<char> = query.chars().collect();
+    if query_chars.is_empty() {
+        return Some(FuzzyMatch {
+            score: 0,
+            indices: Vec::new(),
+        });
+    }
+    let text_chars: Vec<char> = text.chars().collect();
+    let mut indices = Vec::with_capacity(query_chars.len());
+    let mut cursor = 0usize;
+    let mut score = 0i32;
+    let mut prev_match: Option<usize> = None;
+    for wanted in &query_chars {
+        let found = (cursor..text_chars.len()).find(|&i| char_eq(text_chars[i], *wanted))?;
+        let contiguous = prev_match.is_some_and(|prev| found == prev + 1);
+        let boundary = found == 0 || !text_chars[found - 1].is_alphanumeric();
+        if contiguous {
+            score += 16;
+        } else if boundary {
+            score += 10;
+        } else {
+            score += 2;
+        }
+        if let Some(prev) = prev_match {
+            score -= (found - prev - 1).min(8) as i32;
+        }
+        indices.push(found);
+        prev_match = Some(found);
+        cursor = found + 1;
+    }
+    let first = indices.first().copied().unwrap_or(0);
+    score += (16i32 - first.min(16) as i32) / 2;
+    let span = indices.last().copied().unwrap_or(0) - first + 1;
+    score -= (span.saturating_sub(query_chars.len()) as i32).min(10);
+    Some(FuzzyMatch { score, indices })
+}
+
 impl PaletteCommand {
-    /// 大小写不敏感的子串匹配：标签、id 与关键词任一命中即保留；空查询全保留。
+    /// 标签、id 与关键词任一模糊命中即保留。
+    #[cfg(test)]
     pub(crate) fn matches_query(&self, query: &str) -> bool {
         let query = query.trim().to_lowercase();
+        query.is_empty() || self.match_score(&query).is_some()
+    }
+
+    /// 综合得分：标签命中权重最高，其次 id，再次关键词；都没命中返回 `None`。
+    fn match_score(&self, query: &str) -> Option<i32> {
+        let query = query.trim().to_lowercase();
         if query.is_empty() {
-            return true;
+            return Some(0);
         }
-        self.label.to_lowercase().contains(&query)
-            || self.id.to_lowercase().contains(&query)
-            || self
-                .keywords
-                .iter()
-                .any(|k| k.to_lowercase().contains(&query))
+        let label = fuzzy_match(&query, &self.label).map(|m| m.score + 100);
+        let id = fuzzy_match(&query, self.id).map(|m| m.score + 40);
+        let keyword = self
+            .keywords
+            .iter()
+            .filter_map(|k| fuzzy_match(&query, k).map(|m| m.score + 20))
+            .max();
+        [label, id, keyword].into_iter().flatten().max()
+    }
+
+    /// 标签中被查询命中的字符下标（空查询或未命中标签时为空）。
+    fn label_match_indices(&self, query: &str) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        fuzzy_match(&query, &self.label)
+            .map(|m| m.indices)
+            .unwrap_or_default()
     }
 }
 
-/// 静态命令列表（MVP）。按展示顺序拼接各分组，顺序即面板顺序。
+/// 静态命令列表（MVP）。按分组声明，顺序即空查询时的面板顺序。
 pub(crate) fn palette_commands() -> Vec<PaletteCommand> {
     let mut commands = terminal_commands();
     commands.extend(workspace_commands());
-    commands.extend(split_commands());
-    commands.extend(viewer_commands());
+    commands.extend(tool_commands());
+    commands.extend(app_commands());
     commands
 }
 
@@ -139,6 +242,7 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             label: i18n::text("app_menu.new_terminal"),
             icon: icons::IconName::Terminal,
             kind: PaletteCommandKind::NewTerminal,
+            group: PaletteGroup::Terminal,
             shortcut: Some("⌘T".into()),
             keywords: &[],
         },
@@ -147,6 +251,7 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             label: i18n::text("app_menu.open_project"),
             icon: icons::IconName::FolderOpen,
             kind: PaletteCommandKind::OpenProject,
+            group: PaletteGroup::Terminal,
             shortcut: Some("⌘O".into()),
             keywords: &[],
         },
@@ -155,13 +260,14 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             label: i18n::text("app_menu.close_tab"),
             icon: icons::IconName::X,
             kind: PaletteCommandKind::CloseActiveTab,
+            group: PaletteGroup::Terminal,
             shortcut: Some("⌘W".into()),
             keywords: &[],
         },
     ]
 }
 
-/// 侧栏、时间戳、临时终端与设置等开关类命令。
+/// 视图与窗口开关类命令。
 fn workspace_commands() -> Vec<PaletteCommand> {
     vec![
         PaletteCommand {
@@ -169,14 +275,16 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             label: i18n::text("app_menu.toggle_host_sidebar"),
             icon: icons::IconName::PanelLeft,
             kind: PaletteCommandKind::ToggleHostSidebar,
+            group: PaletteGroup::View,
             shortcut: None,
-            keywords: &[],
+            keywords: &["sidebar"],
         },
         PaletteCommand {
             id: "toggle_timestamps",
             label: i18n::text("app_menu.toggle_timestamps"),
             icon: icons::IconName::Clock,
             kind: PaletteCommandKind::ToggleTimestamps,
+            group: PaletteGroup::View,
             shortcut: None,
             keywords: &[],
         },
@@ -185,28 +293,16 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             label: i18n::text("tooltip.scratch_terminal"),
             icon: icons::IconName::Terminal,
             kind: PaletteCommandKind::ToggleScratchTerminal,
+            group: PaletteGroup::View,
             shortcut: None,
-            keywords: &[],
+            keywords: &["scratch"],
         },
-        PaletteCommand {
-            id: "open_settings",
-            label: i18n::text("app_menu.settings"),
-            icon: icons::IconName::Settings,
-            kind: PaletteCommandKind::OpenSettings,
-            shortcut: Some("⌘,".into()),
-            keywords: &[],
-        },
-    ]
-}
-
-/// 分栏与外部编辑器。
-fn split_commands() -> Vec<PaletteCommand> {
-    vec![
         PaletteCommand {
             id: "split_horizontal",
             label: i18n::text("palette.split_horizontal"),
             icon: icons::IconName::Columns2,
             kind: PaletteCommandKind::SplitHorizontal,
+            group: PaletteGroup::View,
             shortcut: Some(SPLIT_HORIZONTAL_SHORTCUT.into()),
             keywords: &["left", "right"],
         },
@@ -215,28 +311,40 @@ fn split_commands() -> Vec<PaletteCommand> {
             label: i18n::text("palette.split_vertical"),
             icon: icons::IconName::Rows2,
             kind: PaletteCommandKind::SplitVertical,
+            group: PaletteGroup::View,
             shortcut: Some(SPLIT_VERTICAL_SHORTCUT.into()),
             keywords: &["up", "down"],
         },
+        PaletteCommand {
+            id: "zoom_window",
+            label: i18n::text("palette.zoom_window"),
+            icon: icons::IconName::Square,
+            kind: PaletteCommandKind::ZoomWindow,
+            group: PaletteGroup::View,
+            shortcut: None,
+            keywords: &["maximize", "zoom"],
+        },
+    ]
+}
+
+/// 工具与外部程序入口。
+fn tool_commands() -> Vec<PaletteCommand> {
+    vec![
         PaletteCommand {
             id: "open_in_editor",
             label: i18n::text("palette.open_in_editor"),
             icon: icons::IconName::SquarePen,
             kind: PaletteCommandKind::OpenInEditor,
+            group: PaletteGroup::Tools,
             shortcut: None,
-            keywords: &[],
+            keywords: &["editor"],
         },
-    ]
-}
-
-/// Git 查看器、笔记、退出与窗口缩放。
-fn viewer_commands() -> Vec<PaletteCommand> {
-    vec![
         PaletteCommand {
             id: "open_git_viewer",
             label: i18n::text("palette.open_git_viewer"),
             icon: icons::IconName::GitBranch,
             kind: PaletteCommandKind::OpenGitViewer,
+            group: PaletteGroup::Tools,
             shortcut: None,
             keywords: &["git", "viewer"],
         },
@@ -245,26 +353,33 @@ fn viewer_commands() -> Vec<PaletteCommand> {
             label: i18n::text("palette.open_notes"),
             icon: icons::IconName::FileText,
             kind: PaletteCommandKind::OpenNotes,
+            group: PaletteGroup::Tools,
             shortcut: None,
             keywords: &["note", "notes"],
         },
         PaletteCommand {
-            id: "quit_app",
-            label: i18n::text("quit.menu"),
-            icon: icons::IconName::CircleX,
-            kind: PaletteCommandKind::QuitApp,
-            shortcut: Some("⌘Q".into()),
-            keywords: &[],
-        },
-        PaletteCommand {
-            id: "zoom_window",
-            label: i18n::text("palette.zoom_window"),
-            icon: icons::IconName::Square,
-            kind: PaletteCommandKind::ZoomWindow,
-            shortcut: None,
-            keywords: &["maximize", "zoom"],
+            id: "open_settings",
+            label: i18n::text("app_menu.settings"),
+            icon: icons::IconName::Settings,
+            kind: PaletteCommandKind::OpenSettings,
+            group: PaletteGroup::Tools,
+            shortcut: Some("⌘,".into()),
+            keywords: &["preferences"],
         },
     ]
+}
+
+/// 应用级命令。
+fn app_commands() -> Vec<PaletteCommand> {
+    vec![PaletteCommand {
+        id: "quit_app",
+        label: i18n::text("quit.menu"),
+        icon: icons::IconName::CircleX,
+        kind: PaletteCommandKind::QuitApp,
+        group: PaletteGroup::App,
+        shortcut: Some("⌘Q".into()),
+        keywords: &["exit"],
+    }]
 }
 
 impl AppShell {
@@ -495,7 +610,8 @@ fn render_palette_input(
     cx: &mut Context<AppShell>,
 ) -> impl IntoElement + use<> {
     ModalField::new("command-palette-input", focus, query_state)
-        .placeholder("Type a command...".to_string())
+        .placeholder(i18n::text("palette.placeholder"))
+        .prefix_icon(icons::IconName::Search)
         .entity(cx.entity())
         .scrollable(scroll)
         .on_key_down(cx.listener(|this, ev, window, cx| {
@@ -503,81 +619,244 @@ fn render_palette_input(
         }))
 }
 
-/// 过滤结果列表：空态提示，或可滚动的命令行集合。
+/// 选中行在列表子元素中的下标（计入分组标题）。用于保持选中项滚动可见。
+fn palette_selected_child_index(
+    filtered: &[PaletteCommand],
+    selected: usize,
+    show_groups: bool,
+) -> Option<usize> {
+    let mut child = 0usize;
+    let mut last_group: Option<PaletteGroup> = None;
+    for (idx, cmd) in filtered.iter().enumerate() {
+        if show_groups && last_group != Some(cmd.group) {
+            last_group = Some(cmd.group);
+            child += 1;
+        }
+        if idx == selected {
+            return Some(child);
+        }
+        child += 1;
+    }
+    None
+}
+
+/// 键帽样式的小标签：命令快捷键与底部键位提示共用。
+fn keycap(label: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(theme::RADIUS_XS))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::canvas())
+        .font_family("Lilex")
+        .text_size(px(10.))
+        .text_color(theme::faint_text())
+        .child(label.into())
+}
+
+fn render_palette_group_header(group: PaletteGroup) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .px_3()
+        .pt_2()
+        .pb_1()
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::faint_text())
+        .child(SharedString::from(i18n::text(group.label_key())))
+        .into_any_element()
+}
+
+/// 命令标签：命中查询的字符用强调色高亮，其余保持正文色。
+fn render_palette_label(label: &str, indices: &[usize]) -> AnyElement {
+    if indices.is_empty() {
+        return div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .text_color(theme::text())
+            .child(SharedString::from(label.to_owned()))
+            .into_any_element();
+    }
+    let mut segments: Vec<(bool, String)> = Vec::new();
+    for (char_index, ch) in label.chars().enumerate() {
+        let matched = indices.contains(&char_index);
+        match segments.last_mut() {
+            Some((last_matched, text)) if *last_matched == matched => text.push(ch),
+            _ => segments.push((matched, ch.to_string())),
+        }
+    }
+    let mut row = div().flex().items_center();
+    for (matched, text) in segments {
+        let mut span = div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .text_sm()
+            .child(SharedString::from(text));
+        span = if matched {
+            span.text_color(theme::accent())
+        } else {
+            span.text_color(theme::text())
+        };
+        row = row.child(span);
+    }
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .child(row)
+        .into_any_element()
+}
+
+fn render_palette_row(
+    idx: usize,
+    cmd: &PaletteCommand,
+    is_selected: bool,
+    query: &str,
+    cx: &mut Context<AppShell>,
+) -> AnyElement {
+    let indices = cmd.label_match_indices(query);
+    let label = render_palette_label(&cmd.label, &indices);
+    let icon = cmd.icon;
+    let shortcut = cmd.shortcut.clone();
+    let selected_border: gpui::Hsla = theme::accent().into();
+    div()
+        .id(SharedString::from(format!("palette-row-{idx}")))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_3()
+        .h(px(40.))
+        .rounded(px(theme::RADIUS_SM))
+        .cursor_pointer()
+        .border_1()
+        .border_color(if is_selected {
+            selected_border
+        } else {
+            transparent_black()
+        })
+        .when(is_selected, |el| el.bg(theme::accent_soft()))
+        .hover(move |style| {
+            style.bg(if is_selected {
+                theme::accent_soft()
+            } else {
+                theme::raised()
+            })
+        })
+        .child(icons::icon(icon, 15.).text_color(if is_selected {
+            theme::accent()
+        } else {
+            theme::muted_text()
+        }))
+        .child(label)
+        .when_some(shortcut, |el, shortcut| {
+            el.child(keycap(SharedString::from(shortcut)))
+        })
+        .on_click(cx.listener(move |this, _ev, window, cx| {
+            // 点击直接执行该项
+            if let Some(palette) = this.command_palette.as_mut() {
+                palette.selected = idx;
+            }
+            this.execute_palette_selected(window, cx);
+        }))
+        .into_any_element()
+}
+
+/// 过滤结果列表：空态提示，或按分组/得分排序的可滚动命令行集合。
 fn render_palette_list(
     filtered: &[PaletteCommand],
     selected: usize,
+    query: &str,
+    scroll: &ScrollHandle,
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
     if filtered.is_empty() {
         return div()
             .flex_1()
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
-            .py_6()
-            .text_sm()
-            .text_color(theme::faint_text())
-            .child(SharedString::from("No matching commands"))
+            .gap_2()
+            .py_8()
+            .child(icons::icon(icons::IconName::Search, 20.).text_color(theme::faint_text()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme::muted_text())
+                    .child(SharedString::from(i18n::text("palette.empty"))),
+            )
             .into_any_element();
     }
 
-    let mut container = div().flex_1().min_h_0().flex().flex_col().gap_1().p_2();
+    let show_groups = query.trim().is_empty();
+    let mut container = div()
+        .id("palette-list")
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .track_scroll(scroll);
     container.style().overflow.y = Some(gpui::Overflow::Scroll);
+    let mut last_group: Option<PaletteGroup> = None;
     for (idx, cmd) in filtered.iter().enumerate() {
-        let is_selected = idx == selected;
-        let label = SharedString::from(cmd.label.clone());
-        let shortcut = cmd
-            .shortcut
-            .clone()
-            .map(SharedString::from)
-            .unwrap_or_default();
-        let icon = cmd.icon;
-        let row = div()
-            .id(SharedString::from(format!("palette-row-{idx}")))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(36.))
-            .rounded(px(theme::RADIUS_SM))
-            .cursor_pointer()
-            .when(is_selected, |el| el.bg(theme::accent_soft()))
-            .hover(|s| s.bg(theme::raised()))
-            .child(icons::icon(icon, 14.).text_color(if is_selected {
-                theme::accent()
-            } else {
-                theme::muted_text()
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme::text())
-                    .child(label),
-            )
-            .when(!shortcut.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme::faint_text())
-                        .child(shortcut),
-                )
-            })
-            .on_click(cx.listener(move |this, _ev, window, cx| {
-                // 点击直接执行该项
-                if let Some(palette) = this.command_palette.as_mut() {
-                    palette.selected = idx;
-                }
-                this.execute_palette_selected(window, cx);
-            }));
-        container = container.child(row);
+        if show_groups && last_group != Some(cmd.group) {
+            last_group = Some(cmd.group);
+            container = container.child(render_palette_group_header(cmd.group));
+        }
+        container = container.child(render_palette_row(idx, cmd, idx == selected, query, cx));
     }
     container.into_any_element()
+}
+
+/// 底部键位提示：↑↓ 选择、↵ 执行、esc 关闭 + 结果计数。
+fn render_palette_footer(result_count: usize) -> AnyElement {
+    let hint = |keys: &[&'static str], label: &'static str| {
+        let mut row = div().flex().items_center().gap_1();
+        for key in keys {
+            row = row.child(keycap(*key));
+        }
+        row.child(
+            div()
+                .text_xs()
+                .text_color(theme::faint_text())
+                .child(SharedString::from(label)),
+        )
+    };
+    div()
+        .flex_shrink_0()
+        .px_4()
+        .py_2()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(hint(&["↑", "↓"], "palette.hint.select"))
+                .child(hint(&["↵"], "palette.hint.run"))
+                .child(hint(&["esc"], "palette.hint.close")),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(theme::faint_text())
+                .child(SharedString::from(
+                    rust_i18n::t!("palette.result_count", count = result_count).to_string(),
+                )),
+        )
+        .into_any_element()
 }
 
 /// 面板遮罩：点击背景关闭面板，卡片内点击阻止冒泡。
@@ -621,24 +900,33 @@ fn render_palette_scrim(
 /// 弹窗卡片：视口相对尺寸，最小窗口下不溢出。
 /// 列表内部保持纵向滚动，卡片自身只做视口钳制。
 fn palette_modal_card(
-    header: impl IntoElement,
-    list: impl IntoElement,
+    header: impl IntoElement + 'static,
+    list: impl IntoElement + 'static,
+    footer: impl IntoElement + 'static,
     viewport: gpui::Size<gpui::Pixels>,
 ) -> impl IntoElement {
     div()
-        .w(px(560.))
+        .w(px(600.))
         .max_w(px(viewport.width.as_f32() * 0.9))
-        .max_h(px(viewport.height.as_f32() * 0.7))
+        .max_h(px(viewport.height.as_f32() * 0.72))
         .flex()
         .flex_col()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border_strong())
-        .rounded(px(theme::RADIUS_MD))
-        .shadow_md()
+        .rounded(px(theme::RADIUS_LG))
+        .shadow(theme::elevation_high())
+        .overflow_hidden()
         .child(header)
         .child(div().h(px(1.)).w_full().flex_shrink_0().bg(theme::border()))
         .child(list)
+        .child(div().h(px(1.)).w_full().flex_shrink_0().bg(theme::border()))
+        .child(footer)
+        .with_animation(
+            "command-palette-card-enter",
+            motion::enter_overlay(),
+            |el, t| el.opacity(t).mt(px((1.0 - t) * -8.0)),
+        )
 }
 
 pub(crate) fn render_command_palette(
@@ -649,23 +937,31 @@ pub(crate) fn render_command_palette(
     let Some(palette) = shell.command_palette.as_ref() else {
         return div().into_any_element();
     };
+    let query = palette.query.value.trim().to_lowercase();
     let filtered = palette.filtered();
     let selected = palette.selected;
     let focus = palette.focus.clone();
     let scroll = palette.scroll.clone();
+    let list_scroll = palette.list_scroll.clone();
     let query_state = SharedTextState::new(palette.query.value.clone())
         .with_cursor(palette.query.cursor)
         .with_anchor(palette.query.anchor)
         .with_ime_marked_text(palette.query.ime_marked_text.clone())
         .with_ime_replacement(palette.query.ime_replacement);
 
-    let input = render_palette_input(focus, scroll, &query_state, cx);
-    let list = render_palette_list(&filtered, selected, cx);
+    // 键盘移动后把选中行滚进视口：子元素下标含分组标题。
+    if let Some(child_index) = palette_selected_child_index(&filtered, selected, query.is_empty()) {
+        list_scroll.scroll_to_item(child_index);
+    }
 
-    let header = div().flex_shrink_0().px_3().pt_3().pb_2().child(input);
+    let input = render_palette_input(focus, scroll, &query_state, cx);
+    let list = render_palette_list(&filtered, selected, &query, &list_scroll, cx);
+    let footer = render_palette_footer(filtered.len());
+
+    let header = div().flex_shrink_0().px_3().pt_3().pb_3().child(input);
 
     let viewport = window.viewport_size();
-    let card = palette_modal_card(header, list, viewport);
+    let card = palette_modal_card(header, list, footer, viewport);
 
     render_palette_scrim(card, viewport, cx)
 }
@@ -717,6 +1013,7 @@ mod tests {
             label: "最大化窗口".to_string(),
             icon: icons::IconName::Square,
             kind: PaletteCommandKind::ZoomWindow,
+            group: PaletteGroup::View,
             shortcut: None,
             keywords: &["maximize", "zoom"],
         };
@@ -747,5 +1044,62 @@ mod tests {
         }
         assert!(!notes.matches_query("git"));
         assert!(!git.matches_query("笔记"));
+    }
+
+    #[test]
+    fn fuzzy_match_scores_contiguous_and_boundary_hits_higher() {
+        // 连续命中 "zoom" 应高于散落命中（z..o..o..m 跨度更大）。
+        let contiguous = fuzzy_match("zoom", "zoom window").expect("match");
+        assert_eq!(contiguous.indices, vec![0, 1, 2, 3]);
+        let scattered = fuzzy_match("zoom", "z-order window mark").expect("match");
+        assert!(contiguous.score > scattered.score);
+        // 词边界命中（首字母）优于词中命中。
+        let boundary = fuzzy_match("win", "Zoom Window").expect("match");
+        let middle = fuzzy_match("win", "bawina").expect("match");
+        assert!(boundary.score > middle.score);
+        // 不匹配返回 None；空查询返回空命中。
+        assert!(fuzzy_match("zzz", "zoom").is_none());
+        assert_eq!(
+            fuzzy_match("", "zoom"),
+            Some(FuzzyMatch {
+                score: 0,
+                indices: Vec::new()
+            })
+        );
+        // CJK 精确命中。
+        let cjk = fuzzy_match("最大化", "最大化窗口").expect("match");
+        assert_eq!(cjk.indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn palette_selected_child_index_counts_group_headers() {
+        let commands = palette_commands();
+        // 空查询展示分组：首项前面有一个 Terminal 标题。
+        assert_eq!(palette_selected_child_index(&commands, 0, true), Some(1));
+        // 第二组首项：它之前有 2 个标题，child = idx + 2。
+        let first_view = commands
+            .iter()
+            .position(|cmd| cmd.group == PaletteGroup::View)
+            .expect("view group");
+        assert_eq!(
+            palette_selected_child_index(&commands, first_view, true),
+            Some(first_view + 2)
+        );
+        // 查询命中时无标题：下标即行下标。
+        assert_eq!(palette_selected_child_index(&commands, 0, false), Some(0));
+        assert_eq!(palette_selected_child_index(&[], 0, true), None);
+    }
+
+    #[test]
+    fn palette_groups_cover_every_command() {
+        // 每个命令都有分组，且空查询时同组命令连续出现（分组标题不重复渲染）。
+        let commands = palette_commands();
+        let mut seen: Vec<PaletteGroup> = Vec::new();
+        for cmd in &commands {
+            if seen.last() != Some(&cmd.group) {
+                assert!(!seen.contains(&cmd.group), "group {:?} split", cmd.group);
+                seen.push(cmd.group);
+            }
+        }
     }
 }

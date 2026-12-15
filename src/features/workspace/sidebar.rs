@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    px, transparent_black,
+    px,
 };
 
 use crate::features::workspace::projection;
@@ -24,8 +24,8 @@ use crossh_ui::context_menu::ShellMenuAction;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::context_menu::{MenuEntry, MenuItem};
 use crossh_ui_component::{
-    Avatar, AvatarKind, Button, ButtonVariant, Hint, Rail, SidePanel, Tooltip, filter_row,
-    filter_text_input, rail_avatar, scroll_y,
+    Avatar, AvatarKind, Button, ButtonVariant, CountBadge, Hint, Rail, SidePanel, Tooltip,
+    filter_row, filter_text_input, rail_avatar, scroll_y,
 };
 
 /// 侧栏整体布局：标题栏（含设置）+ 搜索框 + 分组列表 + 宽度拖拽。
@@ -97,16 +97,14 @@ fn render_sidebar_titlebar() -> impl IntoElement {
         .border_color(theme::border())
         .child(
             div()
-                // 精致化：logo 容器 28px 更通透，圆角跟随 RADIUS_SM。
-                .w(px(28.))
-                .h(px(28.))
+                // logo 容器 30px 平铺色块，去掉边框让品牌标识更干净。
+                .w(px(30.))
+                .h(px(30.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(theme::RADIUS_SM))
                 .bg(theme::accent_soft())
-                .border_1()
-                .border_color(theme::border_strong())
                 .child(icons::logo(22.)),
         )
         .child(
@@ -146,7 +144,23 @@ fn render_project_list(
     shell: &AppShell,
     cx: &mut Context<AppShell>,
 ) -> impl IntoElement {
-    let mut project_list = div().id("project-list").flex().flex_col().gap_1();
+    let mut project_list = div().id("project-list").flex().flex_col().gap_1().child(
+        // 分组标题：项目数与列表头对齐，筛选时同步显示命中数量。
+        div()
+            .px_1()
+            .pb_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::muted_text())
+                    .child(SharedString::from(i18n::text("sidebar.projects"))),
+            )
+            .child(CountBadge::new(projects.len().to_string())),
+    );
     if projects.is_empty() {
         project_list = project_list.child(
             Hint::new(i18n::text("sidebar.no_projects"))
@@ -208,8 +222,6 @@ pub fn render_sidebar_rail(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
                 .justify_center()
                 .rounded(px(theme::RADIUS_SM))
                 .bg(theme::accent_soft())
-                .border_1()
-                .border_color(theme::border_strong())
                 .child(icons::logo(19.)),
         )
         .child(activity)
@@ -469,11 +481,12 @@ fn render_project_row(
     let pane_count = projection::project_pane_count(project);
     let tab_count = project.tabs.len();
 
-    div()
+    let mut row = div()
         .id(("project-row", project_id.0))
+        .relative()
         .w_full()
-        // 精致化：46px 高 + 10px 横向内边距，呼吸感更足；
-        // selected 用 accent_soft 底 + 1px accent 边，hover 只给 surface 不抢选中。
+        // 46px 高 + 10px 横向内边距；选中用 accent_soft 底 + 左侧 2px mint 指示条，
+        // hover 只给 surface 不抢选中，未选中不描边保持列表干净。
         .min_h(px(46.))
         .px(px(10.))
         .py_1()
@@ -482,11 +495,8 @@ fn render_project_row(
         .gap_2()
         .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
-        .border_1()
-        .border_color(transparent_black())
         .when(selected, |row| {
             row.bg(theme::accent_soft())
-                .border_color(theme::accent())
                 .hover(|style| style.bg(theme::accent_soft()))
         })
         .when(!selected, |row| {
@@ -495,8 +505,20 @@ fn render_project_row(
         .tooltip(move |_window, cx| {
             cx.new(|_| Tooltip::new(SharedString::from(detail.clone())))
                 .into()
-        })
-        .child(dot)
+        });
+    if selected {
+        row = row.child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(10.))
+                .bottom(px(10.))
+                .w(px(2.))
+                .rounded_full()
+                .bg(theme::accent()),
+        );
+    }
+    row.child(dot)
         .child(
             div()
                 .min_w_0()
@@ -515,10 +537,14 @@ fn render_project_row(
                         .truncate()
                         .text_xs()
                         .text_color(theme::faint_text())
-                        .child(SharedString::from(format!(
-                            "{} tabs · {} panes",
-                            tab_count, pane_count
-                        ))),
+                        .child(SharedString::from(
+                            rust_i18n::t!(
+                                "sidebar.project_meta",
+                                tabs = tab_count,
+                                panes = pane_count
+                            )
+                            .to_string(),
+                        )),
                 ),
         )
         .on_mouse_down(

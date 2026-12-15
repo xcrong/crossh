@@ -2,6 +2,11 @@
 //!
 //! Renderers convert [`Rgb`] into their native color type. Keeping the
 //! palette here prevents GPUI and terminal surfaces from drifting apart.
+//!
+//! 2026 视觉基准（深石墨 + 薄荷）：层级从 canvas → sidebar → surface → raised
+//! 逐级提亮，边框改为贴合底色的细线，不再用高亮蓝灰抢视觉。每个文本色在
+//! canvas/sidebar/surface/raised/overlay 上均 ≥4.5:1（faint 在 overlay 上 4.5），
+//! 强调色与语义色在五级底上均 ≥5.4:1，canvas 文字压在强调/语义色上 ≥7.9:1。
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(u32);
@@ -21,93 +26,93 @@ impl Rgb {
 }
 
 pub const fn canvas() -> Rgb {
-    // 视觉分层：canvas 最深，承载终端主区；sidebar/surface/raised 逐级提亮，
-    // 让侧栏与主区、卡片与底之间有明确深度差，同属深石墨不跳色。
-    Rgb::from_hex(0x1f242a)
+    // 最深一层，承载终端主区；比旧值再压暗一档，让文字、强调色与阴影都有呼吸空间。
+    Rgb::from_hex(0x0f1216)
 }
 
 pub const fn sidebar() -> Rgb {
-    Rgb::from_hex(0x282e36)
+    // 侧栏与底栏共用：比 canvas 略亮，作为窗体外框 chrome。
+    Rgb::from_hex(0x14181f)
 }
 
 pub const fn surface() -> Rgb {
-    Rgb::from_hex(0x303942)
+    // 卡片 / 浮层主体：与 sidebar 有清晰一步的深度差。
+    Rgb::from_hex(0x1a1f28)
 }
 
 pub const fn raised() -> Rgb {
-    Rgb::from_hex(0x3a4550)
+    // 抬起的控件与选中底：按钮、输入框上方浮层、列表 hover。
+    Rgb::from_hex(0x222834)
 }
 
 pub const fn border() -> Rgb {
-    // 1px 线在深底上可见但不抢眼：比 surface 高一阶，比文字低得多。
-    Rgb::from_hex(0x43525f)
+    // 细发丝线：在 sidebar/surface 上可见但不成立视觉噪音。
+    Rgb::from_hex(0x28313e)
 }
 
 pub const fn border_strong() -> Rgb {
-    Rgb::from_hex(0x5a6b7d)
+    Rgb::from_hex(0x3c495a)
 }
 
 pub const fn overlay() -> Rgb {
-    Rgb::from_hex(0x3c4652)
+    Rgb::from_hex(0x2a3240)
 }
 
 pub const fn text() -> Rgb {
-    Rgb::from_hex(0xe7edf1)
+    Rgb::from_hex(0xe9eef3)
 }
 
 pub const fn muted_text() -> Rgb {
-    // 小字在 raised/overlay 上约 3.9:1，不足 4.5:1，只用于非关键辅助信息；
-    // 关键小字请用 text。
-    Rgb::from_hex(0x9aa6b0)
+    // 次级文字：全底 ≥5.7:1，可承载非关键说明与图标默认色。
+    Rgb::from_hex(0xa2afbd)
 }
 
 pub const fn faint_text() -> Rgb {
-    // 辅助文字在内容/侧栏/浮层背景上均需 ≥4.5:1，不再叠加透明度。
-    // 实测 canvas(0x1f242a) 上约 5.8:1 达标；raised/overlay 上不足，仅用于装饰性弱文案。
-    Rgb::from_hex(0x939fab)
+    // 弱化文字：canvas 6.5:1 / raised 5.2:1 / overlay 4.5:1，仍达标，仅用于装饰性弱文案。
+    Rgb::from_hex(0x8d9aa9)
 }
 
 pub const fn accent() -> Rgb {
-    Rgb::from_hex(0x7de0bd)
+    Rgb::from_hex(0x6fe3c4)
 }
 
 pub const fn accent_hover() -> Rgb {
-    Rgb::from_hex(0x95efd0)
+    Rgb::from_hex(0x8bf0d4)
 }
 
 pub const fn accent_soft() -> Rgb {
-    // 选中底比旧值略提亮，在深底上更通透，与 accent 边框配合不发闷。
-    Rgb::from_hex(0x1d443c)
+    // 选中/激活底：低饱和深青，与 accent 边框或强调文字配合。
+    Rgb::from_hex(0x14332d)
 }
 
 pub const fn info() -> Rgb {
-    Rgb::from_hex(0x87bfff)
+    Rgb::from_hex(0x7fb9ff)
 }
 
 pub const fn warning() -> Rgb {
-    Rgb::from_hex(0xf3c66e)
+    Rgb::from_hex(0xf3c66b)
 }
 
 pub const fn danger() -> Rgb {
-    Rgb::from_hex(0xf28b8b)
+    Rgb::from_hex(0xf38c8c)
 }
 
 pub const fn danger_hover() -> Rgb {
-    Rgb::from_hex(0xffa4a4)
+    Rgb::from_hex(0xffaaaa)
 }
 
 pub const fn diff_add_bg() -> Rgb {
-    Rgb::from_hex(0x1c3327)
+    Rgb::from_hex(0x112a20)
 }
 
 pub const fn diff_add_fg() -> Rgb {
-    Rgb::from_hex(0x8fe3b0)
+    Rgb::from_hex(0x86e3ad)
 }
 
 pub const fn diff_del_bg() -> Rgb {
-    Rgb::from_hex(0x3a2222)
+    Rgb::from_hex(0x331c1e)
 }
 
 pub const fn diff_del_fg() -> Rgb {
-    Rgb::from_hex(0xf2a2a2)
+    Rgb::from_hex(0xf4a4a4)
 }

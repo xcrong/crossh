@@ -6,9 +6,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Deferred, Div, ElementId, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, RenderOnce, SharedString, Size, Stateful,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
+    Anchor, AnimationExt, AnyElement, App, ClickEvent, Deferred, Div, ElementId,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, RenderOnce, SharedString,
+    Size, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
     prelude::FluentBuilder, px,
 };
 
@@ -23,7 +23,7 @@ const SELECT_FALLBACK_WIDTH: f32 = 216.0;
 // 面板最大高度（max_h）
 const SELECT_MAX_HEIGHT: f32 = 240.0;
 // 单行高度
-const SELECT_ITEM_HEIGHT: f32 = 28.0;
+const SELECT_ITEM_HEIGHT: f32 = 32.0;
 // 触发器高度
 const SELECT_TRIGGER_HEIGHT: f32 = 32.0;
 // 触发器与面板的垂直间距
@@ -148,15 +148,16 @@ impl RenderOnce for Select {
             .relative()
             .bg(theme::canvas())
             .border_1()
-            .border_color(theme::border_strong())
+            .border_color(theme::border())
             .rounded(px(theme::RADIUS_SM))
             .text_xs()
             .text_color(theme::text())
             .cursor_pointer()
-            .hover(|style| style.border_color(theme::accent()))
+            .hover(|style| style.border_color(theme::border_strong()))
             .track_focus(&focus.tab_stop(true).tab_index(0))
             .when(focused, |this| {
-                this.border_color(theme::accent()).shadow_sm()
+                this.border_color(theme::accent())
+                    .shadow(theme::elevation_low())
             });
 
         // 键盘处理：Enter/Space 触发 toggle，Esc 关闭，Arrow 导航
@@ -267,12 +268,18 @@ fn render_select_option_row(
         .flex()
         .items_center()
         .gap_2()
-        .rounded(px(theme::RADIUS_SM))
+        .rounded(px(theme::RADIUS_XS))
         .text_xs()
         .text_color(theme::text())
         .when(selected, |this| this.bg(theme::accent_soft()))
         .cursor_pointer()
-        .hover(|style| style.bg(theme::raised()));
+        .hover(move |style| {
+            style.bg(if selected {
+                theme::accent_soft()
+            } else {
+                theme::raised()
+            })
+        });
 
     if let Some(handler) = on_select {
         let handler = handler.clone();
@@ -339,8 +346,8 @@ fn render_select_panel(
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border_strong())
-        .rounded(px(theme::RADIUS_SM))
-        .shadow_sm();
+        .rounded(px(theme::RADIUS_MD))
+        .shadow(theme::elevation_mid());
 
     for (idx, option) in options.iter().enumerate() {
         panel = panel.child(render_select_option_row(
@@ -351,6 +358,13 @@ fn render_select_panel(
             on_select,
         ));
     }
+
+    // 面板入场：与右键菜单同一档 popover 动效（淡入 + 轻微上移）。
+    let panel = panel.with_animation(
+        ElementId::Name(format!("{id}-panel-enter").into()),
+        crossh_ui::motion::enter_popover(),
+        |el, t| el.opacity(t).mt(px((1.0 - t) * 4.0)),
+    );
 
     deferred(
         anchored()

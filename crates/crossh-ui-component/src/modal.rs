@@ -3,9 +3,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnimationExt, AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
+
+use crossh_ui::motion;
 
 use crate::theme;
 
@@ -166,6 +169,11 @@ fn render_card(
         actions,
     } = parts;
 
+    let anim_id = ElementId::Name(match &card_id {
+        Some(id) => SharedString::from(format!("{id}-anim")),
+        None => SharedString::from("modal-card-anim"),
+    });
+
     let mut card = div()
         .w(width)
         .p_5()
@@ -173,7 +181,7 @@ fn render_card(
         .border_1()
         .border_color(theme::border_strong())
         .rounded(px(theme::RADIUS_MD))
-        .shadow_md()
+        .shadow(theme::elevation_high())
         .flex()
         .flex_col()
         .child(
@@ -206,7 +214,7 @@ fn render_card(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .mt_4()
+                .mt_5()
                 .child(actions),
         );
     }
@@ -218,13 +226,19 @@ fn render_card(
         } else {
             card
         };
-        card.into_any_element()
+        card.with_animation(anim_id, motion::enter_overlay(), |el, t| {
+            el.opacity(t).mt(px((1.0 - t) * 8.0))
+        })
+        .into_any_element()
     } else {
         if blocks_card_clicks {
             card.interactivity()
                 .on_click(|_ev, _window, cx| cx.stop_propagation());
         }
-        card.into_any_element()
+        card.with_animation(anim_id, motion::enter_overlay(), |el, t| {
+            el.opacity(t).mt(px((1.0 - t) * 8.0))
+        })
+        .into_any_element()
     }
 }
 

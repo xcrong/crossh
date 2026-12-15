@@ -10,6 +10,7 @@
 
 use std::rc::Rc;
 
+use crossh_ui::icons;
 use crossh_ui::widgets::ime_input_canvas;
 use gpui::{
     App, ElementId, Entity, EntityInputHandler, FocusHandle, InteractiveElement, IntoElement,
@@ -32,6 +33,7 @@ pub struct ModalField<V> {
     focus: FocusHandle,
     state: SharedTextState,
     placeholder: Option<SharedString>,
+    prefix_icon: Option<icons::IconName>,
     scroll: Option<gpui::ScrollHandle>,
     caret_height: gpui::Pixels,
     text_size: gpui::Pixels,
@@ -52,6 +54,7 @@ impl<V> ModalField<V> {
             focus,
             state: state.clone(),
             placeholder: None,
+            prefix_icon: None,
             scroll: None,
             caret_height: px(20.),
             text_size: px(14.),
@@ -62,6 +65,12 @@ impl<V> ModalField<V> {
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// 框内前置图标（如命令面板的搜索放大镜）：固定在左侧，不随文本滚动。
+    pub fn prefix_icon(mut self, icon: icons::IconName) -> Self {
+        self.prefix_icon = Some(icon);
         self
     }
 
@@ -182,6 +191,7 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
             focus,
             state,
             placeholder,
+            prefix_icon,
             scroll,
             caret_height,
             text_size,
@@ -211,14 +221,18 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
             .items_center()
             .bg(theme::canvas())
             .border_1()
-            .border_color(theme::border_strong())
+            .border_color(theme::border())
             .rounded(px(theme::RADIUS_SM))
             .relative()
             .text_size(text_size)
             .text_color(theme::text())
             .track_focus(&focus)
             .tab_stop(true)
-            .focus(|style| style.border_color(theme::accent()).shadow_sm())
+            .focus(|style| {
+                style
+                    .border_color(theme::accent())
+                    .shadow(theme::elevation_low())
+            })
             .on_click({
                 let focus = focus.clone();
                 move |_ev, window, cx| window.focus(&focus, cx)
@@ -235,6 +249,15 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
                     h(ev, window, cx);
                 }
             });
+        }
+
+        if let Some(icon) = prefix_icon {
+            input = input.child(
+                icons::icon(icon, 15.)
+                    .flex_shrink_0()
+                    .text_color(theme::muted_text())
+                    .mr_2(),
+            );
         }
 
         let mut input = if value.is_empty() {

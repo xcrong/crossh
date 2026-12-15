@@ -35,14 +35,15 @@ impl Render for Tooltip {
             .border_1()
             .border_color(theme::border_strong())
             .rounded(px(theme::RADIUS_SM))
+            .shadow(theme::elevation_mid())
             .text_xs()
             .text_color(theme::text())
             .whitespace_normal()
             .child(self.text.clone());
         if self.wide {
-            tip = tip.max_w(px(520.)).px_3().py_2().bg(theme::canvas());
+            tip = tip.max_w(px(520.)).px_3().py_2().bg(theme::surface());
         } else {
-            tip = tip.max_w(px(480.)).px_2().py_1().bg(theme::raised());
+            tip = tip.max_w(px(480.)).px_2().py_1().bg(theme::overlay());
         }
         tip
     }

@@ -61,7 +61,8 @@ impl RenderOnce for TabStrip {
             .px_2()
             .gap_1()
             .items_center()
-            .bg(theme::surface())
+            // 标签条与侧栏/底栏同属 chrome 层，统一用 sidebar 底，让内容区的 canvas 更突出。
+            .bg(theme::sidebar())
             .when(self.border_bottom, |strip| {
                 strip.border_b_1().border_color(theme::border())
             })
@@ -232,6 +233,11 @@ impl RenderOnce for TabItem {
             on_drop_tab,
         } = self;
 
+        let on_hover_color = if active {
+            theme::text()
+        } else {
+            theme::muted_text()
+        };
         let label_view = h_flex()
             .flex_shrink_0()
             .gap_1()
@@ -244,7 +250,7 @@ impl RenderOnce for TabItem {
             } else {
                 theme::muted_text()
             })
-            // tty7：当前标签中性底 + medium，hover 只给中性填充，文字不跳强调色。
+            .hover(move |style| style.text_color(on_hover_color))
             .font_weight(if active {
                 FontWeight::MEDIUM
             } else {
@@ -272,21 +278,21 @@ impl RenderOnce for TabItem {
 
         let mut tab = h_flex()
             .id(id)
+            .relative()
             .flex_none()
             .gap_1()
-            .h(px(28.))
+            .h(px(30.))
             .px_1()
             .rounded(px(theme::RADIUS_SM))
-            // 精致化：active 用 raised 底 + 底部 2px mint 线（Linear 式选中），
-            // inactive hover 只给 surface，不抢强调色；drag_over 保持 overlay 不变。
-            .when(active, |tab| {
-                tab.bg(theme::raised())
-                    .border_b_2()
-                    .border_color(theme::accent())
-            })
+            // 选中：抬起的胶囊 + 底部 2px mint 指示条（内缩圆角、不改行高）；
+            // 未选中 hover 只提亮到 surface，不抢强调色。
+            .when(active, |tab| tab.bg(theme::raised()))
             .when(!active, |tab| tab.hover(|style| style.bg(theme::surface())))
             .child(label_view)
             .children(children);
+        if active {
+            tab = tab.child(active_tab_indicator());
+        }
         if let Some((button, on_mouse_down)) = on_mouse_down {
             tab = tab.on_mouse_down(button, move |event, window, cx| {
                 on_mouse_down(event, window, cx);
@@ -311,4 +317,16 @@ impl RenderOnce for TabItem {
         }
         tab
     }
+}
+
+/// 选中标签底部的内缩 2px 指示条：绝对定位不改行高。
+fn active_tab_indicator() -> gpui::Div {
+    div()
+        .absolute()
+        .bottom(px(0.))
+        .left(px(10.))
+        .right(px(10.))
+        .h(px(2.))
+        .rounded_full()
+        .bg(theme::accent())
 }

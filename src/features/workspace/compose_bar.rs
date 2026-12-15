@@ -77,7 +77,11 @@ pub(crate) fn render_compose_bar(
         .text_color(theme::text())
         .track_focus(&focus)
         .tab_stop(true)
-        .focus(|style| style.border_color(theme::accent()).shadow_sm())
+        .focus(|style| {
+            style
+                .border_color(theme::accent())
+                .shadow(theme::elevation_low())
+        })
         .on_click({
             let focus = focus.clone();
             move |_ev, window, cx| window.focus(&focus, cx)

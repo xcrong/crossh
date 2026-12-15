@@ -94,7 +94,7 @@ impl GitWindow {
         PaneToolbar::new(i18n::text("git.branches"), icons::IconName::GitBranch)
             .child(
                 Button::new("git-branches-refresh")
-                    .size(ButtonSize::Icon(px(26.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .loading(self.session.branch.list_state.is_loading())
                     .tooltip(i18n::text("git.refresh"))
@@ -183,13 +183,13 @@ impl GitWindow {
                             "git-copy-branch-{}",
                             branch.name
                         )))
-                        .size(ButtonSize::Icon(px(22.)))
+                        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                         .variant(ButtonVariant::Ghost)
                         .tooltip(i18n::text("git.copy_branch_name"))
                         .icon(if copied {
-                            icons::icon(icons::IconName::Check, 12.).text_color(theme::accent())
+                            icons::icon(icons::IconName::Check, 13.).text_color(theme::accent())
                         } else {
-                            icons::icon(icons::IconName::Copy, 12.).text_color(theme::muted_text())
+                            icons::icon(icons::IconName::Copy, 13.).text_color(theme::muted_text())
                         })
                         .on_click(cx.listener(
                             move |this, _event, _window, cx| {
@@ -253,7 +253,7 @@ impl GitWindow {
                     .variant(ButtonVariant::Secondary)
                     .disabled(matches!(self.session.operation, OperationState::Running))
                     .label(i18n::text("git.switch_branch"))
-                    .icon(icons::icon(icons::IconName::GitBranch, 12.).text_color(theme::text()))
+                    .icon(icons::icon(icons::IconName::GitBranch, 13.).text_color(theme::text()))
                     .on_click(cx.listener(
                         move |this, _event, _window, cx| {
                             this.switch_branch(switch_name.clone(), cx);

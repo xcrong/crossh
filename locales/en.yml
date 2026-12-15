@@ -32,6 +32,18 @@ app_menu:
   toggle_full_screen: Enter Full Screen
 
 palette:
+  placeholder: Search commands…
+  empty: No matching commands
+  result_count: "%{count} commands"
+  hint:
+    select: Select
+    run: Run
+    close: Close
+  group:
+    terminal: Terminal
+    view: View
+    tools: Tools
+    app: App
   split_horizontal: Split terminal left/right
   split_vertical: Split terminal up/down
   open_in_editor: Open current project in editor
@@ -97,6 +109,8 @@ sidebar:
   bank: BANK
   no_projects: No projects
   search_placeholder: Filter projects
+  projects: Projects
+  project_meta: "%{tabs} tabs · %{panes} panes"
 tooltip:
   new_terminal: New terminal
   forget_dir: Remove from recent
@@ -332,6 +346,20 @@ empty_state:
   description: Open a local project to get started
   local_projects: Local projects
   recent_projects: Recent projects
+
+system_monitor:
+  title: System Monitor
+  local: Local
+  cpu: CPU
+  memory: Memory
+  disk: Disk
+  disk_named: "Disk %{index} (%{mount})"
+  disk_mount: "Disk (%{mount})"
+  network: Network
+  load: "Load %{value}"
+  down: Down
+  up: Up
+  used_free: "%{used} used, %{free} free"
 
 tab_close:
   title: Close Tab?

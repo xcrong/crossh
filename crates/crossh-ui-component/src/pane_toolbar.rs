@@ -10,7 +10,7 @@ use crossh_ui::{icons, theme};
 /// 搜索类工具栏可直接使用 [`pane_toolbar`] 基座自行组合子元素。
 pub fn pane_toolbar() -> Div {
     div()
-        .h(px(38.))
+        .h(px(theme::TAB_HEIGHT))
         .flex_shrink_0()
         .px_3()
         .flex()

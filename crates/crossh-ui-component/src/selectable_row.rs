@@ -25,9 +25,16 @@ pub fn selectable_row(
             theme::sidebar()
         })
         .bg(if selected {
-            theme::raised()
+            theme::accent_soft()
         } else {
             theme::sidebar()
         })
-        .hover(|style| style.bg(theme::raised()))
+        // 选中行 hover 保持 accent_soft：GPUI 只允许一个 hover 样式，不能叠加。
+        .hover(move |style| {
+            if selected {
+                style.bg(theme::accent_soft())
+            } else {
+                style.bg(theme::raised())
+            }
+        })
 }

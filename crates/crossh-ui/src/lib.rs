@@ -8,6 +8,7 @@ pub mod client_decorations;
 pub mod context_menu;
 pub mod icons;
 pub mod linux_titlebar;
+pub mod motion;
 pub mod palette;
 pub mod theme;
 pub mod widgets;

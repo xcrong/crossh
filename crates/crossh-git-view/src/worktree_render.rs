@@ -9,8 +9,9 @@ use crossh_core::git_worktree::WorktreeSummary;
 use crossh_core::i18n;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
-    Banner, BannerTone, Button, ButtonSize, ButtonVariant, ListStatus, PaneToolbar, TextInput,
-    labeled_field, list_pane, list_state_body, pane_operation_error, selectable_row,
+    Badge, BadgeTone, Banner, BannerTone, Button, ButtonSize, ButtonVariant, ListStatus,
+    PaneToolbar, TextInput, labeled_field, list_pane, list_state_body, pane_operation_error,
+    selectable_row,
 };
 
 use super::session::OperationState;
@@ -95,7 +96,7 @@ impl GitWindow {
         PaneToolbar::new(i18n::text("git.worktrees"), icons::IconName::Folder)
             .child(
                 Button::new("git-worktrees-add")
-                    .size(ButtonSize::Icon(px(26.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .disabled(running)
                     .tooltip(i18n::text("git.worktrees_add"))
@@ -110,14 +111,14 @@ impl GitWindow {
                     .variant(ButtonVariant::Secondary)
                     .disabled(running)
                     .label(i18n::text("git.worktrees_prune"))
-                    .icon(icons::icon(icons::IconName::Trash, 12.).text_color(theme::text()))
+                    .icon(icons::icon(icons::IconName::Trash, 13.).text_color(theme::text()))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.prune_worktrees(cx);
                     })),
             )
             .child(
                 Button::new("git-worktrees-refresh")
-                    .size(ButtonSize::Icon(px(26.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .loading(self.session.worktree.list_state.is_loading())
                     .tooltip(i18n::text("git.refresh"))
@@ -157,6 +158,7 @@ impl GitWindow {
                 .selection(self.worktree_add_path.selection())
                 .cursor(self.worktree_add_path.cursor)
                 .bg(theme::canvas())
+                .focus_visible_accent()
                 .flex_1()
                 .entity(cx.entity())
                 .on_key_down(cx.listener(Self::handle_worktree_add_path_key))
@@ -176,6 +178,7 @@ impl GitWindow {
                 .selection(self.worktree_add_branch.selection())
                 .cursor(self.worktree_add_branch.cursor)
                 .bg(theme::canvas())
+                .focus_visible_accent()
                 .flex_1()
                 .entity(cx.entity())
                 .on_key_down(cx.listener(Self::handle_worktree_add_branch_key))
@@ -203,7 +206,7 @@ impl GitWindow {
                             .variant(ButtonVariant::Secondary)
                             .disabled(!self.can_submit_worktree_add())
                             .label(i18n::text("git.worktrees_add"))
-                            .icon(icons::icon(icons::IconName::Plus, 12.).text_color(theme::text()))
+                            .icon(icons::icon(icons::IconName::Plus, 13.).text_color(theme::text()))
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.submit_worktree_add(cx);
                             })),
@@ -253,7 +256,7 @@ impl GitWindow {
                     } else {
                         i18n::text("git.worktrees_remove")
                     })
-                    .icon(icons::icon(icons::IconName::Trash, 12.).text_color(theme::canvas()))
+                    .icon(icons::icon(icons::IconName::Trash, 13.).text_color(theme::canvas()))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.confirm_remove_worktree(force, cx);
                     })),
@@ -292,8 +295,6 @@ impl GitWindow {
         entry: &WorktreeSummary,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use crossh_ui_component::{Badge, BadgeTone};
-
         let open_path = entry.path.clone();
         let mut line = div()
             .w_full()
@@ -316,11 +317,11 @@ impl GitWindow {
                     "git-worktree-open-{}",
                     entry.path
                 )))
-                .size(ButtonSize::Icon(px(22.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
                 .tooltip(i18n::text("git.worktrees_open"))
                 .icon(
-                    icons::icon(icons::IconName::ExternalLink, 12.).text_color(theme::muted_text()),
+                    icons::icon(icons::IconName::ExternalLink, 13.).text_color(theme::muted_text()),
                 )
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.open_worktree(open_path.clone(), cx);

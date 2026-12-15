@@ -15,7 +15,7 @@ use crossh_editor::{Scrollbar, ScrollbarMode};
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Badge, BadgeTone, Button, ButtonSize, ButtonVariant, Hint, ListStatus, filter_row,
-    filter_text_input, list_pane, list_state_body, scroll_y, selectable_row,
+    filter_text_input, list_pane, list_state_body, pane_toolbar, scroll_y, selectable_row,
 };
 
 use super::history::{HistoryDetailState, HistoryFileDiffState, HistoryListState, HistoryRow};
@@ -24,7 +24,7 @@ use super::window::GitWindow;
 use super::{GIT_HISTORY_CONTEXT, MoveHistoryDown, MoveHistoryUp};
 
 const HISTORY_ROW_HEIGHT: f32 = 68.;
-const HISTORY_FILE_ROW_HEIGHT: f32 = 34.;
+const HISTORY_FILE_ROW_HEIGHT: f32 = theme::ROW_HEIGHT;
 const HISTORY_FILE_COL_WIDTH: f32 = 260.;
 /// 窄屏纵向时文件列表按内容定高，超出后内部滚动，剩余空间留给 diff。
 const HISTORY_FILE_LIST_MAX_ROWS: usize = 5;
@@ -63,7 +63,7 @@ impl GitWindow {
                     .w(px(width))
                     .flex_shrink_0()
                     .border_r_1()
-                    .border_color(theme::border_strong())
+                    .border_color(theme::border())
                     .child(list)
                     .child(resizer),
             )
@@ -166,7 +166,7 @@ impl GitWindow {
                     )
                     .child(
                         Button::new("git-history-refresh")
-                            .size(ButtonSize::Icon(px(26.)))
+                            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                             .variant(ButtonVariant::Ghost)
                             .loading(self.session.history.list_state.is_loading())
                             .tooltip(i18n::text("git.refresh"))
@@ -300,20 +300,11 @@ impl GitWindow {
             .as_deref()
             .map(|id| self.session.history.refs_for(id))
             .unwrap_or_default();
-        let mut header = div()
-            .h(px(46.))
-            .flex_shrink_0()
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_2()
-            .bg(theme::surface())
-            .border_b_1()
-            .border_color(theme::border());
+        let mut header = pane_toolbar();
         if compact {
             header = header.child(
                 Button::new("git-back-to-history")
-                    .size(ButtonSize::Icon(px(28.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .tooltip(i18n::text("git.back_to_history"))
                     .icon(
@@ -376,7 +367,7 @@ impl GitWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let files_bar = div()
-            .h(px(34.))
+            .h(px(theme::ROW_HEIGHT))
             .flex_shrink_0()
             .px_3()
             .flex()
@@ -428,7 +419,7 @@ impl GitWindow {
                             .flex()
                             .flex_col()
                             .border_r_1()
-                            .border_color(theme::border_strong())
+                            .border_color(theme::border())
                             .child(files_bar)
                             .child(file_list),
                     )
@@ -448,7 +439,7 @@ impl GitWindow {
 
     fn render_commit_meta(&self, detail: &CommitDetail) -> AnyElement {
         div()
-            .h(px(38.))
+            .h(px(theme::CONTROL_LG))
             .flex_shrink_0()
             .px_3()
             .flex()
@@ -612,7 +603,7 @@ impl GitWindow {
                 .into_any_element(),
         };
         div()
-            .h(px(34.))
+            .h(px(theme::ROW_HEIGHT))
             .flex_shrink_0()
             .px_3()
             .flex()

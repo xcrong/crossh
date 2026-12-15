@@ -137,8 +137,8 @@ impl<V> TextInput<V> {
             selection: None,
             cursor: None,
             caret_height: px(16.),
-            height: px(32.),
-            padding_x: px(8.),
+            height: px(theme::CONTROL_MD),
+            padding_x: px(10.),
             text_size: px(12.),
             text_color: theme::text(),
             background: theme::canvas(),
@@ -367,7 +367,7 @@ impl<V: EntityInputHandler + 'static> RenderOnce for TextInput<V> {
             .overflow_x_hidden()
             .bg(background)
             .border_1()
-            .border_color(theme::border_strong())
+            .border_color(theme::border())
             .rounded(px(theme::RADIUS_SM))
             .text_size(text_size)
             .text_color(text_color)
@@ -375,9 +375,9 @@ impl<V: EntityInputHandler + 'static> RenderOnce for TextInput<V> {
             .tab_stop(true)
             .cursor_text()
             .when_some(key_context, |el, context| el.key_context(context))
-            .focus(|style| style.border_color(theme::accent()).shadow_sm())
+            .focus(accent_focus_style)
             .when(focus_visible_accent, |el| {
-                el.focus_visible(|style| style.border_color(theme::accent()).shadow_sm())
+                el.focus_visible(accent_focus_style)
             })
             .when(flex_1, |el| el.flex_1().min_w_0())
             .when(full_width, |el| el.w_full())
@@ -709,6 +709,13 @@ fn suffix_icon_child(icon: icons::IconName) -> gpui::AnyElement {
         .items_center()
         .child(icons::icon(icon, 13.).text_color(theme::muted_text()))
         .into_any_element()
+}
+
+/// 聚焦态边框与轻微抬升：鼠标聚焦与键盘 focus-visible 共用同一套样式。
+fn accent_focus_style(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    style
+        .border_color(theme::accent())
+        .shadow(theme::elevation_low())
 }
 
 #[cfg(test)]

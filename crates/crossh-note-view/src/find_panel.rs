@@ -5,11 +5,11 @@
 
 use crossh_core::i18n::text;
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
-use crossh_ui::{icons, theme};
+use crossh_ui::{icons, motion, theme};
 use crossh_ui_component::{Button, ButtonSize, ButtonVariant, TextPointerEvent, filter_text_input};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Styled, Window, div, px,
+    AnimationExt, AnyElement, ClipboardItem, Context, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Styled, Window, div, px,
 };
 
 use super::FIND_CONTEXT;
@@ -171,30 +171,28 @@ impl NoteWindow {
             .w(px(320.))
             .flex()
             .flex_col()
-            .gap_2()
-            .p_2()
-            .rounded(px(theme::RADIUS_SM))
+            .gap(px(theme::SPACE_2))
+            .p(px(theme::SPACE_2))
+            .rounded(px(theme::RADIUS_MD))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border_strong())
-            .shadow_sm()
-            .child(self.render_find_input(total, counter, cx))
+            .shadow(theme::elevation_mid())
+            .child(self.render_find_input(counter, cx))
             .child(self.render_find_actions(total, cx))
+            .with_animation("note-find-enter", motion::enter_popover(), |el, t| {
+                el.opacity(t).mt(px((1.0 - t) * theme::SPACE_1))
+            })
             .into_any_element()
     }
 
     /// 查询输入行：文本框 + 匹配计数。
-    fn render_find_input(
-        &self,
-        total: usize,
-        counter: String,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_find_input(&self, counter: String, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
+            .gap(px(theme::SPACE_2))
             .child(
                 filter_text_input(
                     "note-find-input",
@@ -214,11 +212,7 @@ impl NoteWindow {
                 div()
                     .flex_shrink_0()
                     .text_xs()
-                    .text_color(if total == 0 && !self.find_query.value.is_empty() {
-                        theme::danger()
-                    } else {
-                        theme::muted_text()
-                    })
+                    .text_color(theme::muted_text())
                     .child(counter),
             )
             .into_any_element()
@@ -231,13 +225,13 @@ impl NoteWindow {
             .flex_row()
             .items_center()
             .justify_end()
-            .gap_1()
+            .gap(px(theme::SPACE_1))
             .child(
                 Button::new("note-find-prev")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .icon(
-                        icons::icon(icons::IconName::ArrowLeft, 12.)
+                        icons::icon(icons::IconName::ArrowLeft, 13.)
                             .text_color(theme::muted_text()),
                     )
                     .tooltip(text("note.find.previous"))
@@ -246,10 +240,10 @@ impl NoteWindow {
             )
             .child(
                 Button::new("note-find-next")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .icon(
-                        icons::icon(icons::IconName::ArrowUp, 12.).text_color(theme::muted_text()),
+                        icons::icon(icons::IconName::ArrowUp, 13.).text_color(theme::muted_text()),
                     )
                     .tooltip(text("note.find.next"))
                     .disabled(total == 0)
@@ -257,9 +251,9 @@ impl NoteWindow {
             )
             .child(
                 Button::new("note-find-close")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
-                    .icon(icons::icon(icons::IconName::X, 12.).text_color(theme::muted_text()))
+                    .icon(icons::icon(icons::IconName::X, 13.).text_color(theme::muted_text()))
                     .tooltip(text("note.find.close"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
             )

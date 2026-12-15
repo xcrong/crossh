@@ -1,9 +1,13 @@
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
+use gpui::{
+    AnimationExt, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    px,
+};
 
+use crossh_ui::icons::{self, IconName};
+use crossh_ui::motion;
 use crossh_ui_base::toaster_bottom_offset;
 
 use crate::layout::h_flex;
-use crate::status_dot::StatusDot;
 use crate::theme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +26,15 @@ impl ToastTone {
             Self::Success => theme::accent(),
             Self::Warning => theme::warning(),
             Self::Error => theme::danger(),
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Info => IconName::Info,
+            Self::Success => IconName::Check,
+            Self::Warning => IconName::ShieldAlert,
+            Self::Error => IconName::CircleX,
         }
     }
 }
@@ -52,21 +65,23 @@ impl RenderOnce for Toast {
         let color = self.tone.color();
         h_flex()
             .min_w_0()
-            .max_w(px(420.))
+            .max_w(px(440.))
             .gap_2()
             .px_3()
             .py_2()
-            .rounded(px(theme::RADIUS_SM))
+            .rounded(px(theme::RADIUS_MD))
             .border_1()
             .border_color(theme::border_strong())
             .bg(theme::surface())
-            .shadow_sm()
+            .shadow(theme::elevation_mid())
             .text_xs()
             .text_color(theme::text())
             .child(
                 div()
                     .flex_shrink_0()
-                    .child(StatusDot::new(color).size(px(6.))),
+                    .flex()
+                    .items_center()
+                    .child(icons::icon(self.tone.icon(), 14.).text_color(color)),
             )
             .child(div().min_w_0().flex_1().child(self.label))
     }
@@ -86,6 +101,8 @@ impl Toaster {
 
 impl RenderOnce for Toaster {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        // 每条新提示按文本重新挂载动画，连续两条相同文案也不会吞掉入场。
+        let anim_id = SharedString::from(format!("toast-{}", self.toast.label));
         div()
             .absolute()
             .left_0()
@@ -94,6 +111,10 @@ impl RenderOnce for Toaster {
             .flex()
             .justify_center()
             .px_3()
-            .child(self.toast)
+            .child(div().child(self.toast).with_animation(
+                anim_id,
+                motion::enter_toast(),
+                |el, t| el.opacity(t).mt(px((1.0 - t) * 8.0)),
+            ))
     }
 }

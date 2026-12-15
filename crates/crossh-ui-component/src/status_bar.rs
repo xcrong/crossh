@@ -36,14 +36,23 @@ impl RenderOnce for StatusBar {
             .flex()
             .items_center()
             .justify_between()
-            .gap_3()
-            .px_3()
+            .gap_2()
+            .px_2()
             .border_t_1()
             .border_color(theme::border())
-            // 精致化：底栏用 sidebar 底，与侧栏呼应、与主 canvas 拉开。
+            // 底栏用 sidebar 底，与侧栏/标签条同属 chrome 层，和主 canvas 拉开。
             .bg(theme::sidebar())
             .text_xs()
             .text_color(theme::muted_text())
             .children(self.children)
     }
+}
+
+/// 状态栏分组之间的 1px 竖分隔线，高 14px 居中。
+pub fn status_divider() -> impl IntoElement {
+    div()
+        .w(px(1.))
+        .h(px(14.))
+        .flex_shrink_0()
+        .bg(theme::border())
 }

@@ -18,11 +18,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem, Context, Element,
-    ElementId, Entity, EntityInputHandler, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior,
-    InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton, ParentElement as _,
-    Pixels, Render, SharedString, Size, Style, Styled as _, UTF16Selection, WeakEntity, Window,
-    div, point, px,
+    AnimationExt, AnyElement, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem, Context,
+    Element, ElementId, Entity, EntityInputHandler, FocusHandle, GlobalElementId, Hitbox,
+    HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    ParentElement as _, Pixels, Render, SharedString, Size, Style, Styled as _, UTF16Selection,
+    WeakEntity, Window, div, point, px,
 };
 
 use super::AppShell;
@@ -311,7 +311,7 @@ impl Render for LinkAddress {
                 theme::text()
             })
             .bg(theme::canvas())
-            .height(px(26.))
+            .height(px(28.))
             .padding_x(ADDRESS_PADDING_X)
             .text_size(ADDRESS_TEXT_SIZE)
             .flex_1()
@@ -520,11 +520,11 @@ pub(crate) fn render_status_toggle(
     let available = shell.link_preview.is_some();
     Some(
         Button::new("status-link-preview")
-            .size(ButtonSize::Icon(px(22.)))
+            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
             .variant(ButtonVariant::Ghost)
             .selected(active)
             .icon(
-                icons::icon(icons::IconName::Link, 13.).text_color(if active {
+                icons::icon(icons::IconName::Link, 14.).text_color(if active {
                     theme::accent()
                 } else {
                     theme::muted_text()
@@ -580,7 +580,7 @@ pub(crate) fn render_link_preview(
         .border_1()
         .border_color(theme::border_strong())
         .rounded(px(theme::RADIUS_MD))
-        .shadow_md()
+        .shadow(theme::elevation_high())
         .overflow_hidden()
         .child(header)
         .child(
@@ -621,7 +621,15 @@ pub(crate) fn render_link_preview(
                         cx.stop_propagation();
                     }),
                 )
-                .child(card),
+                .child(
+                    div()
+                        .with_animation(
+                            "link-preview-card-enter",
+                            crossh_ui::motion::enter_overlay(),
+                            |el, t| el.opacity(t).mt(px((1.0 - t) * 10.0)),
+                        )
+                        .child(card),
+                ),
         )
         .into_any_element()
 }
@@ -639,7 +647,7 @@ fn render_link_preview_header(
     let reload = webview.clone();
 
     div()
-        .h(px(36.))
+        .h(px(theme::TAB_HEIGHT))
         .flex_shrink_0()
         .flex()
         .flex_row()
@@ -713,9 +721,9 @@ fn render_link_preview_header(
 // 原生矩形被盖住（原生视图恒在 GPUI 之上），不如直接去掉。
 fn icon_button(id: &'static str, icon: icons::IconName) -> Button {
     Button::new(id)
-        .size(ButtonSize::Icon(px(22.)))
+        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
         .variant(ButtonVariant::Ghost)
-        .icon(icons::icon(icon, 12.).text_color(theme::muted_text()))
+        .icon(icons::icon(icon, 13.).text_color(theme::muted_text()))
 }
 
 /// 地址栏字号/内边距：渲染与 IME caret 定位共用同一组值。

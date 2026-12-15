@@ -36,9 +36,9 @@ impl Avatar {
 
 impl RenderOnce for Avatar {
     fn render(self, _window: &mut gpui::Window, _cx: &mut App) -> impl IntoElement {
-        let color = match self.kind {
-            AvatarKind::Project => theme::accent(),
-            AvatarKind::Command => theme::muted_text(),
+        let (color, background, border) = match self.kind {
+            AvatarKind::Project => (theme::accent(), theme::accent_soft(), theme::border()),
+            AvatarKind::Command => (theme::muted_text(), theme::raised(), theme::border_strong()),
         };
         div()
             .w(px(30.))
@@ -49,8 +49,8 @@ impl RenderOnce for Avatar {
             .justify_center()
             .rounded(px(theme::RADIUS_SM))
             .border_1()
-            .border_color(theme::border_strong())
-            .bg(theme::raised())
+            .border_color(border)
+            .bg(background)
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(color)

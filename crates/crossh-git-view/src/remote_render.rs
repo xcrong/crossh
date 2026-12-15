@@ -96,7 +96,7 @@ impl GitWindow {
         PaneToolbar::new(i18n::text("git.remotes"), icons::IconName::Server)
             .child(
                 Button::new("git-remotes-add")
-                    .size(ButtonSize::Icon(px(26.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .disabled(matches!(self.session.operation, OperationState::Running))
                     .tooltip(i18n::text("git.add_remote"))
@@ -114,14 +114,14 @@ impl GitWindow {
                             || matches!(self.session.operation, OperationState::Running),
                     )
                     .label(i18n::text("git.fetch_all"))
-                    .icon(icons::icon(icons::IconName::Download, 12.).text_color(theme::text()))
+                    .icon(icons::icon(icons::IconName::Download, 13.).text_color(theme::text()))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.fetch_all_remotes(cx);
                     })),
             )
             .child(
                 Button::new("git-remotes-refresh")
-                    .size(ButtonSize::Icon(px(26.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .loading(self.session.remote.list_state.is_loading())
                     .tooltip(i18n::text("git.refresh"))
@@ -165,6 +165,7 @@ impl GitWindow {
                         theme::text()
                     })
                     .bg(theme::canvas())
+                    .focus_visible_accent()
                     .flex_1()
                     .entity(cx.entity())
                     .on_key_down(cx.listener(Self::handle_remote_add_name_key))
@@ -186,6 +187,7 @@ impl GitWindow {
                         theme::text()
                     })
                     .bg(theme::canvas())
+                    .focus_visible_accent()
                     .flex_1()
                     .entity(cx.entity())
                     .on_key_down(cx.listener(Self::handle_remote_add_url_key))
@@ -213,7 +215,7 @@ impl GitWindow {
                             .variant(ButtonVariant::Secondary)
                             .disabled(!self.can_submit_remote_add())
                             .label(i18n::text("git.add_remote"))
-                            .icon(icons::icon(icons::IconName::Plus, 12.).text_color(theme::text()))
+                            .icon(icons::icon(icons::IconName::Plus, 13.).text_color(theme::text()))
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.submit_remote_add(cx);
                             })),
@@ -244,7 +246,7 @@ impl GitWindow {
                     .size(ButtonSize::Small)
                     .variant(ButtonVariant::Danger)
                     .label(i18n::text("git.remove_remote"))
-                    .icon(icons::icon(icons::IconName::Trash, 12.).text_color(theme::canvas()))
+                    .icon(icons::icon(icons::IconName::Trash, 13.).text_color(theme::canvas()))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.confirm_remove_remote(cx);
                     })),
@@ -325,11 +327,11 @@ impl GitWindow {
                     "git-remove-remote-{}",
                     remote.name
                 )))
-                .size(ButtonSize::Icon(px(26.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
                 .disabled(running)
                 .tooltip(i18n::text("git.remove_remote"))
-                .icon(icons::icon(icons::IconName::Trash, 12.).text_color(theme::danger()))
+                .icon(icons::icon(icons::IconName::Trash, 13.).text_color(theme::danger()))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.request_remove_remote(remove_name.clone(), cx);
                     cx.stop_propagation();
@@ -395,13 +397,13 @@ impl GitWindow {
             )
             .child(
                 Button::new(SharedString::from(format!("git-copy-remote-{key}")))
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .tooltip(i18n::text("git.copy_remote_url"))
                     .icon(if copied {
-                        icons::icon(icons::IconName::Check, 12.).text_color(theme::accent())
+                        icons::icon(icons::IconName::Check, 13.).text_color(theme::accent())
                     } else {
-                        icons::icon(icons::IconName::Copy, 12.).text_color(theme::muted_text())
+                        icons::icon(icons::IconName::Copy, 13.).text_color(theme::muted_text())
                     })
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));

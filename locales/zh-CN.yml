@@ -32,6 +32,18 @@ app_menu:
   toggle_full_screen: 进入全屏幕
 
 palette:
+  placeholder: 搜索命令…
+  empty: 没有匹配的命令
+  result_count: "%{count} 条命令"
+  hint:
+    select: 选择
+    run: 执行
+    close: 关闭
+  group:
+    terminal: 终端
+    view: 视图
+    tools: 工具
+    app: 应用
   split_horizontal: 左右分栏
   split_vertical: 上下分栏
   open_in_editor: 在编辑器中打开当前项目
@@ -97,6 +109,8 @@ sidebar:
   bank: 主机
   no_projects: 暂无项目
   search_placeholder: 筛选项目
+  projects: 项目
+  project_meta: "%{tabs} 标签 · %{panes} 窗格"
 tooltip:
   new_terminal: 新建终端
   forget_dir: 从最近记录移除
@@ -332,6 +346,20 @@ empty_state:
   description: 打开一个本地项目开始工作
   local_projects: 本地项目
   recent_projects: 最近项目
+
+system_monitor:
+  title: 系统监视
+  local: 本机
+  cpu: CPU
+  memory: 内存
+  disk: 磁盘
+  disk_named: 磁盘 %{index}（%{mount}）
+  disk_mount: 磁盘（%{mount}）
+  network: 网络
+  load: 负载 %{value}
+  down: 下行
+  up: 上行
+  used_free: "%{used} 已用，%{free} 可用"
 
 tab_close:
   title: 关闭标签页？

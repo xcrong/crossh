@@ -96,14 +96,14 @@ impl GitWindow {
                     .variant(ButtonVariant::Secondary)
                     .disabled(matches!(self.session.operation, OperationState::Running))
                     .label(i18n::text("git.stash_changes"))
-                    .icon(icons::icon(icons::IconName::Save, 12.).text_color(theme::text()))
+                    .icon(icons::icon(icons::IconName::Save, 13.).text_color(theme::text()))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.stash_changes(cx);
                     })),
             )
             .child(
                 Button::new("git-stashes-refresh")
-                    .size(ButtonSize::Icon(px(26.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .loading(self.session.stash.list_state.is_loading())
                     .tooltip(i18n::text("git.refresh"))
@@ -140,7 +140,7 @@ impl GitWindow {
                     .size(ButtonSize::Small)
                     .variant(ButtonVariant::Danger)
                     .label(i18n::text("git.drop_stash_action"))
-                    .icon(icons::icon(icons::IconName::Trash, 12.).text_color(theme::canvas()))
+                    .icon(icons::icon(icons::IconName::Trash, 13.).text_color(theme::canvas()))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.confirm_drop_stash(cx);
                     })),
@@ -241,7 +241,7 @@ impl GitWindow {
                 .variant(ButtonVariant::Secondary)
                 .disabled(running)
                 .label(i18n::text("git.apply_stash"))
-                .icon(icons::icon(icons::IconName::Download, 12.).text_color(theme::text()))
+                .icon(icons::icon(icons::IconName::Download, 13.).text_color(theme::text()))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.apply_stash(apply_selector.clone(), cx);
                     cx.stop_propagation();
@@ -256,7 +256,7 @@ impl GitWindow {
                 .variant(ButtonVariant::Ghost)
                 .disabled(running)
                 .label(i18n::text("git.pop_stash"))
-                .icon(icons::icon(icons::IconName::Upload, 12.).text_color(theme::muted_text()))
+                .icon(icons::icon(icons::IconName::Upload, 13.).text_color(theme::muted_text()))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.pop_stash(pop_selector.clone(), cx);
                     cx.stop_propagation();
@@ -267,11 +267,11 @@ impl GitWindow {
                     "git-stash-drop-{}",
                     stash.selector
                 )))
-                .size(ButtonSize::Icon(px(26.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
                 .disabled(running)
                 .tooltip(i18n::text("git.drop_stash"))
-                .icon(icons::icon(icons::IconName::Trash, 12.).text_color(theme::danger()))
+                .icon(icons::icon(icons::IconName::Trash, 13.).text_color(theme::danger()))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.request_drop_stash(drop_selector.clone(), cx);
                     cx.stop_propagation();

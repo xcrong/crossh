@@ -17,9 +17,10 @@ use crossh_ui::widgets::{ime_input_canvas, marked_text_span, text_caret, text_sp
 use crossh_ui::{icons, theme};
 use crossh_ui_component::context_menu::render_context_menu;
 use crossh_ui_component::{
-    Badge, BadgeTone, Banner, BannerLayout, BannerTone, Button, ButtonSize, ButtonVariant, Hint,
-    ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, clamp_panel_width, git_line_metric,
-    git_status_metrics, list_pane, list_state_body, pane_toolbar, scroll_y, selectable_row,
+    Badge, BadgeTone, Banner, BannerLayout, BannerTone, Button, ButtonSize, ButtonVariant,
+    CountBadge, Hint, ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, clamp_panel_width,
+    git_line_metric, git_status_metrics, list_pane, list_state_body, pane_toolbar, scroll_y,
+    selectable_row,
 };
 
 use super::session::{ChangeKey, DiffState, OperationState};
@@ -245,7 +246,7 @@ impl GitWindow {
                     .w(px(width))
                     .flex_shrink_0()
                     .border_r_1()
-                    .border_color(theme::border_strong())
+                    .border_color(theme::border())
                     .child(self.render_changes_pane(false, window, cx))
                     .child(resizer),
             )
@@ -277,7 +278,7 @@ impl GitWindow {
             .flex()
             .items_center()
             .gap_2()
-            .px(px(6.))
+            .px(px(theme::SPACE_2))
             .py(px(2.))
             .rounded(px(theme::RADIUS_SM))
             .cursor_pointer()
@@ -351,7 +352,7 @@ impl GitWindow {
             .gap_1()
             .child(
                 Button::new("git-pull")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .loading(matches!(self.session.operation, OperationState::Running))
                     .tooltip(i18n::text("git.pull"))
@@ -365,7 +366,7 @@ impl GitWindow {
             )
             .child(
                 Button::new("git-push")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .loading(matches!(self.session.operation, OperationState::Running))
                     .tooltip(i18n::text("git.push"))
@@ -377,7 +378,7 @@ impl GitWindow {
             )
             .child(
                 Button::new("git-refresh")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .loading(refresh_loading)
                     .tooltip(i18n::text("git.refresh"))
@@ -392,7 +393,7 @@ impl GitWindow {
             )
             .child(
                 Button::new("git-toggle-wrap")
-                    .size(ButtonSize::Icon(px(22.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .selected(self.diff_wrap)
                     .tooltip(i18n::text("git.wrap"))
@@ -517,7 +518,7 @@ impl GitWindow {
             } else {
                 "git-section-working"
             })
-            .h(px(34.))
+            .h(px(theme::ROW_HEIGHT))
             .w_full()
             .px_2()
             .flex()
@@ -541,11 +542,7 @@ impl GitWindow {
                 13.,
             ))
             .child(SharedString::from(label))
-            .child(
-                div()
-                    .text_color(theme::muted_text())
-                    .child(SharedString::from(count.to_string())),
-            )
+            .child(CountBadge::new(count.to_string()))
             .child(div().flex_1())
             .child(
                 Button::new(if staged {
@@ -553,7 +550,7 @@ impl GitWindow {
                 } else {
                     "git-stage-all"
                 })
-                .size(ButtonSize::Icon(px(24.)))
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
                 .disabled(paths.is_empty())
                 .tooltip(if staged {
@@ -613,14 +610,8 @@ impl GitWindow {
                 entry.path
             )),
             selected,
-            px(34.),
+            px(theme::ROW_HEIGHT),
         )
-        // 变更行选中态边框按文件状态着色，覆盖 selectable_row 默认的 accent。
-        .border_color(if selected {
-            status_color(entry.status)
-        } else {
-            theme::sidebar()
-        })
         .pr_2()
         .flex()
         .items_center()
@@ -663,7 +654,7 @@ impl GitWindow {
         let unstage_count = self.session.selected_paths(true).len();
         let mut toolbar = div()
             .id("git-selection-toolbar")
-            .h(px(32.))
+            .h(px(theme::CONTROL_MD))
             .w_full()
             .flex_shrink_0()
             .px_2()
@@ -687,7 +678,7 @@ impl GitWindow {
         if stage_count > 0 {
             toolbar = toolbar.child(
                 Button::new("git-stage-selected-toolbar")
-                    .size(ButtonSize::Icon(px(24.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .tooltip(rust_i18n::t!("git.stage_selected", count = stage_count).to_string())
                     .icon(icons::icon(icons::IconName::Plus, 13.).text_color(theme::muted_text()))
@@ -699,7 +690,7 @@ impl GitWindow {
         if unstage_count > 0 {
             toolbar = toolbar.child(
                 Button::new("git-unstage-selected-toolbar")
-                    .size(ButtonSize::Icon(px(24.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .tooltip(
                         rust_i18n::t!("git.unstage_selected", count = unstage_count).to_string(),
@@ -713,7 +704,7 @@ impl GitWindow {
         if self.session.can_discard_selection() {
             toolbar = toolbar.child(
                 Button::new("git-discard-selected-toolbar")
-                    .size(ButtonSize::Icon(px(24.)))
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .tooltip(i18n::text("git.discard_selected"))
                     .icon(icons::icon(icons::IconName::Trash, 13.).text_color(theme::danger()))
@@ -746,7 +737,7 @@ impl GitWindow {
                     .size(ButtonSize::Small)
                     .variant(ButtonVariant::Danger)
                     .label(i18n::text("git.discard_confirm_action"))
-                    .icon(icons::icon(icons::IconName::Trash, 12.).text_color(theme::canvas()))
+                    .icon(icons::icon(icons::IconName::Trash, 13.).text_color(theme::canvas()))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.confirm_discard(cx);
                     })),
@@ -776,7 +767,7 @@ impl GitWindow {
             .when(compact, |header| {
                 header.child(
                     Button::new("git-back-to-changes")
-                        .size(ButtonSize::Icon(px(28.)))
+                        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                         .variant(ButtonVariant::Ghost)
                         .tooltip(i18n::text("git.back_to_changes"))
                         .icon(
@@ -1038,7 +1029,7 @@ impl GitWindow {
                     .variant(ButtonVariant::Secondary)
                     .disabled(matches!(self.session.operation, OperationState::Running))
                     .label(i18n::text("git.conflict_use_ours"))
-                    .icon(icons::icon(icons::IconName::GitBranch, 12.).text_color(theme::text()))
+                    .icon(icons::icon(icons::IconName::GitBranch, 13.).text_color(theme::text()))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.resolve_conflict(ours_path.clone(), ConflictResolution::Ours, cx);
                         cx.stop_propagation();
@@ -1050,7 +1041,7 @@ impl GitWindow {
                     .variant(ButtonVariant::Secondary)
                     .disabled(matches!(self.session.operation, OperationState::Running))
                     .label(i18n::text("git.conflict_use_theirs"))
-                    .icon(icons::icon(icons::IconName::GitBranch, 12.).text_color(theme::text()))
+                    .icon(icons::icon(icons::IconName::GitBranch, 13.).text_color(theme::text()))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.resolve_conflict(theirs_path.clone(), ConflictResolution::Theirs, cx);
                         cx.stop_propagation();
@@ -1062,7 +1053,7 @@ impl GitWindow {
                     .variant(ButtonVariant::Ghost)
                     .disabled(matches!(self.session.operation, OperationState::Running))
                     .label(i18n::text("git.conflict_mark_resolved"))
-                    .icon(icons::icon(icons::IconName::Check, 12.).text_color(theme::muted_text()))
+                    .icon(icons::icon(icons::IconName::Check, 13.).text_color(theme::muted_text()))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.resolve_conflict(
                             resolved_path.clone(),
@@ -1085,7 +1076,7 @@ impl GitWindow {
             "git-{}-hunk-{hunk_index}",
             if staged { "unstage" } else { "stage" }
         )))
-        .size(ButtonSize::Icon(px(22.)))
+        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
         .variant(ButtonVariant::Ghost)
         .disabled(matches!(self.session.operation, OperationState::Running))
         .tooltip(if staged {
@@ -1133,13 +1124,17 @@ impl GitWindow {
             .overflow_y_scroll()
             .bg(theme::canvas())
             .border_1()
-            .border_color(theme::border_strong())
+            .border_color(theme::border())
             .rounded(px(theme::RADIUS_SM))
             .text_xs()
             .text_color(theme::text())
             .track_focus(&focus)
             .tab_stop(true)
-            .focus(|style| style.border_color(theme::focus_ring()))
+            .focus(|style| {
+                style
+                    .border_color(theme::accent())
+                    .shadow(theme::elevation_low())
+            })
             .on_click({
                 let focus = focus.clone();
                 move |_event, window, cx| window.focus(&focus, cx)
@@ -1491,7 +1486,7 @@ fn render_change_stage_button(
         if staged { "staged" } else { "working" },
         entry.path
     )))
-    .size(ButtonSize::Icon(px(24.)))
+    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
     .variant(ButtonVariant::Ghost)
     .tooltip(if staged {
         i18n::text("git.unstage")

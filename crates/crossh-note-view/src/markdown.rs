@@ -7,7 +7,8 @@
 
 use crossh_core::i18n::text;
 use crossh_editor::TextView;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div};
+use crossh_ui::{icons, theme};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 
 /// 渲染 Markdown 预览。
 ///
@@ -18,9 +19,16 @@ use gpui::{AnyElement, IntoElement, ParentElement, Styled, div};
 pub fn render_markdown(md: &str) -> AnyElement {
     if md.trim().is_empty() {
         return div()
-            .text_sm()
-            .text_color(crossh_ui::theme::muted_text())
-            .child(text("note.editor.preview_empty"))
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(icons::icon(icons::IconName::FileText, 20.).text_color(theme::muted_text()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme::faint_text())
+                    .child(text("note.editor.preview_empty")),
+            )
             .into_any_element();
     }
     TextView::markdown("note-preview-text", md.to_string()).into_any_element()

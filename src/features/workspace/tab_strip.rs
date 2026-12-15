@@ -3,9 +3,8 @@
 //! 标题、默认命令与 cwd 全部来自快照；本模块只组装视图与菜单动作。
 
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, ElementId, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    AnyElement, ClickEvent, Context, ElementId, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, Styled, Window, div, px,
 };
 
 use crate::features::workspace::projection;
@@ -22,9 +21,7 @@ use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::context_menu::ShellMenuAction;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::context_menu::{MenuEntry, MenuItem};
-use crossh_ui_component::{
-    Button, ButtonSize, ButtonVariant, DragLocalTab, TabItem, TabStrip, Tooltip,
-};
+use crossh_ui_component::{Button, ButtonSize, ButtonVariant, DragLocalTab, TabItem, TabStrip};
 
 // 容器不绑定 click；标签名与关闭按钮分别绑定，避免事件叠加。
 #[allow(clippy::too_many_arguments)]
@@ -330,34 +327,12 @@ pub(super) fn render_tab_strip(shell: &AppShell, cx: &mut Context<AppShell>) -> 
 }
 
 fn render_new_tab_button(cx: &mut Context<AppShell>) -> impl IntoElement {
-    div()
-        .id("new-tab")
-        .flex_shrink_0()
-        .w(px(28.))
-        .h(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(theme::RADIUS_SM))
-        .cursor_pointer()
-        .bg(theme::raised())
-        .border_1()
-        .border_color(theme::border())
-        .text_color(theme::accent())
-        .hover(|s| {
-            s.bg(theme::accent())
-                .border_color(theme::accent())
-                .text_color(theme::canvas())
-        })
-        .tooltip(|_window, cx| {
-            cx.new(|_| Tooltip::new(i18n::text("tooltip.new_terminal")))
-                .into()
-        })
-        .child(
-            icons::icon(icons::IconName::Plus, 15.)
-                .text_color(theme::accent())
-                .hover(|s| s.text_color(theme::canvas())),
-        )
+    // 与标签同高的幽灵按钮：hover 才浮出 raised 底，不靠常驻描边抢注意力。
+    Button::new("new-tab")
+        .size(ButtonSize::Icon(px(26.)))
+        .variant(ButtonVariant::Ghost)
+        .icon(icons::icon(icons::IconName::Plus, 15.).text_color(theme::muted_text()))
+        .tooltip(i18n::text("tooltip.new_terminal"))
         .on_click(cx.listener(|this, _ev, _window, cx| {
             this.new_tab(cx);
         }))

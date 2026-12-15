@@ -32,8 +32,21 @@ pub enum SettingsSection {
     About,
 }
 
-// The sidebar is 180px wide; below this point it leaves too little room for form rows.
-const SETTINGS_COMPACT_WIDTH: f32 = 640.;
+// 设置导航宽度与非紧凑行基底:紧凑断点由这三者与内容区间距推导,
+// 保证非紧凑时标签+间隙+控件能在一行内放下(旧 640 小于推导值 684,控件会被挤换行)。
+const SETTINGS_NAV_WIDTH: f32 = 200.;
+const SETTINGS_ROW_LABEL_BASIS: f32 = 200.;
+const SETTINGS_ROW_CONTROL_BASIS: f32 = 220.;
+const SETTINGS_COMPACT_WIDTH: f32 = SETTINGS_NAV_WIDTH
+    + SETTINGS_ROW_LABEL_BASIS
+    + SETTINGS_ROW_CONTROL_BASIS
+    + theme::SPACE_4
+    + theme::SPACE_6 * 2.;
+const SETTINGS_CONTENT_MAX_WIDTH: f32 = 720.;
+const SETTINGS_ICON_SIZE: f32 = 14.;
+const SETTINGS_LOGO_SIZE: f32 = 56.;
+const SETTINGS_STATUS_TEXT_MAX_WIDTH: f32 = 300.;
+const UPDATE_PROGRESS_TRACK_HEIGHT: f32 = 6.;
 
 fn uses_compact_settings_layout(width: Pixels) -> bool {
     width < px(SETTINGS_COMPACT_WIDTH)
@@ -123,31 +136,14 @@ impl SettingsWindow {
             .justify_end();
         for preference in LanguagePreference::ALL {
             let selected = preference == settings.language;
-            let option = div()
-                .id(format!("settings-language-{preference:?}"))
-                .h(px(30.))
-                .px_3()
-                .flex()
-                .items_center()
-                .rounded(px(theme::RADIUS_SM))
-                .cursor_pointer()
-                .text_xs()
-                .text_color(if selected {
-                    theme::canvas()
-                } else {
-                    theme::muted_text()
-                })
-                .bg(if selected {
-                    theme::accent()
-                } else {
-                    theme::raised()
-                })
-                .hover(|s| s.bg(theme::accent()).text_color(theme::canvas()))
-                .child(SharedString::from(i18n::preference_label(preference)))
-                .on_click(cx.listener(move |this, _ev, _window, cx| {
+            languages = languages.child(settings_choice(
+                format!("settings-language-{preference:?}"),
+                i18n::preference_label(preference),
+                selected,
+                cx.listener(move |this, _ev, _window, cx| {
                     this.write_to_shell(cx, |shell, cx| shell.set_language(preference, cx));
-                }));
-            languages = languages.child(option);
+                }),
+            ));
         }
 
         div()
@@ -264,13 +260,22 @@ impl SettingsWindow {
     ) -> AnyElement {
         let compact_layout = self.compact_layout;
         let entity = cx.entity();
-        let notifications = ToggleSwitch::new("settings-terminal-notifications-toggle")
+        let notifications_toggle = ToggleSwitch::new("settings-terminal-notifications-toggle")
             .on(settings.terminal.notifications_enabled)
             .on_toggle(move |_on, _ev, _window, cx| {
+                // 外层命中区 wrapper 挂了同一切换:阻止冒泡,避免点一次翻转两次。
+                cx.stop_propagation();
                 entity.update(cx, |this, cx| {
                     this.write_to_shell(cx, |shell, cx| shell.toggle_terminal_notifications(cx));
                 });
             });
+        let notifications = toggle_hit_area(
+            "settings-terminal-notifications-toggle-hit",
+            notifications_toggle,
+            cx.listener(|this, _ev, _window, cx| {
+                this.write_to_shell(cx, |shell, cx| shell.toggle_terminal_notifications(cx));
+            }),
+        );
 
         let font_size = settings.terminal.font_size.round() as u32;
         let font_control = Stepper::new("settings-font")
@@ -297,33 +302,14 @@ impl SettingsWindow {
             .justify_end();
         for value in scrollback_values {
             let selected = value == settings.terminal.scrollback;
-            let option = div()
-                .id(format!("settings-scrollback-{value}"))
-                .h(px(30.))
-                .px_3()
-                .flex()
-                .items_center()
-                .rounded(px(theme::RADIUS_SM))
-                .cursor_pointer()
-                .text_xs()
-                .text_color(if selected {
-                    theme::canvas()
-                } else {
-                    theme::muted_text()
-                })
-                .bg(if selected {
-                    theme::accent()
-                } else {
-                    theme::raised()
-                })
-                .hover(|s| s.bg(theme::accent()).text_color(theme::canvas()))
-                .child(SharedString::from(
-                    rust_i18n::t!("settings.lines", value = value).to_string(),
-                ))
-                .on_click(cx.listener(move |this, _ev, _window, cx| {
+            scrollback = scrollback.child(settings_choice(
+                format!("settings-scrollback-{value}"),
+                rust_i18n::t!("settings.lines", value = value).to_string(),
+                selected,
+                cx.listener(move |this, _ev, _window, cx| {
                     this.write_to_shell(cx, |shell, cx| shell.set_scrollback(value, cx));
-                }));
-            scrollback = scrollback.child(option);
+                }),
+            ));
         }
 
         div()
@@ -335,7 +321,7 @@ impl SettingsWindow {
             .child(responsive_settings_row(
                 i18n::text("settings.notifications"),
                 i18n::text("settings.notifications_description"),
-                notifications.into_any_element(),
+                notifications,
                 compact_layout,
             ))
             .child(responsive_settings_row(
@@ -367,24 +353,41 @@ impl SettingsWindow {
             .read_with(cx, |updates, _app| updates.status().clone());
 
         let entity = cx.entity();
-        let startup_toggle = ToggleSwitch::new("settings-updates-startup-toggle")
-            .on(settings.updates.check_on_startup)
+        let startup_on = settings.updates.check_on_startup;
+        let startup_toggle_inner = ToggleSwitch::new("settings-updates-startup-toggle")
+            .on(startup_on)
             .on_toggle(move |on, _ev, _window, cx| {
+                // 外层命中区 wrapper 挂了同一切换:阻止冒泡,避免点一次翻转两次。
+                cx.stop_propagation();
                 // 原实现读取 `!this.shell_settings(cx).updates.check_on_startup`;
                 // 快照与 shell 状态在渲染时一致,新状态 `on` 与之等价,直接使用即可。
                 entity.update(cx, |this, cx| {
                     this.write_to_shell(cx, |shell, cx| shell.set_update_check_on_startup(on, cx));
                 });
             });
+        let startup_toggle = toggle_hit_area(
+            "settings-updates-startup-toggle-hit",
+            startup_toggle_inner,
+            cx.listener(move |this, _ev, _window, cx| {
+                this.write_to_shell(cx, |shell, cx| {
+                    shell.set_update_check_on_startup(!startup_on, cx)
+                });
+            }),
+        );
 
         let (status_text, status_color) = update_status_presentation(&status);
+        // 检查/下载中禁用刷新按钮:控制器 check() 本就会忽略这类点击,此处仅让禁用态可见。
+        let check_disabled = matches!(
+            status,
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        );
         let status_control = div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
-                    .max_w(px(300.))
+                    .max_w(px(SETTINGS_STATUS_TEXT_MAX_WIDTH))
                     .text_xs()
                     .text_color(status_color)
                     .child(SharedString::from(status_text)),
@@ -392,6 +395,8 @@ impl SettingsWindow {
             .child(settings_icon_button(
                 "settings-updates-check",
                 icons::IconName::RefreshCw,
+                ButtonVariant::Secondary,
+                check_disabled,
                 i18n::text("settings.updates_check_now"),
                 cx.listener(|this, _ev, _window, cx| {
                     this.updates.update(cx, |updates, cx| updates.check(cx));
@@ -407,7 +412,7 @@ impl SettingsWindow {
             .child(responsive_settings_row(
                 i18n::text("settings.updates_check_on_startup"),
                 i18n::text("settings.updates_check_on_startup_description"),
-                startup_toggle.into_any_element(),
+                startup_toggle,
                 compact_layout,
             ))
             .child(responsive_settings_row(
@@ -487,20 +492,20 @@ impl SettingsWindow {
             .child(
                 div()
                     .w_full()
-                    .py_4()
+                    .py_3()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_4()
                     .border_b_1()
                     .border_color(theme::border())
                     .child(
                         div()
-                            .w(px(56.))
-                            .h(px(56.))
+                            .w(px(SETTINGS_LOGO_SIZE))
+                            .h(px(SETTINGS_LOGO_SIZE))
                             .flex_shrink_0()
                             .rounded(px(theme::RADIUS_MD))
                             .overflow_hidden()
-                            .child(icons::logo(56.)),
+                            .child(icons::logo(SETTINGS_LOGO_SIZE)),
                     )
                     .child(
                         div()
@@ -552,50 +557,52 @@ fn nav_button(
     selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    div()
-        .id(id)
-        .h(px(32.))
-        .px_3()
-        .flex()
-        .items_center()
-        .gap_2()
-        .border_l_2()
-        .border_color(if selected {
-            theme::accent()
-        } else {
-            theme::sidebar()
-        })
-        .rounded(px(theme::RADIUS_SM))
-        .cursor_pointer()
-        .text_xs()
-        .text_color(if selected {
-            theme::text()
-        } else {
-            theme::muted_text()
-        })
-        .bg(if selected {
-            theme::accent_soft()
-        } else {
-            theme::sidebar()
-        })
-        .hover(|s| s.bg(theme::raised()).text_color(theme::text()))
-        .child(
-            icons::icon(icon, 14.)
-                .text_color(if selected {
-                    theme::accent()
-                } else {
-                    theme::muted_text()
-                })
-                .hover(|s| s.text_color(theme::text())),
+    // 用共享 Button:自带键盘焦点环与 Enter/Space 触发,Ghost 无容器边框贴合侧栏列表。
+    let icon_color = if selected {
+        theme::accent()
+    } else {
+        theme::muted_text()
+    };
+    Button::new(id)
+        .variant(ButtonVariant::Ghost)
+        .size(ButtonSize::Medium)
+        .selected(selected)
+        .icon(
+            icons::icon(icon, SETTINGS_ICON_SIZE)
+                .text_color(icon_color)
+                .hover(move |s| {
+                    s.text_color(if selected {
+                        theme::accent()
+                    } else {
+                        theme::text()
+                    })
+                }),
         )
-        .child(SharedString::from(label))
+        .label(label)
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// 设置页分段选择项：选中用 accent_soft 底 + accent 边，未选中 surface 底 + 细边。
+fn settings_choice(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    selected: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    // 用共享 Button:选中走 accent_soft/accent,未选中 surface 底 + 细边,自带焦点环。
+    Button::new(id)
+        .variant(ButtonVariant::Secondary)
+        .size(ButtonSize::Medium)
+        .selected(selected)
+        .label(label)
         .on_click(on_click)
         .into_any_element()
 }
 
 fn settings_heading(key: &str) -> AnyElement {
     div()
-        .pb_2()
+        .pb_3()
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text())
@@ -612,6 +619,8 @@ fn render_update_available_row(
     let download = settings_icon_button(
         "settings-updates-download",
         icons::IconName::Download,
+        ButtonVariant::Primary,
+        false,
         i18n::text("settings.updates_download"),
         cx.listener(|this, _ev, _window, cx| {
             this.updates.update(cx, |updates, cx| updates.download(cx));
@@ -622,6 +631,8 @@ fn render_update_available_row(
         actions = actions.child(settings_icon_button(
             "settings-updates-release",
             icons::IconName::Link,
+            ButtonVariant::Ghost,
+            false,
             i18n::text("settings.updates_release"),
             move |_ev, _window, cx| cx.open_url(&release_url),
         ));
@@ -658,9 +669,9 @@ fn render_update_downloading_row(
     let bar = div().w_full().child(
         div()
             .w_full()
-            .h(px(6.))
+            .h(px(UPDATE_PROGRESS_TRACK_HEIGHT))
             .rounded_full()
-            .bg(theme::border())
+            .bg(theme::raised())
             .child(
                 div()
                     .h_full()
@@ -705,6 +716,8 @@ fn render_update_ready_row(
     let install = settings_icon_button(
         "settings-updates-install",
         icons::IconName::RefreshCw,
+        ButtonVariant::Primary,
+        false,
         i18n::text("settings.updates_install"),
         cx.listener(|this, _ev, _window, cx| this.install_update(cx)),
     );
@@ -755,7 +768,7 @@ fn responsive_settings_row(
         control = control.w_full().justify_start();
         div()
             .w_full()
-            .py_4()
+            .py_3()
             .flex()
             .flex_col()
             .items_start()
@@ -763,11 +776,17 @@ fn responsive_settings_row(
             .child(label)
             .child(control)
     } else {
-        label = label.flex_basis(px(200.)).flex_grow_1().flex_shrink_1();
-        control = control.flex_basis(px(220.)).flex_shrink_1().justify_end();
+        label = label
+            .flex_basis(px(SETTINGS_ROW_LABEL_BASIS))
+            .flex_grow_1()
+            .flex_shrink_1();
+        control = control
+            .flex_basis(px(SETTINGS_ROW_CONTROL_BASIS))
+            .flex_shrink_1()
+            .justify_end();
         div()
             .w_full()
-            .py_4()
+            .py_3()
             .flex()
             .flex_wrap()
             .items_start()
@@ -784,19 +803,56 @@ fn responsive_settings_row(
 fn settings_icon_button(
     id: impl Into<SharedString>,
     icon: icons::IconName,
+    variant: ButtonVariant,
+    disabled: bool,
     tooltip: String,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let id: SharedString = id.into();
+    // Primary 底为 accent,图标须用 canvas 色才可读;禁用态用 faint 与按钮自身禁用色一致。
+    let icon_color = if disabled {
+        theme::faint_text()
+    } else if matches!(variant, ButtonVariant::Primary) {
+        theme::canvas()
+    } else {
+        theme::muted_text()
+    };
     Button::new(id)
-        .size(ButtonSize::Icon(px(30.)))
-        .variant(ButtonVariant::Secondary)
+        .size(ButtonSize::Icon(px(theme::CONTROL_SM)))
+        .variant(variant)
+        .disabled(disabled)
         .icon(
-            icons::icon(icon, 14.)
-                .text_color(theme::muted_text())
-                .hover(|style| style.text_color(theme::text())),
+            icons::icon(icon, SETTINGS_ICON_SIZE)
+                .text_color(icon_color)
+                .hover(move |style| {
+                    style.text_color(if disabled {
+                        theme::faint_text()
+                    } else if matches!(variant, ButtonVariant::Primary) {
+                        theme::canvas()
+                    } else {
+                        theme::text()
+                    })
+                }),
         )
         .tooltip(tooltip)
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// ToggleSwitch 本体只有 22px 高:外层 wrapper 补足到 CONTROL_MD 命中区并居中对齐,
+/// 点击经冒泡/内层回调二选一处理(内层已 stop_propagation)。
+fn toggle_hit_area(
+    id: &'static str,
+    toggle: ToggleSwitch,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .h(px(theme::CONTROL_MD))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .child(toggle)
         .on_click(on_click)
         .into_any_element()
 }
@@ -809,7 +865,7 @@ fn settings_link_button(
     Button::new(id)
         .size(ButtonSize::Small)
         .variant(ButtonVariant::Link)
-        .icon(icons::icon(icons::IconName::Link, 14.).text_color(theme::muted_text()))
+        .icon(icons::icon(icons::IconName::Link, SETTINGS_ICON_SIZE).text_color(theme::accent()))
         .label(label)
         .on_click(on_click)
         .into_any_element()
@@ -961,8 +1017,14 @@ mod tests {
 
     #[test]
     fn settings_layout_switches_at_compact_width() {
-        assert!(uses_compact_settings_layout(px(639.)));
-        assert!(!uses_compact_settings_layout(px(640.)));
+        // 断点由导航宽+标签/控件基底+间距推导并锁定数值,防止 token 漂移悄悄改变布局；
+        // 最小窗口宽(560)必须落在紧凑侧。
+        assert_eq!(SETTINGS_COMPACT_WIDTH, 684.);
+        assert!(uses_compact_settings_layout(px(560.)));
+        assert!(uses_compact_settings_layout(
+            px(SETTINGS_COMPACT_WIDTH - 1.)
+        ));
+        assert!(!uses_compact_settings_layout(px(SETTINGS_COMPACT_WIDTH)));
     }
 
     #[test]

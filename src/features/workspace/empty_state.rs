@@ -1,5 +1,6 @@
 //! 空工作区的快速启动入口：打开项目与继续最近项目。
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px, transparent_black,
@@ -10,7 +11,7 @@ use crate::features::workspace::shell::AppShell;
 use crossh_core::i18n;
 use crossh_session::workspace::ProjectSnapshot;
 use crossh_ui::{icons, theme};
-use crossh_ui_component::{Button, ButtonSize, ButtonVariant};
+use crossh_ui_component::{Button, ButtonSize, ButtonVariant, CountBadge};
 
 const CONTINUE_ENTRY_LIMIT: usize = 8;
 const COMPACT_LAYOUT_BREAKPOINT: f32 = 520.;
@@ -62,48 +63,28 @@ pub(crate) fn render(
         .flex_col()
         .items_start();
     panel = if compact { panel.px_4() } else { panel.px_6() };
-    panel = panel
-        // 精致化：hero logo 容器奠定品牌锚点，accent_soft 底 + 32px logo，不引入新插画依赖。
-        .child(
-            div()
-                .w(px(48.))
-                .h(px(48.))
-                .mb_3()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(theme::RADIUS_MD))
-                .bg(theme::accent_soft())
-                .border_1()
-                .border_color(theme::border_strong())
-                .child(icons::logo(32.)),
-        )
-        .child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::text())
-                .child(SharedString::from(i18n::text("empty_state.title"))),
-        )
-        .child(
-            div()
-                .mt_1()
-                .mb_5()
-                .text_sm()
-                .text_color(theme::muted_text())
-                .child(SharedString::from(i18n::text("empty_state.description"))),
-        )
-        .child(actions);
+    panel = panel.child(render_hero()).child(actions);
 
+    let recent_total = shell.workspace.snapshot.projects.len();
     let mut list = div().w_full().flex().flex_col().gap_1().child(
         div()
-            .mb_1()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme::muted_text())
-            .child(SharedString::from(i18n::text(
-                "empty_state.recent_projects",
-            ))),
+            .mb_2()
+            .px_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::muted_text())
+                    .child(SharedString::from(i18n::text(
+                        "empty_state.recent_projects",
+                    ))),
+            )
+            .when(recent_total > 0, |row| {
+                row.child(CountBadge::new(recent_total.to_string()))
+            }),
     );
     list = if compact { list.mt_4() } else { list.mt_6() };
     if projects.is_empty() {
@@ -137,6 +118,43 @@ pub(crate) fn render(
     root.child(panel).into_any_element()
 }
 
+/// 品牌 + 标题 + 描述：hero logo 用 accent_soft 平铺色块，不引入新插画依赖。
+fn render_hero() -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_start()
+        .child(
+            div()
+                .w(px(52.))
+                .h(px(52.))
+                .mb_4()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(theme::RADIUS_LG))
+                .bg(theme::accent_soft())
+                .child(icons::logo(34.)),
+        )
+        .child(
+            div()
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text())
+                .child(SharedString::from(i18n::text("empty_state.title"))),
+        )
+        .child(
+            div()
+                .max_w(px(420.))
+                .mt_2()
+                .mb_6()
+                .text_sm()
+                .text_color(theme::muted_text())
+                .child(SharedString::from(i18n::text("empty_state.description"))),
+        )
+}
+
 fn render_continue_entry(
     row_index: usize,
     project: &ProjectSnapshot,
@@ -152,21 +170,21 @@ fn render_continue_entry(
     div()
         .id(("empty-continue-entry", row_index))
         .w_full()
-        .h(px(42.))
-        .px_2()
+        .h(px(46.))
+        .px_3()
         .flex()
         .items_center()
         .gap_3()
         .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
-        // 精致化：常驻透明边框占位，hover 时只换色不抖动，配 surface 底。
+        // 常驻透明边框占位，hover 时只换色不抖动，配 surface 底。
         .border_1()
         .border_color(transparent_black())
         .hover(|style| style.bg(theme::surface()).border_color(theme::border()))
         .child(
             div()
-                .w(px(28.))
-                .h(px(28.))
+                .w(px(30.))
+                .h(px(30.))
                 .flex_none()
                 .flex()
                 .items_center()
