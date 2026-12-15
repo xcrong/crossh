@@ -1,4 +1,8 @@
-use gpui::{IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
+use gpui::{
+    AnimationExt, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
+};
+
+use crossh_ui::motion;
 
 use crate::theme;
 
@@ -45,6 +49,9 @@ impl Render for Tooltip {
         } else {
             tip = tip.max_w(px(480.)).px_2().py_1().bg(theme::overlay());
         }
-        tip
+        // 与菜单/下拉同一档 popover 入场，但只淡入不位移，避免提示抖动。
+        tip.with_animation("tooltip-enter", motion::enter_popover(), |el, t| {
+            el.opacity(t)
+        })
     }
 }

@@ -7,33 +7,32 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    px,
+    AnimationExt, AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
 
 use crate::features::workspace::projection;
 use crate::features::workspace::projection::project_display_name;
 use crate::features::workspace::shell::AppShell;
 use crate::features::workspace::state::preferred_state;
-use crate::features::workspace::status::conn_state_dot_color;
+use crate::features::workspace::status::{
+    conn_state_dot_color, program_state_label, program_status_dot_color, program_status_tooltip,
+};
 use crossh_core::i18n::{self};
-use crossh_session::workspace::ProjectSnapshot;
+use crossh_session::workspace::{PaneSnapshot, ProjectId, ProjectSnapshot};
+use crossh_terminal::ProgramState;
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::context_menu::ShellMenuAction;
-use crossh_ui::{icons, theme};
+use crossh_ui::{icons, motion, theme};
 use crossh_ui_component::context_menu::{MenuEntry, MenuItem};
 use crossh_ui_component::{
-    Avatar, AvatarKind, Button, ButtonVariant, CountBadge, Hint, Rail, SidePanel, Tooltip,
-    filter_row, filter_text_input, rail_avatar, scroll_y,
+    Avatar, AvatarKind, Button, ButtonSize, ButtonVariant, CountBadge, Hint, Rail, SidePanel,
+    Tooltip, filter_row, filter_text_input, rail_avatar, rail_status_badge, scroll_y,
 };
 
 /// 侧栏整体布局：标题栏（含设置）+ 搜索框 + 分组列表 + 宽度拖拽。
-pub fn render_sidebar(
-    shell: &AppShell,
-    _window: &Window,
-    cx: &mut Context<AppShell>,
-) -> AnyElement {
+pub fn render_sidebar(shell: &AppShell, window: &Window, cx: &mut Context<AppShell>) -> AnyElement {
     let query = shell.search_query.value.trim().to_ascii_lowercase();
     let search_focus = shell.search_focus.clone();
     let projects = shell
@@ -67,7 +66,13 @@ pub fn render_sidebar(
         shell.sidebar_dragging.clone(),
     )
     .min_width(theme::SIDEBAR_MIN_WIDTH)
-    .max_width(theme::SIDEBAR_MAX_WIDTH)
+    // 上限按视口收紧（与 shell_render 的可用宽计算同一口径）：小窗口下
+    // 侧栏不许吃掉主区的最小工作宽度，拖拽上限同步受同一钳制。
+    .max_width(
+        crate::features::workspace::shell::effective_sidebar_max_width(
+            window.viewport_size().width.as_f32(),
+        ),
+    )
     .bg(theme::sidebar())
     .border_color(theme::border())
     .line()
@@ -76,15 +81,19 @@ pub fn render_sidebar(
             .size_full()
             .flex()
             .flex_col()
-            .child(render_sidebar_titlebar())
+            .child(render_sidebar_titlebar(cx))
             .child(render_sidebar_search(shell, search_focus, cx))
             .child(list)
-            .child(render_sidebar_footer(cx)),
+            .child(render_sidebar_footer(cx))
+            // 只淡入内容子树：SidePanel 本体宽度不变，避免逐帧 relayout 终端。
+            .with_animation("sidebar-enter", motion::enter_popover(), |el, t| {
+                el.opacity(t)
+            }),
     )
     .into_any_element()
 }
 
-fn render_sidebar_titlebar() -> impl IntoElement {
+fn render_sidebar_titlebar(cx: &mut Context<AppShell>) -> AnyElement {
     div()
         .relative()
         .h(px(theme::TITLEBAR_HEIGHT))
@@ -115,6 +124,44 @@ fn render_sidebar_titlebar() -> impl IntoElement {
                 .child(SharedString::from("crossh")),
         )
         .child(div().flex_1())
+        .child(sidebar_toggle_button("sidebar-collapse", true, cx))
+        .into_any_element()
+}
+
+/// 侧栏内收起/展开开关：与状态栏幽灵开关共用同一持久化状态，
+/// 同时在 tooltip 里标明快捷键，避免只能去菜单里找。
+/// 返回 AnyElement 而非 impl Trait：立即结束 cx 的借用，同链后续元素才能继续用 cx。
+fn sidebar_toggle_button(
+    id: &'static str,
+    expanded: bool,
+    cx: &mut Context<AppShell>,
+) -> AnyElement {
+    let key = if expanded {
+        "sidebar.collapse_sidebar"
+    } else {
+        "sidebar.expand_sidebar"
+    };
+    Button::new(id)
+        .size(ButtonSize::Icon(px(26.)))
+        .variant(ButtonVariant::Ghost)
+        .icon(icons::icon(icons::IconName::PanelLeft, 15.).text_color(theme::muted_text()))
+        .tooltip(format!(
+            "{} ({})",
+            i18n::text(key),
+            sidebar_toggle_shortcut()
+        ))
+        .on_click(cx.listener(|this, _ev, _window, cx| {
+            this.toggle_host_sidebar(cx);
+        }))
+        .into_any_element()
+}
+
+fn sidebar_toggle_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘B"
+    } else {
+        "Ctrl+B"
+    }
 }
 
 fn render_sidebar_search(
@@ -214,28 +261,55 @@ pub fn render_sidebar_rail(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
         .border_color(theme::border())
         .child(
             div()
-                .w(px(30.))
-                .h(px(30.))
-                .mb_2()
+                .w_full()
+                .h_full()
                 .flex()
+                .flex_col()
                 .items_center()
-                .justify_center()
-                .rounded(px(theme::RADIUS_SM))
-                .bg(theme::accent_soft())
-                .child(icons::logo(19.)),
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(30.))
+                        .mb_2()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(theme::RADIUS_SM))
+                        .bg(theme::accent_soft())
+                        .child(icons::logo(19.)),
+                )
+                // 展开开关紧贴 logo：rail 里唯一的出路必须一眼可见。
+                .child(
+                    div()
+                        .mb_2()
+                        .child(sidebar_toggle_button("sidebar-expand", false, cx)),
+                )
+                .child(activity)
+                .child(render_rail_add_button(add_entries, cx))
+                // 同展开态：只淡入内容，不动 rail 宽度避免终端逐帧 relayout。
+                .with_animation("sidebar-rail-enter", motion::enter_popover(), |el, t| {
+                    el.opacity(t)
+                }),
         )
-        .child(activity)
-        .child(render_rail_add_button(add_entries, cx))
         .into_any_element()
 }
 
-/// Rail 中部的活跃项目头像列表；仅展示拥有 live session 的项目。
+/// Rail 可见性判定：工作集（有 live session 的项目）＋当前活跃项目。
+/// 活跃项目即使没有会话也必须保留，否则 rail 上没有头像被选中。
+fn rail_shows_project(project: &ProjectSnapshot, active: Option<ProjectId>) -> bool {
+    projection::project_has_live_session(project) || Some(project.id) == active
+}
+
+/// Rail 中部的项目头像列表：只列**工作集**——有 live session 的项目，
+/// 外加当前活跃项目（即使已无会话，rail 也必须答得出“我在哪”）。
+/// 其余休眠项目由底部 “+” 菜单列出（`rail_add_menu_entries`），
+/// 不让 44px 竖条退化成第二份项目列表、稀释注意力。
 fn render_rail_activity(
     shell: &AppShell,
     name_counts: &BTreeMap<String, usize>,
     cx: &mut Context<AppShell>,
-) -> impl IntoElement {
-    let mut activity = div()
+) -> AnyElement {
+    let mut activity = scroll_y(&shell.sidebar_rail_scroll)
         .id("sidebar-rail-activity")
         .w_full()
         .flex_1()
@@ -243,16 +317,18 @@ fn render_rail_activity(
         .flex()
         .flex_col()
         .items_center()
-        .gap_1()
-        .overflow_y_scroll();
-    for project in shell
+        .gap_1();
+    let mut selected_index = None;
+    let active = shell.workspace.snapshot.active_project;
+    // 枚举过滤后的渲染序号：scroll_to_item 用子项序号而非快照下标。
+    for (rendered_index, project) in shell
         .workspace
         .snapshot
         .projects
         .iter()
-        .filter(|project| projection::project_has_live_session(project))
+        .filter(|project| rail_shows_project(project, active))
+        .enumerate()
     {
-        let root = project.root.clone();
         let label = project_display_name(project);
         let duplicate = name_counts
             .get(&label.to_ascii_lowercase())
@@ -265,14 +341,20 @@ fn render_rail_activity(
             label
         };
         let project_id = project.id;
-        let tooltip = SharedString::from(format!(
-            "{} — {}",
-            project_label(project, duplicate),
-            root.display()
-        ));
-        let avatar = Avatar::new(&avatar_source).kind(AvatarKind::Project);
-        let selected = shell.workspace.snapshot.active_project == Some(project_id);
-        activity = activity.child(rail_avatar(
+        let attention = project_attention(project);
+        let selected = active == Some(project_id);
+        if selected {
+            selected_index = Some(rendered_index);
+        }
+        let tooltip = SharedString::from(project_rail_tooltip(project, duplicate, attention));
+        // 休眠项目走 Command 的 muted 配色（token 驱动），与 live 的 accent 区分。
+        let kind = if projection::project_has_live_session(project) {
+            AvatarKind::Project
+        } else {
+            AvatarKind::Command
+        };
+        let avatar = Avatar::new(&avatar_source).kind(kind);
+        let mut item = rail_avatar(
             SharedString::from(format!("sidebar-rail-project-{}", project_id.0)),
             avatar,
             tooltip,
@@ -280,9 +362,50 @@ fn render_rail_activity(
             cx.listener(move |this, _ev, _window, cx| {
                 this.open_project_entry(project_id, cx);
             }),
-        ));
+        );
+        // rail_avatar 容器已是 relative，徽标直接挂在其上右上角。
+        if let Some(color) = project_attention_dot_color(project, attention) {
+            item = item.child(rail_status_badge(color, theme::sidebar()));
+        }
+        activity = activity.child(item);
     }
-    activity
+    // 镜像 command_palette 的选中滚动：切到 rail 时把活跃项目滚进视口。
+    if let Some(index) = selected_index {
+        shell.sidebar_rail_scroll.scroll_to_item(index);
+    }
+    activity.into_any_element()
+}
+
+/// Rail tooltip 保留 “name — path” 前缀，状态后缀只在确有状态时追加。
+fn project_rail_tooltip(
+    project: &ProjectSnapshot,
+    duplicate: bool,
+    attention: Option<ProjectAttention>,
+) -> String {
+    let base = format!(
+        "{} — {}",
+        project_label(project, duplicate),
+        project.root.display()
+    );
+    let suffix = if !project.available {
+        Some(i18n::text("workspace.pane_unavailable"))
+    } else {
+        match attention {
+            Some(ProjectAttention::Unread) => Some(i18n::text("sidebar.unread")),
+            Some(kind) => project
+                .tabs
+                .iter()
+                .flat_map(|tab| tab.layout.leaves())
+                .find(|pane| pane_attention(pane) == Some(kind))
+                .and_then(|pane| program_status_tooltip(&pane.program_status))
+                .or_else(|| Some(kind.label())),
+            None => None,
+        }
+    };
+    match suffix {
+        Some(suffix) => format!("{base} · {suffix}"),
+        None => base,
+    }
 }
 
 /// Rail 底部的“+”按钮，点击后弹出打开项目/最近项目的上下文菜单。
@@ -384,6 +507,100 @@ fn project_matches_query(project: &ProjectSnapshot, query: &str) -> bool {
             .contains(query)
 }
 
+/// 项目注意力等级，优先级：错误 > 受阻 > 未读 > 运行中。
+/// 纯快照派生（不走 pane 视图状态），保证展开行与 rail 徽标同源一致。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectAttention {
+    Error,
+    Blocked,
+    Unread,
+    Working,
+}
+
+impl ProjectAttention {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Error => 3,
+            Self::Blocked => 2,
+            Self::Unread => 1,
+            Self::Working => 0,
+        }
+    }
+
+    /// 需要用户回头看的等级：运行中只是信息，不占用展开行的 meta 位。
+    fn needs_attention(self) -> bool {
+        matches!(self, Self::Error | Self::Blocked | Self::Unread)
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Error => program_state_label(ProgramState::Error),
+            Self::Blocked => program_state_label(ProgramState::Blocked),
+            Self::Working => program_state_label(ProgramState::Working),
+            Self::Unread => i18n::text("sidebar.unread"),
+        }
+    }
+}
+
+fn pane_attention(pane: &PaneSnapshot) -> Option<ProjectAttention> {
+    match pane.program_status.as_ref().map(|status| status.state) {
+        Some(ProgramState::Error) => Some(ProjectAttention::Error),
+        Some(ProgramState::Blocked) => Some(ProjectAttention::Blocked),
+        _ if pane.has_unread => Some(ProjectAttention::Unread),
+        Some(ProgramState::Working) => Some(ProjectAttention::Working),
+        _ => None,
+    }
+}
+
+fn project_attention(project: &ProjectSnapshot) -> Option<ProjectAttention> {
+    project
+        .tabs
+        .iter()
+        .flat_map(|tab| tab.layout.leaves())
+        .filter_map(pane_attention)
+        .max_by_key(|attention| attention.rank())
+}
+
+/// rail 徽标色：不可用优先 danger（与展开行状态点同一语义），
+/// 其余等级取同名程序状态的现成取色，未读单独用 warning token。
+fn project_attention_dot_color(
+    project: &ProjectSnapshot,
+    attention: Option<ProjectAttention>,
+) -> Option<gpui::Rgba> {
+    if !project.available {
+        return Some(theme::danger());
+    }
+    match attention? {
+        ProjectAttention::Unread => Some(theme::warning()),
+        kind => {
+            let state = match kind {
+                ProjectAttention::Error => ProgramState::Error,
+                ProjectAttention::Blocked => ProgramState::Blocked,
+                ProjectAttention::Working => ProgramState::Working,
+                ProjectAttention::Unread => unreachable!("unread handled above"),
+            };
+            project
+                .tabs
+                .iter()
+                .flat_map(|tab| tab.layout.leaves())
+                .find(|pane| {
+                    pane.program_status
+                        .as_ref()
+                        .is_some_and(|s| s.state == state)
+                })
+                .and_then(|pane| program_status_dot_color(&pane.program_status))
+                .or_else(|| {
+                    Some(match kind {
+                        ProjectAttention::Error => theme::danger(),
+                        ProjectAttention::Blocked => theme::warning(),
+                        ProjectAttention::Working => theme::accent(),
+                        ProjectAttention::Unread => theme::warning(),
+                    })
+                })
+        }
+    }
+}
+
 fn project_dot_color(project: &ProjectSnapshot, shell: &AppShell, cx: &gpui::App) -> gpui::Rgba {
     if !project.available {
         return theme::danger();
@@ -480,6 +697,22 @@ fn render_project_row(
         .bg(project_dot_color(project, shell, cx));
     let pane_count = projection::project_pane_count(project);
     let tab_count = project.tabs.len();
+    // 有待处理事项时 meta 位让给最坏状态标签（仍 truncate，216px 最小宽度不溢出），
+    // 无事时保持计数，两态不混排。
+    let (meta_text, meta_color) = match project_attention(project) {
+        Some(kind) if kind.needs_attention() => (
+            kind.label(),
+            if kind == ProjectAttention::Error {
+                theme::danger()
+            } else {
+                theme::warning()
+            },
+        ),
+        _ => (
+            rust_i18n::t!("sidebar.project_meta", tabs = tab_count, panes = pane_count).to_string(),
+            theme::faint_text(),
+        ),
+    };
 
     let mut row = div()
         .id(("project-row", project_id.0))
@@ -536,15 +769,8 @@ fn render_project_row(
                     div()
                         .truncate()
                         .text_xs()
-                        .text_color(theme::faint_text())
-                        .child(SharedString::from(
-                            rust_i18n::t!(
-                                "sidebar.project_meta",
-                                tabs = tab_count,
-                                panes = pane_count
-                            )
-                            .to_string(),
-                        )),
+                        .text_color(meta_color)
+                        .child(SharedString::from(meta_text)),
                 ),
         )
         .on_mouse_down(
@@ -562,7 +788,10 @@ fn render_project_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossh_session::workspace::ProjectId;
+    use crossh_session::workspace::{
+        PaneId, PaneNodeSnapshot, PaneStatus, PaneStatusReason, ProjectId, TabId, TabSnapshot,
+        TermSize,
+    };
 
     /// 构造最小项目快照：只关心 id/root/名称与 tab 列表。
     fn fixture_project(id: u64, root: &str) -> ProjectSnapshot {
@@ -622,5 +851,132 @@ mod tests {
         });
         // 行内“切换”保持裸激活语义：只切换，不补 tab。
         assert!(matches!(switch, Some(ShellMenuAction::ActivateProject(7))));
+    }
+
+    fn attention_pane(id: u64, state: Option<ProgramState>, has_unread: bool) -> PaneSnapshot {
+        PaneSnapshot {
+            id: PaneId(id),
+            cwd: PathBuf::from("/tmp"),
+            size: TermSize::default(),
+            session: None,
+            cwd_available: true,
+            status: PaneStatus::Dormant {
+                reason: PaneStatusReason::NotStarted,
+            },
+            program_status: state.map(|state| crossh_terminal::ProgramStatus {
+                state,
+                app: None,
+                msg: None,
+                progress: None,
+                id: None,
+                kind: None,
+                title: None,
+                source: crossh_terminal::ProgramSource::Osc7501,
+            }),
+            has_unread,
+        }
+    }
+
+    fn attention_project(id: u64, available: bool, panes: Vec<PaneSnapshot>) -> ProjectSnapshot {
+        ProjectSnapshot {
+            id: ProjectId(id),
+            root: PathBuf::from("/tmp/proj"),
+            name: None,
+            available,
+            active_tab: None,
+            tabs: panes
+                .into_iter()
+                .enumerate()
+                .map(|(index, pane)| TabSnapshot {
+                    id: TabId(100 + index as u64),
+                    title: None,
+                    default_command: None,
+                    active_pane: Some(pane.id),
+                    layout: PaneNodeSnapshot::Leaf(pane),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn project_attention_uses_worst_state_precedence() {
+        let project = attention_project(
+            1,
+            true,
+            vec![
+                attention_pane(1, Some(ProgramState::Working), false),
+                attention_pane(2, None, true),
+                attention_pane(3, Some(ProgramState::Blocked), false),
+            ],
+        );
+        assert_eq!(project_attention(&project), Some(ProjectAttention::Blocked));
+
+        let mut with_error = attention_project(
+            1,
+            true,
+            vec![attention_pane(4, Some(ProgramState::Error), false)],
+        );
+        with_error.tabs.extend(project.tabs.clone());
+        assert_eq!(
+            project_attention(&with_error),
+            Some(ProjectAttention::Error)
+        );
+
+        let unread = attention_project(1, true, vec![attention_pane(5, None, true)]);
+        assert_eq!(project_attention(&unread), Some(ProjectAttention::Unread));
+        assert!(ProjectAttention::Unread.needs_attention());
+        assert!(!ProjectAttention::Working.needs_attention());
+        assert!(!attention_pane(6, None, false).has_unread);
+        assert_eq!(project_attention(&attention_project(1, true, vec![])), None);
+    }
+
+    #[test]
+    fn project_attention_dot_color_covers_unavailable_and_levels() {
+        let unavailable = attention_project(1, false, vec![]);
+        assert_eq!(
+            project_attention_dot_color(&unavailable, None),
+            Some(theme::danger())
+        );
+        for (state, color) in [
+            (ProgramState::Error, theme::danger()),
+            (ProgramState::Blocked, theme::warning()),
+            (ProgramState::Working, theme::accent()),
+        ] {
+            let project = attention_project(1, true, vec![attention_pane(1, Some(state), false)]);
+            assert_eq!(
+                project_attention_dot_color(&project, project_attention(&project)),
+                Some(color)
+            );
+        }
+        let unread = attention_project(1, true, vec![attention_pane(1, None, true)]);
+        assert_eq!(
+            project_attention_dot_color(&unread, Some(ProjectAttention::Unread)),
+            Some(theme::warning())
+        );
+        assert_eq!(
+            ProjectAttention::Blocked.label(),
+            program_state_label(ProgramState::Blocked)
+        );
+        assert!(!ProjectAttention::Unread.label().is_empty());
+        let quiet = attention_project(1, true, vec![attention_pane(1, None, false)]);
+        assert_eq!(project_attention_dot_color(&quiet, None), None);
+    }
+
+    #[test]
+    fn rail_keeps_only_live_projects_and_the_active_one() {
+        let live = attention_project(
+            1,
+            true,
+            vec![PaneSnapshot {
+                status: PaneStatus::Live,
+                ..attention_pane(1, None, false)
+            }],
+        );
+        // 休眠（无会话）项目：只在它是活跃项目时留在 rail，否则由 “+” 菜单承载。
+        let dormant = attention_project(2, true, vec![attention_pane(2, None, false)]);
+        assert!(rail_shows_project(&live, Some(ProjectId(2))));
+        assert!(rail_shows_project(&dormant, Some(ProjectId(2))));
+        assert!(!rail_shows_project(&dormant, Some(ProjectId(1))));
+        assert!(!rail_shows_project(&dormant, None));
     }
 }

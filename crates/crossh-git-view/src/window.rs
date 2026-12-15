@@ -161,6 +161,7 @@ fn run_git_blocking(
 pub(super) struct CommitEditor {
     pub(super) state: TextEditingState,
     pub(super) focus: FocusHandle,
+    pub(super) scroll: ScrollHandle,
 }
 
 impl CommitEditor {
@@ -168,6 +169,7 @@ impl CommitEditor {
         Self {
             state: TextEditingState::new(String::new()),
             focus,
+            scroll: ScrollHandle::new(),
         }
     }
 }
@@ -260,7 +262,12 @@ pub struct GitWindow {
     pub(super) working_collapsed: bool,
     pub(super) commit_editor: CommitEditor,
     pub(super) changes_focus: FocusHandle,
+    pub(super) changes_filter_focus: FocusHandle,
+    pub(super) changes_filter: TextEditingState,
+    pub(super) changes_range_anchor: Option<ChangeKey>,
+    pub(super) diff_focus: FocusHandle,
     pub(super) history_focus: FocusHandle,
+    pub(super) history_file_focus: FocusHandle,
     pub(super) history_search_focus: FocusHandle,
     pub(super) branch_focus: FocusHandle,
     pub(super) stash_focus: FocusHandle,
@@ -317,7 +324,12 @@ impl GitWindow {
             working_collapsed: false,
             commit_editor: CommitEditor::new(cx.focus_handle()),
             changes_focus: cx.focus_handle(),
+            changes_filter_focus: cx.focus_handle(),
+            changes_filter: TextEditingState::new(String::new()),
+            changes_range_anchor: None,
+            diff_focus: cx.focus_handle(),
             history_focus: cx.focus_handle(),
+            history_file_focus: cx.focus_handle(),
             history_search_focus: cx.focus_handle(),
             branch_focus: cx.focus_handle(),
             stash_focus: cx.focus_handle(),
@@ -802,28 +814,7 @@ impl GitWindow {
     }
 
     pub(super) fn move_remote_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
-        if self.session.remote.entries.is_empty() {
-            return;
-        }
-        let current = self
-            .session
-            .remote
-            .selected
-            .as_ref()
-            .and_then(|name| {
-                self.session
-                    .remote
-                    .entries
-                    .iter()
-                    .position(|entry| &entry.name == name)
-            })
-            .unwrap_or(0);
-        let next = if direction < 0 {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(self.session.remote.entries.len() - 1)
-        };
-        self.select_remote(self.session.remote.entries[next].name.clone(), cx);
+        self.move_remote_selection_by(super::nav::NavMove::from_direction(direction), cx);
     }
 
     pub(super) fn fetch_remote(&mut self, name: String, cx: &mut Context<Self>) {
@@ -879,28 +870,7 @@ impl GitWindow {
     }
 
     pub(super) fn move_worktree_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
-        if self.session.worktree.entries.is_empty() {
-            return;
-        }
-        let current = self
-            .session
-            .worktree
-            .selected
-            .as_ref()
-            .and_then(|path| {
-                self.session
-                    .worktree
-                    .entries
-                    .iter()
-                    .position(|entry| &entry.path == path)
-            })
-            .unwrap_or(0);
-        let next = if direction < 0 {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(self.session.worktree.entries.len() - 1)
-        };
-        self.select_worktree(self.session.worktree.entries[next].path.clone(), cx);
+        self.move_worktree_selection_by(super::nav::NavMove::from_direction(direction), cx);
     }
 
     pub(super) fn open_worktree(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1148,23 +1118,7 @@ impl GitWindow {
     }
 
     pub(super) fn move_history_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
-        let entries = self.session.history.visible_rows();
-        if entries.is_empty() {
-            return;
-        }
-        let current = self
-            .session
-            .history
-            .selected
-            .as_ref()
-            .and_then(|id| entries.iter().position(|entry| &entry.entry.id == id))
-            .unwrap_or(0);
-        let next = if direction < 0 {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(entries.len() - 1)
-        };
-        self.select_history_commit(entries[next].entry.id.clone(), cx);
+        self.move_history_selection_by(super::nav::NavMove::from_direction(direction), cx);
     }
 
     pub(super) fn select_history_file(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1222,28 +1176,7 @@ impl GitWindow {
     }
 
     pub(super) fn move_branch_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
-        if self.session.branch.entries.is_empty() {
-            return;
-        }
-        let current = self
-            .session
-            .branch
-            .selected
-            .as_ref()
-            .and_then(|name| {
-                self.session
-                    .branch
-                    .entries
-                    .iter()
-                    .position(|entry| &entry.name == name)
-            })
-            .unwrap_or(0);
-        let next = if direction < 0 {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(self.session.branch.entries.len() - 1)
-        };
-        self.select_branch(self.session.branch.entries[next].name.clone(), cx);
+        self.move_branch_selection_by(super::nav::NavMove::from_direction(direction), cx);
     }
 
     pub(super) fn switch_branch(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1287,28 +1220,7 @@ impl GitWindow {
     }
 
     pub(super) fn move_stash_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
-        if self.session.stash.entries.is_empty() {
-            return;
-        }
-        let current = self
-            .session
-            .stash
-            .selected
-            .as_ref()
-            .and_then(|selector| {
-                self.session
-                    .stash
-                    .entries
-                    .iter()
-                    .position(|entry| &entry.selector == selector)
-            })
-            .unwrap_or(0);
-        let next = if direction < 0 {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(self.session.stash.entries.len() - 1)
-        };
-        self.select_stash(self.session.stash.entries[next].selector.clone(), cx);
+        self.move_stash_selection_by(super::nav::NavMove::from_direction(direction), cx);
     }
 
     pub(super) fn stash_changes(&mut self, cx: &mut Context<Self>) {
@@ -1441,6 +1353,9 @@ impl GitWindow {
         cx: &mut Context<Self>,
     ) {
         let changed = self.session.selected.as_ref() != Some(&key);
+        if !range {
+            self.changes_range_anchor = None;
+        }
         self.session.select(key, additive, range);
         if self.compact_layout {
             self.compact_page = if self.session.selected.is_some() {
@@ -1458,22 +1373,7 @@ impl GitWindow {
     }
 
     pub(super) fn move_selection(&mut self, direction: i8, cx: &mut Context<Self>) {
-        if self.session.changes.is_empty() {
-            return;
-        }
-        let current =
-            selected_index(&self.session.changes, self.session.selected.as_ref()).unwrap_or(0);
-        let next = if direction < 0 {
-            current.saturating_sub(1)
-        } else {
-            (current + 1).min(self.session.changes.len() - 1)
-        };
-        self.select(
-            ChangeKey::from(&self.session.changes[next]),
-            false,
-            false,
-            cx,
-        );
+        self.move_changes_selection_by(super::nav::NavMove::from_direction(direction), false, cx);
     }
 
     pub(super) fn toggle_selected_stage(&mut self, cx: &mut Context<Self>) {
@@ -1513,6 +1413,9 @@ impl GitWindow {
             entry.status,
             crossh_core::git::ChangeStatus::Untracked | crossh_core::git::ChangeStatus::Conflict
         ) {
+            self.session.operation =
+                OperationState::Error(crossh_core::i18n::text("git.hunk_unavailable"));
+            cx.notify();
             return;
         }
         let desired = Some(ChangeKey {
@@ -1549,6 +1452,10 @@ impl GitWindow {
     }
 
     pub(super) fn select_all_changes(&mut self, cx: &mut Context<Self>) {
+        if self.changes_filter_active() {
+            self.select_all_visible_changes(cx);
+            return;
+        }
         let previous = self.session.selected.clone();
         self.session.select_all();
         if previous != self.session.selected {
@@ -1782,6 +1689,10 @@ impl GitWindow {
     }
 
     pub(super) fn back_to_changes(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.is_some() {
+            self.close_context_menu(cx);
+            return;
+        }
         if self.pending_remote_remove.take().is_some() {
             cx.notify();
             return;
@@ -1837,6 +1748,8 @@ pub fn open_git_window(cwd: PathBuf, cx: &mut App) {
                 this.pending_worktree_select = None;
                 this.remote_add_open = false;
                 this.worktree_add_open = false;
+                this.changes_filter.clear();
+                this.changes_range_anchor = None;
             }
             window.activate_window();
             cx.notify();

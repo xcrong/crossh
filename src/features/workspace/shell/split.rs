@@ -151,6 +151,39 @@ pub(crate) fn directional_neighbor(
     best.map(|(pane_id, _, _)| pane_id)
 }
 
+/// 聚焦 pane 路径上指定轴向最内侧（最深）的分屏：键盘调宽只动离焦点最近的那条线。
+fn focused_split_for_resize(
+    layout: &PaneNodeSnapshot,
+    active: PaneId,
+    axis: Axis,
+) -> Option<(SplitId, f32)> {
+    fn search(
+        node: &PaneNodeSnapshot,
+        active: PaneId,
+        axis: Axis,
+    ) -> Option<Option<(SplitId, f32)>> {
+        match node {
+            PaneNodeSnapshot::Leaf(pane) => (pane.id == active).then_some(None),
+            PaneNodeSnapshot::Split {
+                id,
+                axis: node_axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let found = search(first, active, axis).or_else(|| search(second, active, axis))?;
+                // 子树已找到同轴分屏时优先用子树（最内侧），否则用本节点。
+                Some(match found {
+                    Some(split) => Some(split),
+                    None if *node_axis == axis => Some((*id, *ratio)),
+                    None => None,
+                })
+            }
+        }
+    }
+    search(layout, active, axis).flatten()
+}
+
 /// 拆分目标：优先活跃 pane；没有活跃 pane 时回退到首个叶子。
 ///
 /// 分屏动作在已有布局里继续拆分，不折叠其它 pane。
@@ -211,6 +244,65 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.move_split_focus(Direction::Down, cx);
+    }
+
+    pub(crate) fn handle_resize_split_left(
+        &mut self,
+        _: &crate::features::workspace::shell::ResizeSplitLeft,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resize_focused_split(Direction::Left, cx);
+    }
+
+    pub(crate) fn handle_resize_split_right(
+        &mut self,
+        _: &crate::features::workspace::shell::ResizeSplitRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resize_focused_split(Direction::Right, cx);
+    }
+
+    pub(crate) fn handle_resize_split_up(
+        &mut self,
+        _: &crate::features::workspace::shell::ResizeSplitUp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resize_focused_split(Direction::Up, cx);
+    }
+
+    pub(crate) fn handle_resize_split_down(
+        &mut self,
+        _: &crate::features::workspace::shell::ResizeSplitDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resize_focused_split(Direction::Down, cx);
+    }
+
+    /// ⌘⌥Shift+方向键：横向键调 Row、纵向键调 Column 的最内侧分屏，步长 ±0.02。
+    fn resize_focused_split(&mut self, direction: Direction, cx: &mut Context<Self>) {
+        if self.scratch_visible {
+            return;
+        }
+        let Some(tab) = self.workspace.active_tab() else {
+            return;
+        };
+        let Some(active) = tab.active_pane else {
+            return;
+        };
+        let (axis, delta) = match direction {
+            Direction::Left => (Axis::Row, -0.02),
+            Direction::Right => (Axis::Row, 0.02),
+            Direction::Up => (Axis::Column, -0.02),
+            Direction::Down => (Axis::Column, 0.02),
+        };
+        let Some((split_id, ratio)) = focused_split_for_resize(&tab.layout, active, axis) else {
+            return;
+        };
+        self.commit_split_ratio(split_id, ratio + delta, cx);
     }
 
     /// 快捷键与命令面板：始终在活跃 pane 上继续拆分（已有分屏时形成嵌套）。
@@ -415,5 +507,34 @@ mod tests {
         assert_eq!(split_target(&layout, Some(PaneId(3))), Some(PaneId(3)));
         assert_eq!(split_target(&layout, None), Some(PaneId(1)));
         assert_eq!(split_target(&leaf(9), None), Some(PaneId(9)));
+    }
+
+    #[test]
+    fn focused_split_for_resize_picks_innermost_matching_axis() {
+        // pane2 路径：外层 Row(2) → 内层 Row(3)；Row 取最内侧 3，Column 无匹配。
+        let layout = split(
+            2,
+            Axis::Row,
+            0.4,
+            leaf(1),
+            split(3, Axis::Row, 0.6, leaf(2), leaf(3)),
+        );
+        assert_eq!(
+            focused_split_for_resize(&layout, PaneId(2), Axis::Row),
+            Some((SplitId(3), 0.6))
+        );
+        assert_eq!(
+            focused_split_for_resize(&layout, PaneId(2), Axis::Column),
+            None
+        );
+        // pane1 路径只有外层 Row(2)。
+        assert_eq!(
+            focused_split_for_resize(&layout, PaneId(1), Axis::Row),
+            Some((SplitId(2), 0.4))
+        );
+        assert_eq!(
+            focused_split_for_resize(&layout, PaneId(99), Axis::Row),
+            None
+        );
     }
 }

@@ -13,10 +13,14 @@ use crossh_ui_component::{
     list_state_body, pane_operation_error, selectable_row,
 };
 
+use super::nav::NavMove;
 use super::session::OperationState;
 use super::stash::StashListState;
 use super::window::GitWindow;
-use super::{ApplySelectedStash, GIT_STASH_CONTEXT, MoveStashDown, MoveStashUp};
+use super::{
+    ApplySelectedStash, GIT_STASH_CONTEXT, MoveEnd, MoveHome, MovePageDown, MovePageUp,
+    MoveStashDown, MoveStashUp,
+};
 
 impl GitWindow {
     pub(super) fn render_stash_list(
@@ -73,6 +77,18 @@ impl GitWindow {
         }))
         .on_action(cx.listener(|this, _: &MoveStashDown, _window, cx| {
             this.move_stash_selection(1, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageUp, _window, cx| {
+            this.move_stash_selection_by(NavMove::PageUp, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageDown, _window, cx| {
+            this.move_stash_selection_by(NavMove::PageDown, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveHome, _window, cx| {
+            this.move_stash_selection_by(NavMove::Home, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveEnd, _window, cx| {
+            this.move_stash_selection_by(NavMove::End, cx);
         }))
         .on_action(cx.listener(|this, _: &ApplySelectedStash, _window, cx| {
             this.apply_selected_stash(cx);

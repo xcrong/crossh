@@ -6,8 +6,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnimationExt, AnyElement, ClipboardEntry, ClipboardItem, Context, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, transparent_black,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px, transparent_black,
 };
 
 use crossh_core::i18n;
@@ -60,6 +60,16 @@ const SPLIT_HORIZONTAL_SHORTCUT: &str = "Win+D";
 const SPLIT_VERTICAL_SHORTCUT: &str = "⇧⌘D";
 #[cfg(not(target_os = "macos"))]
 const SPLIT_VERTICAL_SHORTCUT: &str = "Shift+Win+D";
+
+/// 平台主修饰键字形（镜像 Note 视图 `primary_shortcut`）：macOS 用 `⌘`，
+/// 其余平台应用级绑定实际走 Ctrl（见 app_menu 的 ctrl 配对），故显示 Ctrl+。
+fn primary_shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
 
 /// 面板可执行的最小命令集（MVP）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,7 +207,7 @@ impl PaletteCommand {
         query.is_empty() || self.match_score(&query).is_some()
     }
 
-    /// 综合得分：标签命中权重最高，其次 id，再次关键词；都没命中返回 `None`。
+    /// 综合得分：标签与关键词同权（+100），其次 id（+40）；都没命中返回 `None`。
     fn match_score(&self, query: &str) -> Option<i32> {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
@@ -208,7 +218,7 @@ impl PaletteCommand {
         let keyword = self
             .keywords
             .iter()
-            .filter_map(|k| fuzzy_match(&query, k).map(|m| m.score + 20))
+            .filter_map(|k| fuzzy_match(&query, k).map(|m| m.score + 100))
             .max();
         [label, id, keyword].into_iter().flatten().max()
     }
@@ -243,7 +253,7 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::Terminal,
             kind: PaletteCommandKind::NewTerminal,
             group: PaletteGroup::Terminal,
-            shortcut: Some("⌘T".into()),
+            shortcut: Some(primary_shortcut("T")),
             keywords: &[],
         },
         PaletteCommand {
@@ -252,7 +262,7 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::FolderOpen,
             kind: PaletteCommandKind::OpenProject,
             group: PaletteGroup::Terminal,
-            shortcut: Some("⌘O".into()),
+            shortcut: Some(primary_shortcut("O")),
             keywords: &[],
         },
         PaletteCommand {
@@ -261,7 +271,7 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::X,
             kind: PaletteCommandKind::CloseActiveTab,
             group: PaletteGroup::Terminal,
-            shortcut: Some("⌘W".into()),
+            shortcut: Some(primary_shortcut("W")),
             keywords: &[],
         },
     ]
@@ -294,7 +304,8 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::Terminal,
             kind: PaletteCommandKind::ToggleScratchTerminal,
             group: PaletteGroup::View,
-            shortcut: None,
+            // 绑定在 main.rs：cmd/ctrl+`（cmd-j 仅 macOS 额外形态，取主形态显示）。
+            shortcut: Some(primary_shortcut("`")),
             keywords: &["scratch"],
         },
         PaletteCommand {
@@ -363,7 +374,7 @@ fn tool_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::Settings,
             kind: PaletteCommandKind::OpenSettings,
             group: PaletteGroup::Tools,
-            shortcut: Some("⌘,".into()),
+            shortcut: Some(primary_shortcut(",")),
             keywords: &["preferences"],
         },
     ]
@@ -377,7 +388,7 @@ fn app_commands() -> Vec<PaletteCommand> {
         icon: icons::IconName::CircleX,
         kind: PaletteCommandKind::QuitApp,
         group: PaletteGroup::App,
-        shortcut: Some("⌘Q".into()),
+        shortcut: Some(primary_shortcut("Q")),
         keywords: &["exit"],
     }]
 }
@@ -392,9 +403,20 @@ impl AppShell {
     }
 
     pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 与其他模态互斥：先关闭 rename/default
-        if self.rename_editor.take().is_some() || self.default_command_editor.take().is_some() {
-            // 已关闭
+        // 与其他浮层互斥：全部走各自的 cancel/hide 路径（编辑器取消而非 take()，
+        // 避免静默丢弃已输入的文本），不叠层打开。
+        self.close_context_menu(cx);
+        if self.scratch_visible {
+            self.hide_scratch_terminal(cx);
+        }
+        if self.link_preview_visible {
+            self.hide_link_preview(cx);
+        }
+        if self.rename_editor.is_some() {
+            self.cancel_rename_tab(cx);
+        }
+        if self.default_command_editor.is_some() {
+            self.cancel_default_command(cx);
         }
         let focus = cx.focus_handle();
         let state = CommandPaletteState::new(focus.clone());
@@ -405,6 +427,8 @@ impl AppShell {
 
     pub(crate) fn close_command_palette(&mut self, cx: &mut Context<Self>) {
         if self.command_palette.take().is_some() {
+            // 关闭后把焦点还给活动终端，否则 Esc/scrim 关面板后键盘无处可去。
+            self.refocus_active_terminal(cx);
             cx.notify();
         }
     }
@@ -518,7 +542,21 @@ impl AppShell {
         let key = ev.keystroke.key.as_str();
         match key {
             "escape" => {
-                self.close_command_palette(cx);
+                // Esc 分级：查询非空先清空，第二次 Esc 才真正关闭面板。
+                let cleared = self.command_palette.as_mut().is_some_and(|p| {
+                    if p.query.value.is_empty() {
+                        false
+                    } else {
+                        p.query.clear();
+                        p.selected = 0;
+                        true
+                    }
+                });
+                if cleared {
+                    cx.notify();
+                } else {
+                    self.close_command_palette(cx);
+                }
                 cx.stop_propagation();
                 return;
             }
@@ -553,9 +591,24 @@ impl AppShell {
                 cx.stop_propagation();
                 return;
             }
+            // Tab 与 ↑/↓ 同义移动选择（焦点仍留在输入框，不做焦点环游）。
+            "tab" => {
+                let delta = if ev.keystroke.modifiers.shift { -1 } else { 1 };
+                if let Some(p) = self.command_palette.as_mut() {
+                    p.move_selection(delta);
+                }
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             _ => {}
         }
 
+        self.handle_palette_text_key(ev, cx);
+    }
+
+    /// 文本编辑尾段（IME/粘贴）：查询变化时选中重置到首项。
+    fn handle_palette_text_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         // 文本编辑（包括 IME）
         let ks = &ev.keystroke;
         let primary = ks.modifiers.control || ks.modifiers.platform;
@@ -756,6 +809,15 @@ fn render_palette_row(
         .when_some(shortcut, |el, shortcut| {
             el.child(keycap(SharedString::from(shortcut)))
         })
+        // hover 同步键盘选中：鼠标行、强调边框与 Enter 目标三者一致。
+        .on_mouse_move(cx.listener(move |this, _ev: &MouseMoveEvent, _window, cx| {
+            if let Some(palette) = this.command_palette.as_mut()
+                && palette.selected != idx
+            {
+                palette.selected = idx;
+                cx.notify();
+            }
+        }))
         .on_click(cx.listener(move |this, _ev, window, cx| {
             // 点击直接执行该项
             if let Some(palette) = this.command_palette.as_mut() {
@@ -969,6 +1031,23 @@ pub(crate) fn render_command_palette(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_shortcut_matches_platform_modifier() {
+        // macOS 显示 ⌘、其余平台显示 Ctrl+（实际 ctrl 绑定）；且面板条目已挂提示。
+        let expected = if cfg!(target_os = "macos") {
+            "⌘T"
+        } else {
+            "Ctrl+T"
+        };
+        assert_eq!(primary_shortcut("T"), expected);
+        let commands = palette_commands();
+        let scratch = commands
+            .iter()
+            .find(|cmd| cmd.kind == PaletteCommandKind::ToggleScratchTerminal)
+            .expect("scratch command");
+        assert!(scratch.shortcut.is_some(), "scratch hint must be present");
+    }
 
     #[test]
     fn palette_exposes_split_and_editor_commands() {

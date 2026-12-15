@@ -7,7 +7,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use gpui::{Context, Task};
+use gpui::{App, Context, PromptButton, PromptLevel, Task, Window};
 use serde::{Deserialize, Serialize};
 
 use crate::app::bootstrap::runtime;
@@ -48,7 +48,59 @@ pub(crate) enum UpdateStatus {
         candidate: UpdateCandidate,
         package: PathBuf,
     },
-    Failed(String),
+    Failed(UpdateFailure),
+}
+
+/// 更新失败的分类：状态只存分类与可选的技术细节，展示时再按当前语言
+/// 解析文案（存成品英文串会让中文 UI 漏出原文，且语言切换后不刷新）。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum UpdateFailure {
+    /// 上次安装结果未带具体原因。
+    Unknown,
+    /// 当前平台不在更新目标之列。
+    Platform,
+    /// 当前版本号不可解析（构建期常量，正常不可达）。
+    Semver,
+    /// tokio 任务本身失败（panic/取消），细节仅供设置页排查。
+    Task(String),
+    /// 尚未下载可安装的更新包就触发了安装。
+    NoPackage,
+    /// `crossh-update` 的错误链原文，仅供设置页排查。
+    Detail(String),
+}
+
+impl UpdateFailure {
+    /// 分类对应的本地化键（不含技术细节）。
+    pub(crate) fn message_key(&self) -> &'static str {
+        match self {
+            Self::Unknown | Self::Detail(_) => "settings.updates_failed_unknown",
+            Self::Platform => "settings.updates_failed_platform",
+            Self::Semver => "settings.updates_failed_semver",
+            Self::Task(_) => "settings.updates_failed_task",
+            Self::NoPackage => "settings.updates_failed_no_package",
+        }
+    }
+
+    /// 技术细节原文（仅 `Task`/`Detail` 携带）。
+    pub(crate) fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Task(detail) | Self::Detail(detail) => Some(detail),
+            Self::Unknown | Self::Platform | Self::Semver | Self::NoPackage => None,
+        }
+    }
+
+    /// 状态栏提示：只给分类文案，不把英文错误链漏进中文 UI。
+    pub(crate) fn summary(&self) -> String {
+        crossh_core::i18n::text(self.message_key())
+    }
+
+    /// 设置页明细行：在分类文案下附技术细节（有的话），方便报障时对照。
+    pub(crate) fn summary_with_detail(&self) -> String {
+        match self.detail().filter(|detail| !detail.is_empty()) {
+            Some(detail) => rust_i18n::t!("settings.updates_failed", error = detail).to_string(),
+            None => self.summary(),
+        }
+    }
 }
 
 pub(crate) struct UpdateController {
@@ -66,7 +118,10 @@ impl UpdateController {
         // 优先展示失败原因，避免立刻被「检查中…」覆盖。
         let (status, startup_check_pending) = match take_update_result() {
             Some(result) if !result.success => (
-                UpdateStatus::Failed(result.error.unwrap_or_else(|| "update failed".to_string())),
+                UpdateStatus::Failed(match result.error {
+                    Some(detail) => UpdateFailure::Detail(detail),
+                    None => UpdateFailure::Unknown,
+                }),
                 false,
             ),
             _ => (UpdateStatus::Idle, settings.check_on_startup),
@@ -116,12 +171,12 @@ impl UpdateController {
             return;
         }
         let Some(target) = UpdateTarget::current() else {
-            self.status = UpdateStatus::Failed("current platform is not supported".into());
+            self.status = UpdateStatus::Failed(UpdateFailure::Platform);
             cx.notify();
             return;
         };
         let Ok(current) = current_version() else {
-            self.status = UpdateStatus::Failed("current version is not valid semver".into());
+            self.status = UpdateStatus::Failed(UpdateFailure::Semver);
             cx.notify();
             return;
         };
@@ -141,8 +196,8 @@ impl UpdateController {
                 .await;
             let result = match result {
                 Ok(Ok(candidate)) => Ok(candidate),
-                Ok(Err(error)) => Err(error.describe()),
-                Err(error) => Err(format!("update task failed: {error}")),
+                Ok(Err(error)) => Err(UpdateFailure::Detail(error.describe())),
+                Err(error) => Err(UpdateFailure::Task(error.to_string())),
             };
             let _ = weak.update(cx, |this, cx| {
                 this.task = None;
@@ -213,8 +268,8 @@ impl UpdateController {
             }
             let result = match join.await {
                 Ok(Ok(package)) => Ok(package),
-                Ok(Err(error)) => Err(error.describe()),
-                Err(error) => Err(format!("download task failed: {error}")),
+                Ok(Err(error)) => Err(UpdateFailure::Detail(error.describe())),
+                Err(error) => Err(UpdateFailure::Task(error.to_string())),
             };
             let _ = weak.update(cx, |this, cx| {
                 this.task = None;
@@ -228,11 +283,12 @@ impl UpdateController {
         self.task = Some(task);
     }
 
-    pub(crate) fn install(&mut self) -> Result<(), String> {
+    pub(crate) fn install(&mut self) -> Result<(), UpdateFailure> {
         let UpdateStatus::Ready { candidate, package } = &self.status else {
-            return Err("no downloaded update is ready".into());
+            return Err(UpdateFailure::NoPackage);
         };
-        spawn_updater(package, candidate.artifact.format).map_err(|error| error.to_string())?;
+        spawn_updater(package, candidate.artifact.format)
+            .map_err(|error| UpdateFailure::Detail(error.to_string()))?;
         log::info!(
             "starting updater for Crossh {} from {}",
             candidate.version,
@@ -241,9 +297,25 @@ impl UpdateController {
         Ok(())
     }
 
-    pub(crate) fn set_failed(&mut self, error: String) {
+    pub(crate) fn set_failed(&mut self, error: UpdateFailure) {
         self.status = UpdateStatus::Failed(error);
     }
+}
+
+/// 安装更新确认框：安装即退出应用，与标签关闭确认共用同一个原生 prompt。
+pub(crate) fn prompt_install_update(window: &mut Window, cx: &mut App) -> Task<Result<usize, ()>> {
+    let answers = [
+        PromptButton::ok(crossh_core::i18n::text("update_install.confirm")),
+        PromptButton::cancel(crossh_core::i18n::text("update_install.cancel")),
+    ];
+    let title = crossh_core::i18n::text("update_install.title");
+    let message = crossh_core::i18n::text("update_install.message");
+    let answer = window.prompt(PromptLevel::Warning, &title, Some(&message), &answers, cx);
+    // prompt 的 receiver 类型属 futures、gpui 未再导出：包一层 Task 让调用方只 await 结果。
+    cx.spawn(async move |_cx| match answer.await {
+        Ok(index) => Ok(index),
+        Err(_) => Err(()),
+    })
 }
 
 /// 用户主动发起的更新动作：异步结果落地后补一次提示。
@@ -295,7 +367,9 @@ mod tests {
 
     use semver::Version;
 
-    use super::{UpdateCandidate, UpdateNotice, UpdateNoticeKind, UpdateStatus, UpdateTarget};
+    use super::{
+        UpdateCandidate, UpdateFailure, UpdateNotice, UpdateNoticeKind, UpdateStatus, UpdateTarget,
+    };
     use crossh_update::{ArtifactFormat, UpdateArtifact};
 
     fn candidate() -> UpdateCandidate {
@@ -371,11 +445,54 @@ mod tests {
         assert_eq!(notice.resolve(&UpdateStatus::UpToDate), None);
 
         notice.request(UpdateNoticeKind::UpToDate);
-        assert_eq!(notice.resolve(&UpdateStatus::Failed("boom".into())), None);
+        assert_eq!(
+            notice.resolve(&UpdateStatus::Failed(UpdateFailure::Unknown)),
+            None
+        );
         assert_eq!(notice.resolve(&UpdateStatus::UpToDate), None);
 
         notice.request(UpdateNoticeKind::Downloaded);
-        assert_eq!(notice.resolve(&UpdateStatus::Failed("boom".into())), None);
+        assert_eq!(
+            notice.resolve(&UpdateStatus::Failed(UpdateFailure::Unknown)),
+            None
+        );
+    }
+
+    #[test]
+    fn failure_categories_map_to_keys_and_keep_detail_for_settings() {
+        // 每个分类的键唯一（Detail 与 Unknown 同走通用键，细节只进设置页）。
+        assert_eq!(
+            UpdateFailure::Unknown.message_key(),
+            "settings.updates_failed_unknown"
+        );
+        assert_eq!(
+            UpdateFailure::Platform.message_key(),
+            "settings.updates_failed_platform"
+        );
+        assert_eq!(
+            UpdateFailure::Semver.message_key(),
+            "settings.updates_failed_semver"
+        );
+        assert_eq!(
+            UpdateFailure::Task("x".into()).message_key(),
+            "settings.updates_failed_task"
+        );
+        assert_eq!(
+            UpdateFailure::NoPackage.message_key(),
+            "settings.updates_failed_no_package"
+        );
+        assert_eq!(
+            UpdateFailure::Detail("x".into()).message_key(),
+            "settings.updates_failed_unknown"
+        );
+        assert_eq!(UpdateFailure::Platform.detail(), None);
+        assert_eq!(UpdateFailure::Task("boom".into()).detail(), Some("boom"));
+        assert!(
+            UpdateFailure::Detail("boom".into())
+                .summary_with_detail()
+                .contains("boom")
+        );
+        assert!(!UpdateFailure::Unknown.summary_with_detail().is_empty());
     }
 
     #[test]

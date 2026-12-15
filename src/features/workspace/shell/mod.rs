@@ -86,6 +86,10 @@ actions!(
         FocusSplitRight,
         FocusSplitUp,
         FocusSplitDown,
+        ResizeSplitLeft,
+        ResizeSplitRight,
+        ResizeSplitUp,
+        ResizeSplitDown,
     ]
 );
 
@@ -114,12 +118,31 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-8", SwitchToTab8, Some("AppShell")),
         KeyBinding::new("cmd-9", SwitchToTab9, Some("AppShell")),
         KeyBinding::new("ctrl-9", SwitchToTab9, Some("AppShell")),
+        // 与标签绑定同走 cmd/ctrl 双绑：非 mac 平台无 cmd 键，ctrl-b 为唯一可用形态。
+        KeyBinding::new("cmd-b", crate::ToggleHostSidebar, Some("AppShell")),
+        KeyBinding::new("ctrl-b", crate::ToggleHostSidebar, Some("AppShell")),
         KeyBinding::new("cmd-d", SplitTerminalHorizontal, Some("AppShell")),
+        // ctrl-d 不配对：终端里 Ctrl+D 是 EOF，绑分屏会吞掉 shell 的退出语义；
+        // ctrl-shift-d 与 ctrl-alt 系无终端冲突且是 Super 的可用替代（cmd 在
+        // 非 mac 平台即 Super，常被系统拦截）。
         KeyBinding::new("cmd-shift-d", SplitTerminalVertical, Some("AppShell")),
+        KeyBinding::new("ctrl-shift-d", SplitTerminalVertical, Some("AppShell")),
         KeyBinding::new("cmd-alt-left", FocusSplitLeft, Some("AppShell")),
+        KeyBinding::new("ctrl-alt-left", FocusSplitLeft, Some("AppShell")),
         KeyBinding::new("cmd-alt-right", FocusSplitRight, Some("AppShell")),
+        KeyBinding::new("ctrl-alt-right", FocusSplitRight, Some("AppShell")),
         KeyBinding::new("cmd-alt-up", FocusSplitUp, Some("AppShell")),
+        KeyBinding::new("ctrl-alt-up", FocusSplitUp, Some("AppShell")),
         KeyBinding::new("cmd-alt-down", FocusSplitDown, Some("AppShell")),
+        KeyBinding::new("ctrl-alt-down", FocusSplitDown, Some("AppShell")),
+        KeyBinding::new("cmd-alt-shift-left", ResizeSplitLeft, Some("AppShell")),
+        KeyBinding::new("ctrl-alt-shift-left", ResizeSplitLeft, Some("AppShell")),
+        KeyBinding::new("cmd-alt-shift-right", ResizeSplitRight, Some("AppShell")),
+        KeyBinding::new("ctrl-alt-shift-right", ResizeSplitRight, Some("AppShell")),
+        KeyBinding::new("cmd-alt-shift-up", ResizeSplitUp, Some("AppShell")),
+        KeyBinding::new("ctrl-alt-shift-up", ResizeSplitUp, Some("AppShell")),
+        KeyBinding::new("cmd-alt-shift-down", ResizeSplitDown, Some("AppShell")),
+        KeyBinding::new("ctrl-alt-shift-down", ResizeSplitDown, Some("AppShell")),
     ]);
 }
 
@@ -138,6 +161,32 @@ pub(crate) fn should_refresh_availability(
     now: std::time::Instant,
 ) -> bool {
     last.is_none_or(|last| now.duration_since(last) >= AVAILABILITY_REFRESH_THROTTLE)
+}
+
+/// 侧栏展开时主区至少保留的宽度：最小窗口（700px，见 `open_main_window`）下，
+/// 360px 的侧栏上限会把主区压到 340px——不足双分屏最小宽度（160×2+手柄，
+/// 见 `view.rs` 的 `terminal_split_available`），故取 360（双分屏下限 + 余量）。
+const SIDEBAR_MAIN_MIN_WIDTH: f32 = 360.;
+
+/// 视口约束后的侧栏最大宽度：保证主区不低于 [`SIDEBAR_MAIN_MIN_WIDTH`]；
+/// 视口极小时无法两全时保侧栏最小宽度（216）不破其下限契约。
+pub(crate) fn effective_sidebar_max_width(viewport_width: f32) -> f32 {
+    crossh_ui_component::clamp_panel_width(
+        viewport_width - SIDEBAR_MAIN_MIN_WIDTH,
+        theme::SIDEBAR_MIN_WIDTH,
+        theme::SIDEBAR_MAX_WIDTH,
+    )
+}
+
+/// 实际生效的侧栏宽度：先按 216–360 钳制存储值，再按视口上限收紧。
+/// 存储值（拖拽结果）不回写，放大窗口后自动恢复。
+pub(crate) fn effective_sidebar_width(stored: f32, viewport_width: f32) -> f32 {
+    let clamped = crossh_ui_component::clamp_panel_width(
+        stored,
+        theme::SIDEBAR_MIN_WIDTH,
+        theme::SIDEBAR_MAX_WIDTH,
+    );
+    clamped.min(effective_sidebar_max_width(viewport_width))
 }
 
 /// 状态栏 Git 同步操作的一次进行/错误状态；按 pane 独立记录。
@@ -171,6 +220,7 @@ pub struct AppShell {
     pub(crate) sidebar_width: Rc<Cell<f32>>,
     pub(crate) sidebar_dragging: Rc<Cell<bool>>,
     pub(crate) sidebar_scroll: gpui::ScrollHandle,
+    pub(crate) sidebar_rail_scroll: gpui::ScrollHandle,
     pub(crate) tab_scroll: gpui::ScrollHandle,
     pub(crate) rename_editor: Option<RenameEditor>,
     pub(crate) default_command_editor: Option<DefaultCommandEditor>,
@@ -194,6 +244,12 @@ pub struct AppShell {
     pub(crate) link_preview_visible: bool,
     shutdown_in_progress: bool,
     pub(crate) tab_close_confirmation_open: bool,
+    /// 安装更新确认框是否已打开（防重复弹）。
+    pub(crate) update_install_confirmation_open: bool,
+    /// 上次设置落盘是否失败：失败连发只弹一次 Error，成功后复位。
+    settings_save_failed: bool,
+    /// 本会话已提示过「有新版本」的版本号，按版本去重。
+    update_available_notified: Option<String>,
     /// 工作区订阅连接（attach + mutate）。
     pub(crate) workspace_connection: Option<Arc<WorkspaceConnection>>,
     _workspace_connection_task: Option<Task<()>>,
@@ -202,6 +258,10 @@ pub struct AppShell {
     _activation_subscription: Option<Subscription>,
     /// 聚焦刷新的上次发送时刻：2s 内重复聚焦合并，消除 `is_dir` stat 风暴。
     last_availability_refresh: Option<std::time::Instant>,
+    /// 空状态「显示全部」展开位；只影响最近项目列表的渲染上限。
+    pub(crate) empty_state_show_all: bool,
+    /// 连接重试即时唤醒位：重连等待轮询此位，置位即跳出 2s 等待立刻再连。
+    pub(crate) workspace_retry_requested: Rc<Cell<bool>>,
 }
 
 impl AppShell {
@@ -241,6 +301,7 @@ impl AppShell {
                 sidebar_width: Rc::new(Cell::new(theme::SIDEBAR_WIDTH)),
                 sidebar_dragging: Rc::new(Cell::new(false)),
                 sidebar_scroll: gpui::ScrollHandle::new(),
+                sidebar_rail_scroll: gpui::ScrollHandle::new(),
                 tab_scroll: gpui::ScrollHandle::new(),
                 rename_editor: None,
                 default_command_editor: None,
@@ -263,11 +324,16 @@ impl AppShell {
                 link_preview_visible: false,
                 shutdown_in_progress: false,
                 tab_close_confirmation_open: false,
+                update_install_confirmation_open: false,
+                settings_save_failed: false,
+                update_available_notified: None,
                 workspace_connection: None,
                 _workspace_connection_task: None,
                 workspace_ready: false,
                 _activation_subscription: None,
                 last_availability_refresh: None,
+                empty_state_show_all: false,
+                workspace_retry_requested: Rc::new(Cell::new(false)),
             }
         });
         updates.update(cx, |updates, cx| updates.start_startup_check(cx));
@@ -345,6 +411,11 @@ impl AppShell {
             ShellMenuAction::RetryPaneSession(pane_id) => {
                 self.ensure_pane_session(PaneId(pane_id), cx);
             }
+            ShellMenuAction::AcknowledgeProgramStatus(pane_ids) => {
+                for pane_id in pane_ids {
+                    self.acknowledge_pane_program_status(PaneId(pane_id), cx);
+                }
+            }
             ShellMenuAction::CopyText(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
@@ -366,11 +437,15 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 菜单打开时只响应 Escape（其余键被菜单模态拦截）。
+        // Esc 优先级（自上而下）：上下文菜单 > 命令面板（先清查询再关，
+        // 见 handle_command_palette_key）> 模态编辑器（各自处理）> 链接预览
+        // > scratch 终端。任一浮层打开时吞掉全部按键，不让字符漏进背后的终端；
+        // 动作绑定（Cmd+Q 等）在元素监听之前派发，不受 stop_propagation 影响。
         if self.context_menu.is_some() {
             if ev.keystroke.key == "escape" {
                 self.close_context_menu(cx);
             }
+            cx.stop_propagation();
             return;
         }
         if self.command_palette.is_some() {
@@ -379,6 +454,7 @@ impl AppShell {
             return;
         }
         if self.rename_editor.is_some() || self.default_command_editor.is_some() {
+            cx.stop_propagation();
             return;
         }
         if self.link_preview_visible && ev.keystroke.key == "escape" {
@@ -951,7 +1027,7 @@ impl AppShell {
 
     /// 只写设置全局状态与磁盘，不重放终端设置。首次 attach 前不写，避免抢在
     /// daemon 迁移旧设置之前重写文件。
-    pub(crate) fn persist_settings(&self) {
+    pub(crate) fn persist_settings(&mut self, cx: &mut Context<Self>) {
         if !self.workspace_ready {
             return;
         }
@@ -961,8 +1037,23 @@ impl AppShell {
             updates: self.update_settings.clone(),
             workspace: self.workspace_settings.clone(),
         };
-        if let Err(error) = settings::save(&snapshot) {
-            log::warn!("failed to save settings: {error}");
+        match settings::save(&snapshot) {
+            Ok(()) => self.settings_save_failed = false,
+            Err(error) => {
+                log::warn!("failed to save settings: {error}");
+                // 即时生效的设置落盘失败时 UI 会显示新值、重启后回退：必须让用户看见。
+                // 连续失败只弹一次，后续每次改动都弹会刷屏。
+                if !self.settings_save_failed {
+                    self.settings_save_failed = true;
+                    self.show_toast(
+                        ToastNotice::new(
+                            i18n::text("toast.settings_save_failed"),
+                            ToastTone::Error,
+                        ),
+                        cx,
+                    );
+                }
+            }
         }
     }
 
@@ -1165,5 +1256,59 @@ mod availability_tests {
             Some(base),
             base + AVAILABILITY_REFRESH_THROTTLE + Duration::from_millis(1)
         ));
+    }
+}
+
+#[cfg(test)]
+mod sidebar_width_tests {
+    use super::*;
+
+    #[test]
+    fn effective_sidebar_width_respects_viewport_at_minimum_window() {
+        // 最小窗口 700px：存储上限 360 必须收紧到 340，主区保住 360。
+        assert_eq!(
+            effective_sidebar_max_width(700.),
+            700. - SIDEBAR_MAIN_MIN_WIDTH
+        );
+        assert_eq!(
+            effective_sidebar_width(theme::SIDEBAR_MAX_WIDTH, 700.),
+            340.
+        );
+        assert_eq!(
+            700. - effective_sidebar_width(theme::SIDEBAR_MAX_WIDTH, 700.),
+            SIDEBAR_MAIN_MIN_WIDTH
+        );
+        // 存储值在上限内且窗口足够宽时不收紧（标准窗口行为不变）。
+        assert_eq!(effective_sidebar_width(300., 1400.), 300.);
+        assert_eq!(
+            effective_sidebar_width(theme::SIDEBAR_MAX_WIDTH, 1400.),
+            360.
+        );
+        // 恰在断点：视口 = 上限 + 主区最小值时恰好放行上限。
+        assert_eq!(
+            effective_sidebar_width(
+                theme::SIDEBAR_MAX_WIDTH,
+                theme::SIDEBAR_MAX_WIDTH + SIDEBAR_MAIN_MIN_WIDTH
+            ),
+            theme::SIDEBAR_MAX_WIDTH
+        );
+    }
+
+    #[test]
+    fn effective_sidebar_width_keeps_minimum_and_clamps_stored() {
+        // 存储下限仍生效；极窄视口保 216 下限不破契约；NaN 回落下限。
+        assert_eq!(effective_sidebar_width(0., 1400.), theme::SIDEBAR_MIN_WIDTH);
+        assert_eq!(
+            effective_sidebar_width(360., 400.),
+            theme::SIDEBAR_MIN_WIDTH
+        );
+        assert_eq!(
+            effective_sidebar_width(f32::NAN, 1400.),
+            theme::SIDEBAR_MIN_WIDTH
+        );
+        assert_eq!(
+            effective_sidebar_width(500., 1400.),
+            theme::SIDEBAR_MAX_WIDTH
+        );
     }
 }

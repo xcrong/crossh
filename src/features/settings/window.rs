@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use crate::features::settings::{self, SettingsSnapshot};
-use crate::features::updates::{UpdateController, UpdateStatus};
+use crate::features::updates::{UpdateController, UpdateStatus, prompt_install_update};
 use crate::features::workspace::AppShell;
 use crossh_core::editor_launcher;
 use crossh_core::i18n::{self, LanguagePreference};
@@ -70,6 +70,8 @@ pub struct SettingsWindow {
     /// 外部编辑器下拉：是否展开（受控）
     editor_select_open: bool,
     compact_layout: bool,
+    /// 安装更新确认框是否已打开（防重复弹）。
+    update_install_confirmation_open: bool,
 }
 
 impl SettingsWindow {
@@ -88,6 +90,7 @@ impl SettingsWindow {
             _updates_subscription: updates_subscription,
             editor_select_open: false,
             compact_layout: false,
+            update_install_confirmation_open: false,
         }
     }
 
@@ -112,6 +115,34 @@ impl SettingsWindow {
         update: impl FnOnce(&mut AppShell, &mut Context<AppShell>),
     ) {
         let _ = self.shell.update(cx, update);
+    }
+
+    /// 布尔设置行控件：内层 ToggleSwitch 以提交值 `on` 写入，外层命中区以
+    /// 渲染时的 `!on` 写入；内层先 stop_propagation，避免点一次翻转两次。
+    fn settings_toggle(
+        &self,
+        id: &'static str,
+        hit_id: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+        set: fn(&mut AppShell, bool, &mut Context<AppShell>),
+    ) -> AnyElement {
+        let entity = cx.entity();
+        let inner = ToggleSwitch::new(id)
+            .on(on)
+            .on_toggle(move |value, _ev, _window, cx| {
+                cx.stop_propagation();
+                entity.update(cx, |this, cx| {
+                    this.write_to_shell(cx, |shell, cx| set(shell, value, cx));
+                });
+            });
+        toggle_hit_area(
+            hit_id,
+            inner,
+            cx.listener(move |this, _ev, _window, cx| {
+                this.write_to_shell(cx, |shell, cx| set(shell, !on, cx));
+            }),
+        )
     }
 
     fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
@@ -158,7 +189,54 @@ impl SettingsWindow {
                 languages.into_any_element(),
                 compact_layout,
             ))
+            .child(responsive_settings_row(
+                i18n::text("settings.show_host_sidebar"),
+                i18n::text("settings.show_host_sidebar_description"),
+                self.settings_toggle(
+                    "settings-general-host-sidebar-toggle",
+                    "settings-general-host-sidebar-toggle-hit",
+                    settings.workspace.show_host_sidebar,
+                    cx,
+                    AppShell::set_host_sidebar,
+                ),
+                compact_layout,
+            ))
+            .child(responsive_settings_row(
+                i18n::text("settings.focus_follows_mouse"),
+                i18n::text("settings.focus_follows_mouse_description"),
+                self.settings_toggle(
+                    "settings-general-focus-follows-mouse-toggle",
+                    "settings-general-focus-follows-mouse-toggle-hit",
+                    settings.workspace.focus_follows_mouse,
+                    cx,
+                    AppShell::set_focus_follows_mouse,
+                ),
+                compact_layout,
+            ))
+            .child(responsive_settings_row(
+                i18n::text("settings.reduce_motion"),
+                i18n::text("settings.reduce_motion_description"),
+                self.settings_toggle(
+                    "settings-general-reduce-motion-toggle",
+                    "settings-general-reduce-motion-toggle-hit",
+                    settings.workspace.reduce_motion,
+                    cx,
+                    AppShell::set_reduce_motion,
+                ),
+                compact_layout,
+            ))
             .child(self.render_editor_settings_rows(settings, cx))
+            .child(responsive_settings_row(
+                i18n::text("settings.restore_general_defaults"),
+                i18n::text("settings.restore_general_defaults_description"),
+                restore_defaults_button(
+                    "settings-general-restore-defaults",
+                    "settings.restore_general_defaults",
+                    cx,
+                    AppShell::reset_general_settings,
+                ),
+                compact_layout,
+            ))
             .into_any_element()
     }
 
@@ -221,6 +299,7 @@ impl SettingsWindow {
                 this.editor_select_open = !this.editor_select_open;
                 cx.notify();
             }))
+            // on_select 只在提交（点击/Enter）时触发：方向键只移动高亮，不写设置。
             .on_select(move |idx, _window, cx| {
                 entity.update(cx, |this, cx| {
                     this.editor_select_open = false;
@@ -334,6 +413,29 @@ impl SettingsWindow {
                 i18n::text("settings.scrollback"),
                 i18n::text("settings.scrollback_description"),
                 scrollback.into_any_element(),
+                compact_layout,
+            ))
+            .child(responsive_settings_row(
+                i18n::text("settings.timestamps"),
+                i18n::text("settings.timestamps_description"),
+                self.settings_toggle(
+                    "settings-terminal-timestamps-toggle",
+                    "settings-terminal-timestamps-toggle-hit",
+                    settings.terminal.show_timestamps,
+                    cx,
+                    AppShell::set_timestamps,
+                ),
+                compact_layout,
+            ))
+            .child(responsive_settings_row(
+                i18n::text("settings.restore_terminal_defaults"),
+                i18n::text("settings.restore_terminal_defaults_description"),
+                restore_defaults_button(
+                    "settings-terminal-restore-defaults",
+                    "settings.restore_terminal_defaults",
+                    cx,
+                    AppShell::reset_terminal_settings,
+                ),
                 compact_layout,
             ))
             .into_any_element()
@@ -452,7 +554,26 @@ impl SettingsWindow {
         content.into_any_element()
     }
 
-    fn install_update(&mut self, cx: &mut Context<Self>) {
+    /// 安装前确认：安装即退出应用，一次误点不该直接终止所有会话。
+    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_install_confirmation_open {
+            return;
+        }
+        self.update_install_confirmation_open = true;
+        let answer = prompt_install_update(window, cx);
+        cx.spawn(async move |this, cx| {
+            let confirmed = answer.await == Ok(0);
+            let _ = this.update(cx, |this, cx| {
+                this.update_install_confirmation_open = false;
+                if confirmed {
+                    this.install_update_now(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn install_update_now(&mut self, cx: &mut Context<Self>) {
         match self.updates.update(cx, |updates, _cx| updates.install()) {
             Ok(()) => self.write_to_shell(cx, |shell, cx| shell.quit_for_update(cx)),
             Err(error) => {
@@ -600,6 +721,23 @@ fn settings_choice(
         .into_any_element()
 }
 
+/// 「恢复默认」按钮：点击经主窗口对应 reset 方法写默认值并落盘（不触碰其他节）。
+fn restore_defaults_button(
+    id: &'static str,
+    label_key: &'static str,
+    cx: &mut Context<SettingsWindow>,
+    reset: fn(&mut AppShell, &mut Context<AppShell>),
+) -> AnyElement {
+    Button::new(id)
+        .variant(ButtonVariant::Secondary)
+        .size(ButtonSize::Medium)
+        .label(i18n::text(label_key))
+        .on_click(cx.listener(move |this, _ev, _window, cx| {
+            this.write_to_shell(cx, reset);
+        }))
+        .into_any_element()
+}
+
 fn settings_heading(key: &str) -> AnyElement {
     div()
         .pb_3()
@@ -719,7 +857,7 @@ fn render_update_ready_row(
         ButtonVariant::Primary,
         false,
         i18n::text("settings.updates_install"),
-        cx.listener(|this, _ev, _window, cx| this.install_update(cx)),
+        cx.listener(|this, _ev, window, cx| this.install_update(window, cx)),
     );
     responsive_settings_row(
         rust_i18n::t!(
@@ -916,10 +1054,7 @@ fn update_status_presentation(status: &UpdateStatus) -> (String, gpui::Rgba) {
             .to_string(),
             theme::accent(),
         ),
-        UpdateStatus::Failed(error) => (
-            rust_i18n::t!("settings.updates_failed", error = error).to_string(),
-            theme::danger(),
-        ),
+        UpdateStatus::Failed(error) => (error.summary_with_detail(), theme::danger()),
     }
 }
 

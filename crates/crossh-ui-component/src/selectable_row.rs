@@ -1,4 +1,7 @@
-use gpui::{Div, InteractiveElement, Pixels, SharedString, Stateful, Styled, div};
+use gpui::{
+    Div, InteractiveElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    div,
+};
 
 use crate::theme;
 
@@ -32,9 +35,16 @@ pub fn selectable_row(
         // 选中行 hover 保持 accent_soft：GPUI 只允许一个 hover 样式，不能叠加。
         .hover(move |style| {
             if selected {
-                style.bg(theme::accent_soft())
+                style.bg(gpui::Hsla::from(theme::accent_soft()))
             } else {
-                style.bg(theme::raised())
+                style.bg(theme::hover_layer())
+            }
+        })
+        .active(move |style| {
+            if selected {
+                style.bg(gpui::Hsla::from(theme::accent_soft()))
+            } else {
+                style.bg(theme::active_layer())
             }
         })
 }

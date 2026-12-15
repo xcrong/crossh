@@ -35,7 +35,8 @@ pub(crate) fn program_status_dot_color(status: &Option<ProgramStatus>) -> Option
     match status.as_ref().map(|s| s.state) {
         Some(ProgramState::Working) => Some(theme::accent()),
         Some(ProgramState::Blocked) => Some(theme::warning()),
-        Some(ProgramState::Done) => Some(theme::accent()),
+        // Done 与 Working 同为 accent 时不可分辨，改用新增绿与 mint 区分。
+        Some(ProgramState::Done) => Some(theme::diff_add_fg()),
         Some(ProgramState::Error) => Some(theme::danger()),
         Some(ProgramState::Idle) | None => None,
     }
@@ -281,7 +282,11 @@ mod tests {
         );
         assert_eq!(
             program_status_dot_color(&status(ProgramState::Done, None)),
-            Some(theme::accent())
+            Some(theme::diff_add_fg())
+        );
+        assert_ne!(
+            program_status_dot_color(&status(ProgramState::Working, None)),
+            program_status_dot_color(&status(ProgramState::Done, None))
         );
         assert_eq!(
             program_status_dot_color(&status(ProgramState::Error, None)),
@@ -342,7 +347,26 @@ mod tests {
         assert!(card.contains("Approve rollout"), "{card}");
         assert!(card.contains("Deploy v2"), "{card}");
         assert!(card.contains("40%"), "{card}");
+        // kind/状态标签本身必须有文案（hover 卡经它们渲染，空标签会静默丢字段）。
+        assert!(!program_kind_label(ProgramKind::Permission).is_empty());
+        assert!(!program_state_label(ProgramState::Blocked).is_empty());
     }
+
+    /// 设置页新增键的双语守卫清单（拆为常量：内联入测试函数会超出 100 行上限）。
+    const SETTINGS_BILINGUAL_KEYS: &[&str] = &[
+        "settings.show_host_sidebar",
+        "settings.show_host_sidebar_description",
+        "settings.focus_follows_mouse",
+        "settings.focus_follows_mouse_description",
+        "settings.reduce_motion",
+        "settings.reduce_motion_description",
+        "settings.restore_general_defaults",
+        "settings.restore_general_defaults_description",
+        "settings.restore_terminal_defaults",
+        "settings.restore_terminal_defaults_description",
+        "settings.timestamps",
+        "settings.timestamps_description",
+    ];
 
     #[test]
     fn i18n_keys_bilingual() {
@@ -371,6 +395,17 @@ mod tests {
                 "tooltip.update_downloading",
                 "tooltip.update_restart",
                 "toast.update_downloaded",
+                "toast.settings_save_failed",
+                "update_install.title",
+                "update_install.message",
+                "update_install.confirm",
+                "update_install.cancel",
+                "settings.updates_failed_unknown",
+                "settings.updates_failed_platform",
+                "settings.updates_failed_semver",
+                "settings.updates_failed_task",
+                "settings.updates_failed_no_package",
+                "app_menu.command_palette",
                 "palette.split_horizontal",
                 "palette.split_vertical",
                 "palette.open_in_editor",
@@ -389,6 +424,9 @@ mod tests {
                 "palette.group.app",
                 "sidebar.projects",
                 "sidebar.project_meta",
+                "sidebar.collapse_sidebar",
+                "sidebar.expand_sidebar",
+                "sidebar.unread",
                 "system_monitor.title",
                 "system_monitor.local",
                 "system_monitor.cpu",
@@ -402,21 +440,102 @@ mod tests {
                 "system_monitor.up",
                 "system_monitor.used_free",
                 "quit.menu",
+                "empty_state.hint",
+                "empty_state.new_terminal_here",
+                "empty_state.show_all",
+                "system_monitor.close",
+                "workspace.connection_connected",
+                "workspace.connection_closed",
+                "workspace.retry_now",
+                "terminal.jump_latest",
                 "link_preview.reload",
                 "link_preview.stop",
-            ] {
+                "git.hunk_unavailable",
+                "git.commit_blocker_no_staged",
+                "git.commit_blocker_empty_message",
+                "git.changes_filter",
+                "git.changes_no_matches",
+                "note.action.retry",
+                "note.action.pin",
+                "note.action.unpin",
+                "note.action.toggle_list",
+            ]
+            .iter()
+            .copied()
+            .chain(SETTINGS_BILINGUAL_KEYS.iter().copied())
+            {
                 let text = rust_i18n::t!(key, locale = locale).to_string();
                 assert_ne!(text, key, "locales/ 缺少键 {key}（{locale}）");
                 assert!(!text.is_empty(), "{key} {locale} empty");
             }
         }
+    }
+
+    /// 极简缩进键收集器（仅供本测试）：`locales/*.yml` 是纯嵌套映射、无列表与
+    /// 块标量，按行首缩进维护键栈即可把键拍平；不为此引入 yaml 依赖。
+    fn flattened_yaml_keys(source: &str) -> std::collections::BTreeSet<String> {
+        let mut keys = std::collections::BTreeSet::new();
+        let mut stack: Vec<(usize, &str)> = Vec::new();
+        for line in source.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - trimmed.len();
+            let Some((key, _)) = trimmed.split_once(':') else {
+                continue;
+            };
+            let key = key.trim();
+            if key.is_empty()
+                || !key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                continue;
+            }
+            while stack.last().is_some_and(|(level, _)| *level >= indent) {
+                stack.pop();
+            }
+            stack.push((indent, key));
+            keys.insert(
+                stack
+                    .iter()
+                    .map(|(_, part)| *part)
+                    .collect::<Vec<_>>()
+                    .join("."),
+            );
+        }
+        keys
+    }
+
+    #[test]
+    fn i18n_locale_files_have_identical_key_sets() {
+        // 解析器自检：嵌套、回退缩进、注释/空行。
+        let sample = flattened_yaml_keys("a:\n  b: 1\n  c:\n    d: x\n# comment\n\ne: 2\n");
+        assert!(sample.contains("a.b") && sample.contains("a.c.d") && sample.contains("e"));
+        assert!(!sample.contains("a.c.d.x"));
+
+        // 两份 locale 的拍平键集必须完全一致：单边新增键在合并时立刻红，
+        // 不依赖上面手维护的键数组（数组只锁「被消费的键存在」，这里锁全集对齐）。
+        let root = env!("CARGO_MANIFEST_DIR");
+        let en = std::fs::read_to_string(format!("{root}/locales/en.yml"))
+            .expect("locales/en.yml must be readable from the package root");
+        let zh = std::fs::read_to_string(format!("{root}/locales/zh-CN.yml"))
+            .expect("locales/zh-CN.yml must be readable from the package root");
+        let en_keys = flattened_yaml_keys(&en);
+        let zh_keys = flattened_yaml_keys(&zh);
+        assert!(!en_keys.is_empty() && !zh_keys.is_empty());
+        let only_en: Vec<_> = en_keys.difference(&zh_keys).collect();
+        let only_zh: Vec<_> = zh_keys.difference(&en_keys).collect();
+        assert!(
+            only_en.is_empty() && only_zh.is_empty(),
+            "locale key drift: only in en: {only_en:?}; only in zh-CN: {only_zh:?}"
+        );
+        // 两份 locale 必须真有不同文案（键对齐但值全抄同一语言也算漂移）。
         assert_ne!(
             rust_i18n::t!("tab.status.working", locale = "en").to_string(),
             rust_i18n::t!("tab.status.working", locale = "zh-CN").to_string()
         );
-        // kind 标签中英齐备
-        assert!(!program_kind_label(ProgramKind::Permission).is_empty());
-        assert!(!program_state_label(ProgramState::Blocked).is_empty());
     }
 
     #[test]

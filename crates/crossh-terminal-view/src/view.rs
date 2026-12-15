@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, ClipboardEntry, Context, Div, Entity, EntityId,
     EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, SystemNotification, SystemNotificationResponse, Task, Window, div, point, px,
-    size,
+    MouseButton, ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Subscription, SystemNotification, SystemNotificationResponse, Task, Window, div, point,
+    px, size,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -607,7 +607,19 @@ impl TerminalView {
     }
 
     fn copy(&mut self, _: &zed_terminal::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        // 先看选区：copy 后选区状态可能已变，键盘复制与右键复制共用同一反馈。
+        let has_selection = {
+            let terminal = self.zed_terminal.read(cx);
+            let content = terminal.last_content();
+            has_copyable_selection(
+                content.selection.is_some(),
+                content.selection_text.as_deref(),
+            )
+        };
         self.copy_selection(cx);
+        if has_selection {
+            cx.emit(TerminalEvent::ClipboardCopied);
+        }
         cx.notify();
     }
 
@@ -1190,6 +1202,44 @@ impl TerminalView {
         )
     }
 
+    /// 回到底部的可点击 pill：上翻后新输出不可见时给出唯一可达的回程入口；
+    /// 不做可拖拽滚动条，避免与鼠标上报型 TUI 抢手势。
+    fn latest_pill(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let content = self.zed_terminal.read(cx).last_content();
+        if content.display_offset == 0 || content.mode.contains(zed_terminal::Modes::ALT_SCREEN) {
+            return None;
+        }
+        Some(
+            div()
+                .id("terminal-jump-latest")
+                .absolute()
+                .bottom_2()
+                .right_2()
+                .flex()
+                .items_center()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .rounded_full()
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::border_strong())
+                .shadow(theme::elevation_low())
+                .text_color(theme::text())
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::accent_soft()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        cx.stop_propagation();
+                        this.scroll_to_bottom(&zed_terminal::ScrollToBottom, _window, cx);
+                    }),
+                )
+                .child(text::text("terminal.jump_latest"))
+                .into_any_element(),
+        )
+    }
+
     /// 失去输入权时显示只读标记（输入本身仍直达服务端并触发接管）：辅助态走 muted。
     fn readonly_badge(&self) -> Option<AnyElement> {
         if self.state != ConnectionState::Connected || self.has_input_rights {
@@ -1252,6 +1302,10 @@ impl Render for TerminalView {
 
         if let Some(badge) = self.readonly_badge() {
             root = root.child(badge);
+        }
+
+        if let Some(pill) = self.latest_pill(cx) {
+            root = root.child(pill);
         }
 
         root.into_any_element()

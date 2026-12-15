@@ -19,10 +19,11 @@ use crossh_ui_component::context_menu::render_context_menu;
 use crossh_ui_component::{
     Badge, BadgeTone, Banner, BannerLayout, BannerTone, Button, ButtonSize, ButtonVariant,
     CountBadge, Hint, ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, clamp_panel_width,
-    git_line_metric, git_status_metrics, list_pane, list_state_body, pane_toolbar, scroll_y,
-    selectable_row,
+    filter_row, filter_text_input, git_line_metric, git_status_metrics, list_pane, list_state_body,
+    pane_operation_error, pane_toolbar, scroll_y, selectable_row,
 };
 
+use super::nav::{NavMove, wrap_may_clip};
 use super::session::{ChangeKey, DiffState, OperationState};
 use super::window::GitWindow;
 use super::window::{
@@ -30,12 +31,15 @@ use super::window::{
     uses_compact_git_layout,
 };
 use super::{
-    BackToChanges, CommitChanges, GIT_CHANGES_CONTEXT, GIT_WINDOW_CONTEXT, MoveSelectionDown,
-    MoveSelectionUp, RefreshChanges, SelectAllChanges, ToggleSelectedStage,
+    BackToChanges, CommitChanges, GIT_CHANGES_CONTEXT, GIT_DIFF_CONTEXT, GIT_WINDOW_CONTEXT,
+    MoveDiffDown, MoveDiffUp, MoveEnd, MoveHome, MovePageDown, MovePageUp, MoveSelectionDown,
+    MoveSelectionRangeDown, MoveSelectionRangeUp, MoveSelectionUp, RefreshChanges,
+    SelectAllChanges, ShowBranchesPage, ShowChangesPage, ShowHistoryPage, ShowRemotesPage,
+    ShowStashesPage, ShowWorktreesPage, ToggleSelectedStage,
 };
 
 #[derive(Clone)]
-enum ChangeListItem {
+pub(super) enum ChangeListItem {
     Section {
         staged: bool,
         count: usize,
@@ -45,7 +49,7 @@ enum ChangeListItem {
     Entry(FileChange),
 }
 
-fn change_list_items(
+pub(super) fn change_list_items(
     changes: &[FileChange],
     staged_collapsed: bool,
     working_collapsed: bool,
@@ -153,6 +157,7 @@ impl Render for GitWindow {
             .child(self.render_page_tabs(cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .child(self.render_status_bar(cx));
+        root = self.with_page_shortcut_handlers(root, cx);
         if let Some(menu) = self.context_menu.clone() {
             root = root.child(render_context_menu(
                 &menu,
@@ -168,6 +173,44 @@ impl Render for GitWindow {
 }
 
 impl GitWindow {
+    /// Cmd/Ctrl-1..6 页面切换：切页后把焦点送到目标列表，使方向键直接可用。
+    fn with_page_shortcut_handlers(
+        &self,
+        root: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        root.on_action(cx.listener(|this, _: &ShowChangesPage, window, cx| {
+            this.show_changes(cx);
+            let focus = this.changes_focus.clone();
+            window.focus(&focus, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowHistoryPage, window, cx| {
+            this.show_history(cx);
+            let focus = this.history_focus.clone();
+            window.focus(&focus, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowBranchesPage, window, cx| {
+            this.show_branches(cx);
+            let focus = this.branch_focus.clone();
+            window.focus(&focus, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowStashesPage, window, cx| {
+            this.show_stashes(cx);
+            let focus = this.stash_focus.clone();
+            window.focus(&focus, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowRemotesPage, window, cx| {
+            this.show_remotes(cx);
+            let focus = this.remote_focus.clone();
+            window.focus(&focus, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowWorktreesPage, window, cx| {
+            this.show_worktrees(cx);
+            let focus = this.worktree_focus.clone();
+            window.focus(&focus, cx);
+        }))
+    }
+
     fn render_page_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let history = self.is_history_page();
         let branches = self.is_branch_page();
@@ -417,18 +460,24 @@ impl GitWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focus = self.changes_focus.clone();
+        let filtered_changes = self.filtered_changes();
         let list_state = if self.session.initial_loading {
             ListStatus::Loading(i18n::text("git.loading").into())
         } else if let Some(error) = &self.session.load_error {
             ListStatus::Error(error.clone().into())
-        } else if self.session.changes.is_empty() {
-            ListStatus::Empty(i18n::text("git.no_changes").into())
+        } else if filtered_changes.is_empty() {
+            let message = if self.session.changes.is_empty() {
+                i18n::text("git.no_changes")
+            } else {
+                i18n::text("git.changes_no_matches")
+            };
+            ListStatus::Empty(message.into())
         } else {
             ListStatus::Ready
         };
         let changes_body = list_state_body(list_state, || {
             let items = change_list_items(
-                &self.session.changes,
+                &filtered_changes,
                 self.staged_collapsed,
                 self.working_collapsed,
             );
@@ -468,7 +517,7 @@ impl GitWindow {
             .into_any_element()
         });
 
-        list_pane(
+        let pane = list_pane(
             if compact {
                 "git-changes-compact"
             } else {
@@ -491,12 +540,73 @@ impl GitWindow {
         }))
         .child(self.render_commit_panel(compact, window, cx))
         .child(self.render_selection_toolbar(cx))
+        .child(self.render_changes_filter_toolbar(cx))
         .when_some(
             self.pending_discard.as_ref().map(Vec::len),
             |pane, count| pane.child(self.render_discard_confirmation(count, cx)),
         )
-        .child(changes_body)
-        .into_any_element()
+        .child(changes_body);
+        self.with_changes_nav_handlers(pane, cx).into_any_element()
+    }
+
+    /// Changes 列表的 Page/Home/End 与 Shift 范围选择键。
+    fn with_changes_nav_handlers(
+        &self,
+        pane: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        pane.on_action(cx.listener(|this, _: &MovePageUp, _window, cx| {
+            this.move_changes_selection_by(NavMove::PageUp, false, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageDown, _window, cx| {
+            this.move_changes_selection_by(NavMove::PageDown, false, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveHome, _window, cx| {
+            this.move_changes_selection_by(NavMove::Home, false, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveEnd, _window, cx| {
+            this.move_changes_selection_by(NavMove::End, false, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveSelectionRangeUp, _window, cx| {
+            this.move_changes_selection_by(NavMove::Up, true, cx);
+        }))
+        .on_action(
+            cx.listener(|this, _: &MoveSelectionRangeDown, _window, cx| {
+                this.move_changes_selection_by(NavMove::Down, true, cx);
+            }),
+        )
+    }
+
+    fn render_changes_filter_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let filter_focus = self.changes_filter_focus.clone();
+        let filter_focus_for_click = filter_focus.clone();
+        div()
+            .id("git-changes-filter-toolbar")
+            .flex_shrink_0()
+            .bg(theme::surface())
+            .border_b_1()
+            .border_color(theme::border())
+            .on_click(move |_event, window, cx| {
+                window.focus(&filter_focus_for_click, cx);
+                cx.stop_propagation();
+            })
+            .child(
+                filter_row("git-changes-filter-row").child(
+                    filter_text_input(
+                        "git-changes-filter",
+                        filter_focus,
+                        self.changes_filter.value.clone(),
+                        i18n::text("git.changes_filter"),
+                        self.changes_filter.ime_marked_text.clone(),
+                        self.changes_filter.selection(),
+                        self.changes_filter.cursor,
+                    )
+                    .entity(cx.entity())
+                    .on_key_down(cx.listener(Self::handle_changes_filter_key))
+                    .on_pointer_select(cx.listener(Self::handle_changes_filter_pointer)),
+                ),
+            )
+            .into_any_element()
     }
 
     fn render_section_header(
@@ -811,13 +921,19 @@ impl GitWindow {
                         "+{} −{}",
                         insertions, deletions
                     ))),
-            );
+            )
+            .child(self.render_wrap_toggle(cx));
 
         let body = self.render_diff_body(&key, staged, compact, cx);
         let conflict_actions = (status == ChangeStatus::Conflict)
             .then(|| self.render_conflict_actions(compact, path, cx));
 
-        div()
+        let mut panel = div()
+            .id(if compact {
+                "git-diff-pane-compact"
+            } else {
+                "git-diff-pane"
+            })
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -825,9 +941,69 @@ impl GitWindow {
             .flex_col()
             .bg(theme::canvas())
             .child(header)
-            .when_some(conflict_actions, |panel, actions| panel.child(actions))
-            .child(body)
+            .when_some(conflict_actions, |panel, actions| panel.child(actions));
+        panel = self.with_diff_key_handlers(panel, cx);
+        // 紧凑模式下左栏提交面板不可见，在此补同一条操作错误（宽布局由左栏 Banner 呈现，避免重复）。
+        if compact && let OperationState::Error(message) = &self.session.operation {
+            panel = panel.child(pane_operation_error(message.clone().into()));
+        }
+        panel.child(body).into_any_element()
+    }
+
+    /// Diff 头部的带文字折行开关，与状态栏同一 toggle_diff_wrap。
+    fn render_wrap_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        Button::new("git-diff-wrap-toggle")
+            .size(ButtonSize::Small)
+            .variant(ButtonVariant::Ghost)
+            .selected(self.diff_wrap)
+            .label(i18n::text("git.wrap"))
+            .icon(
+                icons::icon(icons::IconName::TextWrap, 13.).text_color(if self.diff_wrap {
+                    theme::accent()
+                } else {
+                    theme::muted_text()
+                }),
+            )
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.toggle_diff_wrap(cx);
+            }))
             .into_any_element()
+    }
+
+    /// Diff 面板焦点与滚动键：↑/↓ 单行、Page/HOME/END 翻页与首尾。
+    fn with_diff_key_handlers(
+        &self,
+        panel: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let diff_focus = self.diff_focus.clone();
+        panel
+            .key_context(GIT_DIFF_CONTEXT)
+            .track_focus(&diff_focus)
+            .tab_stop(true)
+            .focus(|style| style.border_color(theme::focus_ring()))
+            .on_click({
+                let diff_focus = diff_focus.clone();
+                move |_event, window, cx| window.focus(&diff_focus, cx)
+            })
+            .on_action(cx.listener(|this, _: &MoveDiffUp, _window, cx| {
+                this.scroll_diff_by_pixels(-DIFF_ROW_HEIGHT, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveDiffDown, _window, cx| {
+                this.scroll_diff_by_pixels(DIFF_ROW_HEIGHT, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MovePageUp, _window, cx| {
+                this.scroll_diff_page(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MovePageDown, _window, cx| {
+                this.scroll_diff_page(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveHome, _window, cx| {
+                this.scroll_diff_to(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveEnd, _window, cx| {
+                this.scroll_diff_to(true, cx);
+            }))
     }
 
     /// 按当前 diff 状态渲染面板主体。
@@ -1102,22 +1278,21 @@ impl GitWindow {
         .into_any_element()
     }
 
-    fn render_commit_panel(
-        &mut self,
+    /// 提交信息多行编辑器：加高上限并挂常显纵向滚动条，文本量大时可见。
+    fn render_commit_editor(
+        &self,
         compact: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focused = self.commit_editor.focus.is_focused(window);
         let focus = self.commit_editor.focus.clone();
-        let staged_count = self.staged_count();
-        let running = matches!(self.session.operation, OperationState::Running);
-        let commit_label = rust_i18n::t!("git.commit_files", count = staged_count).to_string();
         let mut editor = div()
             .id("git-commit-message")
             .min_w_0()
+            .w_full()
             .min_h(px(52.))
-            .max_h(px(84.))
+            .max_h(px(144.))
             .px_3()
             .py_2()
             .relative()
@@ -1129,6 +1304,7 @@ impl GitWindow {
             .text_xs()
             .text_color(theme::text())
             .track_focus(&focus)
+            .track_scroll(&self.commit_editor.scroll)
             .tab_stop(true)
             .focus(|style| {
                 style
@@ -1140,13 +1316,35 @@ impl GitWindow {
                 move |_event, window, cx| window.focus(&focus, cx)
             })
             .on_key_down(cx.listener(Self::handle_commit_editor_key));
-        editor = if compact {
-            editor.flex_1()
-        } else {
-            editor.w_full()
-        };
         editor = editor.child(render_commit_editor_text(&self.commit_editor, focused));
         editor = editor.child(ime_input_canvas(focus, cx.entity()));
+        let mut editor_wrap = div().relative().min_w_0().child(editor).child(
+            div().absolute().inset_0().child(
+                Scrollbar::vertical(&self.commit_editor.scroll)
+                    .id("git-commit-scrollbar")
+                    .mode(ScrollbarMode::Always)
+                    .styles(|styles| styles.thumb(|thumb| thumb.width(px(6.)).bg(theme::accent())))
+                    .viewport_from_layout(),
+            ),
+        );
+        editor_wrap = if compact {
+            editor_wrap.flex_1()
+        } else {
+            editor_wrap.w_full()
+        };
+        editor_wrap.into_any_element()
+    }
+
+    fn render_commit_panel(
+        &mut self,
+        compact: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editor_wrap = self.render_commit_editor(compact, window, cx);
+        let staged_count = self.staged_count();
+        let running = matches!(self.session.operation, OperationState::Running);
+        let commit_label = rust_i18n::t!("git.commit_files", count = staged_count).to_string();
 
         let mut commit_button = Button::new("git-commit")
             .size(ButtonSize::Medium)
@@ -1161,14 +1359,38 @@ impl GitWindow {
         if !compact {
             commit_button = commit_button.full_width();
         }
+        let blocker = if self.can_commit() {
+            None
+        } else {
+            self.commit_blocker()
+        };
+        if let Some(hint) = &blocker {
+            commit_button = commit_button.tooltip(hint.clone());
+        }
+        let mut button_column = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(!compact, |column| column.w_full())
+            .child(commit_button);
+        if let Some(hint) = blocker {
+            button_column = button_column.child(
+                div()
+                    .id("git-commit-blocker")
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme::muted_text())
+                    .child(SharedString::from(hint)),
+            );
+        }
         let controls = div()
             .w_full()
             .flex()
             .gap_2()
             .when(compact, |controls| controls.items_end())
             .when(!compact, |controls| controls.flex_col())
-            .child(editor)
-            .child(commit_button);
+            .child(editor_wrap)
+            .child(button_column);
         let mut panel = div()
             .id("git-commit-panel")
             .flex_shrink_0()
@@ -1182,11 +1404,11 @@ impl GitWindow {
             .child(controls);
         if let OperationState::Error(message) = &self.session.operation {
             panel = panel.child(
-                div()
-                    .w_full()
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(SharedString::from(message.clone())),
+                Banner::new("git-operation-error")
+                    .tone(BannerTone::Danger)
+                    .icon(icons::icon(icons::IconName::CircleX, 14.).text_color(theme::danger()))
+                    .title(message.clone())
+                    .into_any_element(),
             );
         }
         panel
@@ -1265,7 +1487,7 @@ fn render_commit_editor_text(editor: &CommitEditor, focused: bool) -> AnyElement
 
 const DIFF_GUTTER_WIDTH: f32 = 112.;
 const DIFF_CHARACTER_WIDTH: f32 = 12.;
-const DIFF_ROW_HEIGHT: f32 = 20.;
+pub(super) const DIFF_ROW_HEIGHT: f32 = 20.;
 
 /// 单等宽字符按 12px 预留宽度，避免为每一行调用文本布局系统。
 /// 这个上界覆盖中日韩全角字符；横向滚动范围略宽于实际文本是可接受的。
@@ -1295,14 +1517,20 @@ pub(super) fn render_diff_line(
         return render_diff_line_wrapped(line, background, foreground, rail, hunk_action);
     }
     if line.kind == DiffLineKind::Hunk {
-        return div()
+        // Hunk 按钮锚定在固定左槽，宽 diff 横滚时仍可见；无按钮时同宽占位使 @@ 对齐。
+        let mut row = div()
             .min_w(content_width)
             .h(px(DIFF_ROW_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
             .bg(background)
-            .child(div().w(px(2.)).flex_shrink_0().bg(rail))
+            .child(div().w(px(2.)).flex_shrink_0().bg(rail));
+        row = match hunk_action {
+            Some(action) => row.child(action),
+            None => row.child(hunk_gutter_spacer()),
+        };
+        return row
             .child(
                 div()
                     .px_2()
@@ -1313,8 +1541,6 @@ pub(super) fn render_diff_line(
                     .text_color(foreground)
                     .child(SharedString::from(line.text.clone())),
             )
-            .child(div().flex_1())
-            .when_some(hunk_action, |row, action| row.child(action))
             .into_any_element();
     }
     let number = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
@@ -1341,7 +1567,8 @@ pub(super) fn render_diff_line(
 }
 
 /// 折行模式的单行：高度随换行增长，行号顶对齐；不设最小宽度，无横向滚动。
-/// ponytail: 无空格超长行换不断，由容器 `overflow_x_hidden` 裁掉，保证不错位。
+/// ponytail: 无空格超长行换不断，由容器 `overflow_x_hidden` 裁掉，保证不错位；
+/// 可能被裁剪的行在右缘加淡省略号提示（阈值见 `nav::WRAP_CLIP_TOKEN_CHARS`）。
 fn render_diff_line_wrapped(
     line: &DiffLine,
     background: gpui::Rgba,
@@ -1350,25 +1577,30 @@ fn render_diff_line_wrapped(
     hunk_action: Option<AnyElement>,
 ) -> AnyElement {
     if line.kind == DiffLineKind::Hunk {
-        return div()
+        let mut row = div()
             .min_h(px(DIFF_ROW_HEIGHT))
             .flex()
             .items_start()
             .bg(background)
-            .child(div().w(px(2.)).flex_shrink_0().self_stretch().bg(rail))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px_2()
-                    .py(px(2.))
-                    .whitespace_normal()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(foreground)
-                    .child(SharedString::from(line.text.clone())),
-            )
-            .when_some(hunk_action, |row, action| row.child(action))
+            .child(div().w(px(2.)).flex_shrink_0().self_stretch().bg(rail));
+        row = match hunk_action {
+            Some(action) => row.child(action),
+            None => row.child(hunk_gutter_spacer()),
+        };
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .py(px(2.))
+                .whitespace_normal()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(foreground)
+                .child(SharedString::from(line.text.clone())),
+        );
+        return row
+            .when(wrap_may_clip(&line.text), |row| row.child(wrap_clip_hint()))
             .into_any_element();
     }
     let number = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
@@ -1391,7 +1623,24 @@ fn render_diff_line_wrapped(
                 .text_color(foreground)
                 .child(SharedString::from(line.text.clone())),
         )
+        .when(wrap_may_clip(&line.text), |row| row.child(wrap_clip_hint()))
         .into_any_element()
+}
+
+/// 无 Hunk 按钮时与按钮同宽的左槽占位。
+fn hunk_gutter_spacer() -> Div {
+    div().w(px(theme::ICON_BUTTON)).flex_shrink_0()
+}
+
+/// 折行模式可能被裁剪的长行右缘省略号：仅提示，不改文本内容。
+fn wrap_clip_hint() -> Div {
+    div()
+        .flex_shrink_0()
+        .px_1()
+        .py(px(2.))
+        .text_xs()
+        .text_color(theme::faint_text())
+        .child(SharedString::from("…"))
 }
 
 fn line_number(text: String, color: gpui::Rgba) -> AnyElement {

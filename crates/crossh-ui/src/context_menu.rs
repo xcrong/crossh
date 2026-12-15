@@ -41,6 +41,8 @@ pub enum ShellMenuAction {
     ClearDefaultCommand(u64),
     /// 重试物化不可用/休眠 pane。
     RetryPaneSession(u64),
+    /// 确认一批 pane 的程序状态（Blocked 手动确认，走 daemon 全局已读）。
+    AcknowledgeProgramStatus(Vec<u64>),
     /// 复制任意文本到剪贴板。
     CopyText(String),
     /// 在 Finder 中显示目录。

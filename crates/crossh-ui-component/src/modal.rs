@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    AnimationExt, AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crossh_ui::motion;
@@ -105,7 +105,7 @@ impl ModalDialog {
 }
 
 impl RenderOnce for ModalDialog {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         debug_assert!(
             self.on_backdrop_click.is_none() || self.scrim_id.is_some(),
             "on_backdrop_click requires scrim_id; click listeners on id-less elements are never dispatched"
@@ -127,11 +127,14 @@ impl RenderOnce for ModalDialog {
             actions,
         } = self;
 
+        // 卡片宽于视口时钳制到视口减 32（命令面板卡片同思路），小窗口不溢出。
+        let max_width = px((window.viewport_size().width.as_f32() - 32.).max(0.));
         let card = render_card(
             CardParts {
                 title,
                 title_icon,
                 width,
+                max_width,
                 body,
                 children,
                 actions,
@@ -148,6 +151,7 @@ struct CardParts {
     title: SharedString,
     title_icon: AnyElement,
     width: gpui::Pixels,
+    max_width: gpui::Pixels,
     body: Option<SharedString>,
     children: Vec<AnyElement>,
     actions: Option<AnyElement>,
@@ -164,6 +168,7 @@ fn render_card(
         title,
         title_icon,
         width,
+        max_width,
         body,
         children,
         actions,
@@ -174,14 +179,19 @@ fn render_card(
         None => SharedString::from("modal-card-anim"),
     });
 
+    // 顶边 1px 内高光与 elevation_high 叠加：让抬起的卡片上沿有受光感（highlight_line 的用处）。
+    let mut shadows = theme::elevation_high();
+    shadows.push(BoxShadow::new(px(0.), px(1.), theme::highlight_line()).inset());
+
     let mut card = div()
         .w(width)
+        .max_w(max_width)
         .p_5()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border_strong())
         .rounded(px(theme::RADIUS_MD))
-        .shadow(theme::elevation_high())
+        .shadow(shadows)
         .flex()
         .flex_col()
         .child(

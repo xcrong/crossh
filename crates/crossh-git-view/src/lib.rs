@@ -27,7 +27,23 @@ actions!(
         FetchSelectedRemote,
         MoveWorktreeUp,
         MoveWorktreeDown,
-        OpenSelectedWorktree
+        OpenSelectedWorktree,
+        MovePageUp,
+        MovePageDown,
+        MoveHome,
+        MoveEnd,
+        MoveSelectionRangeUp,
+        MoveSelectionRangeDown,
+        MoveHistoryFileUp,
+        MoveHistoryFileDown,
+        MoveDiffUp,
+        MoveDiffDown,
+        ShowChangesPage,
+        ShowHistoryPage,
+        ShowBranchesPage,
+        ShowStashesPage,
+        ShowRemotesPage,
+        ShowWorktreesPage
     ]
 );
 
@@ -38,15 +54,22 @@ const GIT_BRANCH_CONTEXT: &str = "GitBranch";
 const GIT_STASH_CONTEXT: &str = "GitStash";
 const GIT_REMOTE_CONTEXT: &str = "GitRemote";
 const GIT_WORKTREE_CONTEXT: &str = "GitWorktree";
+const GIT_DIFF_CONTEXT: &str = "GitDiff";
+const GIT_HISTORY_FILE_CONTEXT: &str = "GitHistoryFile";
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
+    let mut bindings = vec![
         KeyBinding::new("up", MoveSelectionUp, Some(GIT_CHANGES_CONTEXT)),
         KeyBinding::new("down", MoveSelectionDown, Some(GIT_CHANGES_CONTEXT)),
         KeyBinding::new("space", ToggleSelectedStage, Some(GIT_CHANGES_CONTEXT)),
         KeyBinding::new("cmd-enter", CommitChanges, Some(GIT_WINDOW_CONTEXT)),
+        // 非 mac 平台 cmd 即 Super（常被系统拦截），ctrl 为实际可用形态；
+        // 右键菜单本就按平台宣称 Ctrl+A（window.rs），此前只有 Super+A 能用。
+        KeyBinding::new("ctrl-enter", CommitChanges, Some(GIT_WINDOW_CONTEXT)),
         KeyBinding::new("cmd-r", RefreshChanges, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-r", RefreshChanges, Some(GIT_WINDOW_CONTEXT)),
         KeyBinding::new("cmd-a", SelectAllChanges, Some(GIT_CHANGES_CONTEXT)),
+        KeyBinding::new("ctrl-a", SelectAllChanges, Some(GIT_CHANGES_CONTEXT)),
         KeyBinding::new("up", MoveHistoryUp, Some(GIT_HISTORY_CONTEXT)),
         KeyBinding::new("down", MoveHistoryDown, Some(GIT_HISTORY_CONTEXT)),
         KeyBinding::new("up", MoveBranchUp, Some(GIT_BRANCH_CONTEXT)),
@@ -62,7 +85,45 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", MoveWorktreeDown, Some(GIT_WORKTREE_CONTEXT)),
         KeyBinding::new("enter", OpenSelectedWorktree, Some(GIT_WORKTREE_CONTEXT)),
         KeyBinding::new("escape", BackToChanges, Some(GIT_WINDOW_CONTEXT)),
-    ]);
+        KeyBinding::new("shift-up", MoveSelectionRangeUp, Some(GIT_CHANGES_CONTEXT)),
+        KeyBinding::new(
+            "shift-down",
+            MoveSelectionRangeDown,
+            Some(GIT_CHANGES_CONTEXT),
+        ),
+        KeyBinding::new("up", MoveHistoryFileUp, Some(GIT_HISTORY_FILE_CONTEXT)),
+        KeyBinding::new("down", MoveHistoryFileDown, Some(GIT_HISTORY_FILE_CONTEXT)),
+        KeyBinding::new("up", MoveDiffUp, Some(GIT_DIFF_CONTEXT)),
+        KeyBinding::new("down", MoveDiffDown, Some(GIT_DIFF_CONTEXT)),
+        KeyBinding::new("cmd-1", ShowChangesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-1", ShowChangesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-2", ShowHistoryPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-2", ShowHistoryPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-3", ShowBranchesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-3", ShowBranchesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-4", ShowStashesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-4", ShowStashesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-5", ShowRemotesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-5", ShowRemotesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-6", ShowWorktreesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-6", ShowWorktreesPage, Some(GIT_WINDOW_CONTEXT)),
+    ];
+    for context in [
+        GIT_CHANGES_CONTEXT,
+        GIT_HISTORY_CONTEXT,
+        GIT_BRANCH_CONTEXT,
+        GIT_STASH_CONTEXT,
+        GIT_REMOTE_CONTEXT,
+        GIT_WORKTREE_CONTEXT,
+        GIT_HISTORY_FILE_CONTEXT,
+        GIT_DIFF_CONTEXT,
+    ] {
+        bindings.push(KeyBinding::new("pageup", MovePageUp, Some(context)));
+        bindings.push(KeyBinding::new("pagedown", MovePageDown, Some(context)));
+        bindings.push(KeyBinding::new("home", MoveHome, Some(context)));
+        bindings.push(KeyBinding::new("end", MoveEnd, Some(context)));
+    }
+    cx.bind_keys(bindings);
 }
 
 mod branch;
@@ -70,6 +131,7 @@ mod branch_render;
 mod history;
 mod history_render;
 mod input;
+mod nav;
 mod remote;
 mod remote_render;
 mod render;

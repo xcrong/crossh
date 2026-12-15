@@ -1,9 +1,9 @@
 //! Git Log 的提交图、筛选列表和提交详情渲染。
 
 use gpui::{
-    AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, Bounds, Context, Div, FontWeight, InteractiveElement, IntoElement,
     ListHorizontalSizingBehavior, ListSizingBehavior, ParentElement, PathBuilder, Pixels, Rgba,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point,
     prelude::FluentBuilder, px, uniform_list,
 };
 
@@ -19,9 +19,13 @@ use crossh_ui_component::{
 };
 
 use super::history::{HistoryDetailState, HistoryFileDiffState, HistoryListState, HistoryRow};
+use super::nav::NavMove;
 use super::render::{diff_content_width, render_diff_line};
 use super::window::GitWindow;
-use super::{GIT_HISTORY_CONTEXT, MoveHistoryDown, MoveHistoryUp};
+use super::{
+    GIT_HISTORY_CONTEXT, GIT_HISTORY_FILE_CONTEXT, MoveEnd, MoveHistoryDown, MoveHistoryFileDown,
+    MoveHistoryFileUp, MoveHistoryUp, MoveHome, MovePageDown, MovePageUp,
+};
 
 const HISTORY_ROW_HEIGHT: f32 = 68.;
 const HISTORY_FILE_ROW_HEIGHT: f32 = theme::ROW_HEIGHT;
@@ -130,6 +134,18 @@ impl GitWindow {
         }))
         .on_action(cx.listener(|this, _: &MoveHistoryDown, _window, cx| {
             this.move_history_selection(1, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageUp, _window, cx| {
+            this.move_history_selection_by(NavMove::PageUp, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageDown, _window, cx| {
+            this.move_history_selection_by(NavMove::PageDown, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveHome, _window, cx| {
+            this.move_history_selection_by(NavMove::Home, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveEnd, _window, cx| {
+            this.move_history_selection_by(NavMove::End, cx);
         }))
         .child(self.render_history_toolbar(cx))
         .child(body)
@@ -343,7 +359,7 @@ impl GitWindow {
             HistoryDetailState::Ready(detail) => self.render_commit_detail(detail, compact, cx),
         };
 
-        div()
+        let detail = div()
             .id(if compact {
                 "git-history-detail-compact"
             } else {
@@ -356,8 +372,44 @@ impl GitWindow {
             .flex_col()
             .bg(theme::canvas())
             .child(header)
-            .child(body)
+            .child(body);
+        self.with_history_file_handlers(detail, cx)
             .into_any_element()
+    }
+
+    /// 提交详情文件列表焦点与方向/Page/Home/End 键。
+    fn with_history_file_handlers(
+        &self,
+        detail: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let file_focus = self.history_file_focus.clone();
+        detail
+            .key_context(GIT_HISTORY_FILE_CONTEXT)
+            .track_focus(&file_focus)
+            .tab_stop(true)
+            .on_click({
+                let file_focus = file_focus.clone();
+                move |_event, window, cx| window.focus(&file_focus, cx)
+            })
+            .on_action(cx.listener(|this, _: &MoveHistoryFileUp, _window, cx| {
+                this.move_history_file_selection_by(NavMove::Up, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveHistoryFileDown, _window, cx| {
+                this.move_history_file_selection_by(NavMove::Down, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MovePageUp, _window, cx| {
+                this.move_history_file_selection_by(NavMove::PageUp, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MovePageDown, _window, cx| {
+                this.move_history_file_selection_by(NavMove::PageDown, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveHome, _window, cx| {
+                this.move_history_file_selection_by(NavMove::Home, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveEnd, _window, cx| {
+                this.move_history_file_selection_by(NavMove::End, cx);
+            }))
     }
 
     fn render_commit_detail(

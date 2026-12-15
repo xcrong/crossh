@@ -155,6 +155,7 @@ fn load_per_section(contents: &str) -> SettingsSnapshot {
             "focus_follows_mouse",
             workspace_default.focus_follows_mouse,
         ),
+        reduce_motion: bool_field(&table, "reduce_motion", workspace_default.reduce_motion),
     };
     SettingsSnapshot {
         language,
@@ -267,6 +268,7 @@ mod tests {
                 show_host_sidebar: false,
                 editor_command: Some("zed".into()),
                 focus_follows_mouse: false,
+                reduce_motion: true,
             },
         };
         let encoded =
@@ -292,6 +294,7 @@ mod tests {
                 .lines()
                 .any(|line| line == "updates_check_on_startup = true")
         );
+        assert!(encoded.lines().any(|line| line == "reduce_motion = true"));
         assert!(!encoded.contains("recent_local_dirs"));
         assert!(!encoded.contains("pinned_local_tabs"));
 
@@ -368,6 +371,11 @@ mod tests {
             super::load_per_section("show_host_sidebar = \"nope\"\nfocus_follows_mouse = false\n");
         assert!(snapshot.workspace.show_host_sidebar);
         assert!(!snapshot.workspace.focus_follows_mouse);
+        // reduce_motion 类型错同样只回默认 false，同时 true 值必须被 per-section 路径保留。
+        let snapshot = super::load_per_section("reduce_motion = \"nope\"\n");
+        assert!(!snapshot.workspace.reduce_motion);
+        let snapshot = super::load_per_section("reduce_motion = true\n");
+        assert!(snapshot.workspace.reduce_motion);
     }
 
     #[test]

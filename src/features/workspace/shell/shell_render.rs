@@ -25,10 +25,10 @@ impl Render for AppShell {
         // Materialize opaque elements before attaching the root listener so Rust 2024 does not
         // keep `cx` borrowed through the render helpers.
         let sidebar_width = if self.workspace_settings.show_host_sidebar {
-            crossh_ui_component::clamp_panel_width(
+            // 按视口收紧：小窗口下保住主区最小宽度（见 effective_sidebar_width）。
+            super::effective_sidebar_width(
                 self.sidebar_width.get(),
-                theme::SIDEBAR_MIN_WIDTH,
-                theme::SIDEBAR_MAX_WIDTH,
+                window.viewport_size().width.as_f32(),
             )
         } else {
             theme::SIDEBAR_RAIL_WIDTH
@@ -123,6 +123,10 @@ fn configure_shell_root(
         .on_action(cx.listener(AppShell::handle_focus_split_right))
         .on_action(cx.listener(AppShell::handle_focus_split_up))
         .on_action(cx.listener(AppShell::handle_focus_split_down))
+        .on_action(cx.listener(AppShell::handle_resize_split_left))
+        .on_action(cx.listener(AppShell::handle_resize_split_right))
+        .on_action(cx.listener(AppShell::handle_resize_split_up))
+        .on_action(cx.listener(AppShell::handle_resize_split_down))
         .on_action(
             cx.listener(|this, _: &crate::OpenProject, _, cx| this.choose_project_directory(cx)),
         )
@@ -154,7 +158,6 @@ impl AppShell {
                 self, window, cx,
             );
         root = root.children(system_monitor_card);
-        root = root.children(self.render_toaster());
         if self.scratch_visible {
             root = root.child(
                 crate::features::workspace::scratch_bar::render_scratch_panel(self, window, cx),
@@ -184,6 +187,8 @@ impl AppShell {
                 |this, cx| this.close_context_menu(cx),
             ));
         }
+        // 提示层最后挂载：压在所有浮层（及其 scrim）之上，避免打开面板时错误提示被盖住。
+        root = root.children(self.render_toaster(cx));
         root
     }
 }

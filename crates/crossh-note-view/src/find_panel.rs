@@ -145,11 +145,17 @@ impl NoteWindow {
     }
 
     /// 查找面板浮层：查询框 + 匹配计数 + 上一个/下一个/关闭。
+    /// 宽度按当前编辑区可用宽度钳制（视口减列表占宽再减左右边距），
+    /// 窄窗下不再以固定 320px 盖住大半个编辑器。
     pub(super) fn render_find_panel(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let viewport_width: f32 = window.viewport_size().width.into();
+        let editor_width = (viewport_width - self.visible_list_width(viewport_width)).max(0.);
+        let panel_width =
+            super::nav::clamped_find_panel_width(editor_width - EDITOR_PADDING_X * 2.);
         let session = self.content_state.read(cx).search_session();
         let total = session.matcher.matched_ranges().len();
         let current = session.matcher.current_match_index() + 1;
@@ -168,7 +174,7 @@ impl NoteWindow {
             .absolute()
             .top(px(EDITOR_PADDING_Y))
             .right(px(EDITOR_PADDING_X))
-            .w(px(320.))
+            .w(px(panel_width))
             .flex()
             .flex_col()
             .gap(px(theme::SPACE_2))
@@ -231,8 +237,7 @@ impl NoteWindow {
                     .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .icon(
-                        icons::icon(icons::IconName::ArrowLeft, 13.)
-                            .text_color(theme::muted_text()),
+                        icons::icon(icons::IconName::ArrowUp, 13.).text_color(theme::muted_text()),
                     )
                     .tooltip(text("note.find.previous"))
                     .disabled(total == 0)
@@ -243,7 +248,8 @@ impl NoteWindow {
                     .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                     .variant(ButtonVariant::Ghost)
                     .icon(
-                        icons::icon(icons::IconName::ArrowUp, 13.).text_color(theme::muted_text()),
+                        icons::icon(icons::IconName::ArrowDown, 13.)
+                            .text_color(theme::muted_text()),
                     )
                     .tooltip(text("note.find.next"))
                     .disabled(total == 0)

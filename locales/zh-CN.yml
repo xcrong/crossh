@@ -26,6 +26,7 @@ app_menu:
   view: 显示
   toggle_host_sidebar: 显示或隐藏主机栏
   toggle_timestamps: 显示或隐藏时间戳
+  command_palette: 命令面板
   window: 窗口
   minimize: 最小化
   zoom: 缩放
@@ -67,6 +68,18 @@ settings:
   about_license_open: 查看许可证
   language: 界面语言
   language_description: 选择 Crossh 使用的界面语言。
+  show_host_sidebar: 显示主机侧栏
+  show_host_sidebar_description: 在左侧显示项目侧栏。
+  focus_follows_mouse: 焦点跟随鼠标
+  focus_follows_mouse_description: 分屏时，鼠标悬停到哪个窗格，焦点就跟到哪个窗格。
+  reduce_motion: 减少动态效果
+  reduce_motion_description: 禁用浮层与滚动条等非必要动画。
+  restore_general_defaults: 恢复通用默认设置
+  restore_general_defaults_description: 将语言、侧栏、焦点、动态效果与默认编辑器恢复为默认。
+  restore_terminal_defaults: 恢复终端默认设置
+  restore_terminal_defaults_description: 将通知、时间戳、字体大小与滚动缓冲恢复为默认。
+  timestamps: 时间戳
+  timestamps_description: 在所有终端中显示每行时间戳。
   notifications: 终端通知
   notifications_description: 终端未获得焦点时，显示终端应用发出的系统通知。
   font_size: 字体大小
@@ -103,6 +116,11 @@ settings:
   updates_ready_short: 已就绪：%{version}
   updates_install: 重启并安装更新
   updates_failed: 更新失败：%{error}
+  updates_failed_unknown: 更新失败
+  updates_failed_platform: 当前平台不支持更新
+  updates_failed_semver: 当前版本无效
+  updates_failed_task: 更新任务失败
+  updates_failed_no_package: 尚未下载可安装的更新包
 
 sidebar:
   active: 活跃
@@ -111,6 +129,9 @@ sidebar:
   search_placeholder: 筛选项目
   projects: 项目
   project_meta: "%{tabs} 标签 · %{panes} 窗格"
+  collapse_sidebar: 收起侧栏
+  expand_sidebar: 展开侧栏
+  unread: 未读
 tooltip:
   new_terminal: 新建终端
   forget_dir: 从最近记录移除
@@ -148,6 +169,7 @@ toast:
   editor_spawn_failed: 编辑器启动失败
   search_no_match: 未找到匹配的项目
   update_downloaded: 更新已下载，点击状态栏按钮重启安装
+  settings_save_failed: 设置保存失败，下次启动将恢复为之前的值
 
 tab:
   status:
@@ -187,7 +209,7 @@ notify:
 context_menu:
   copy_path: 复制路径
   open_local_terminal: 在此打开终端
-  reveal_in_finder: 在 Finder 中显示
+  reveal_in_finder: 在文件管理器中显示
   forget_dir: 忘记此目录
   stop_project: 停止项目
   switch: 切换
@@ -298,6 +320,11 @@ git:
   unstage_selected: "取消暂存选中 %{count} 个文件"
   stage_hunk: 暂存此 Hunk
   unstage_hunk: 取消暂存此 Hunk
+  hunk_unavailable: 未跟踪或冲突文件无法按 Hunk 暂存
+  commit_blocker_no_staged: 请先暂存至少一个文件再提交
+  commit_blocker_empty_message: 请先输入提交信息再提交
+  changes_filter: 筛选变更文件
+  changes_no_matches: 没有匹配筛选的变更文件
   select_all: 全选更改
   clear_selection: 清除选择
   discard_selected: 丢弃选中的工作区修改
@@ -346,9 +373,13 @@ empty_state:
   description: 打开一个本地项目开始工作
   local_projects: 本地项目
   recent_projects: 最近项目
+  hint: "%{open} 打开项目 · %{palette} 命令面板"
+  new_terminal_here: 在此新建终端
+  show_all: "显示全部 %{count} 项"
 
 system_monitor:
   title: 系统监视
+  close: 关闭系统监视
   local: 本机
   cpu: CPU
   memory: 内存
@@ -369,6 +400,12 @@ tab_close:
   confirm: 仍然关闭
   cancel: 取消
 
+update_install:
+  title: 安装更新并重启？
+  message: 正在运行的会话将被停止，Crossh 将退出以安装更新。
+  confirm: 安装并重启
+  cancel: 取消
+
 quit:
   menu: 退出 Crossh
   title: 要退出 Crossh 吗？
@@ -385,6 +422,7 @@ terminal:
   closed: 会话已关闭。
   bell: 终端响铃。
   readonly: 只读——另一前端正在输入。
+  jump_latest: "↓ 最新"
 rename_tab:
   title: 重命名标签
   name_placeholder: 标签名称（留空恢复默认）
@@ -446,6 +484,10 @@ note:
     preview: 预览
     edit: 编辑
     dismiss: 关闭提示
+    retry: 重试
+    pin: 置顶笔记
+    unpin: 取消置顶
+    toggle_list: 显示/隐藏笔记列表
   find:
     placeholder: 查找...
     no_matches: 无匹配
@@ -483,6 +525,9 @@ note:
 workspace:
   connecting: 正在连接工作区…
   connection_failed: "工作区连接失败：%{error}"
+  connection_connected: 工作区已连接
+  connection_closed: 工作区连接已关闭
+  retry_now: 立即重试
   reconnecting: 工作区连接已断开，正在重连…
   disconnected: 工作区连接已断开，修改已禁用
   path_missing: 目录不存在

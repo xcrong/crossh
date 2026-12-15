@@ -157,7 +157,7 @@ impl Banner {
 
         // 标题行：图标 + 标题 同色强调
         if let Some(title) = self.title {
-            let mut title_row = div().flex().items_center().gap_2().pl(px(6.));
+            let mut title_row = div().flex().items_center().gap_2().pl_1();
             if let Some(icon) = self.icon {
                 title_row = title_row.child(icon);
             }
@@ -172,13 +172,13 @@ impl Banner {
             );
             outer = outer.child(title_row);
         } else if let Some(icon) = self.icon {
-            outer = outer.child(div().pl(px(6.)).child(icon));
+            outer = outer.child(div().pl_1().child(icon));
         }
 
         if let Some(description) = self.description {
             outer = outer.child(
                 div()
-                    .pl(px(6.))
+                    .pl_1()
                     .text_xs()
                     .text_color(theme::muted_text())
                     .child(description),
@@ -186,7 +186,7 @@ impl Banner {
         }
 
         if !self.actions.is_empty() {
-            let mut row = div().w_full().flex().justify_end().gap_1().pl(px(6.));
+            let mut row = div().w_full().flex().justify_end().gap_1().pl_1();
             for action in self.actions {
                 row = row.child(action);
             }

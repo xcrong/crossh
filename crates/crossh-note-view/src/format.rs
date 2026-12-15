@@ -23,6 +23,95 @@ pub fn note_title(content: &str, max: usize) -> String {
     format!("{kept}…")
 }
 
+/// 搜索结果片段：命中的首行（过长时取命中附近的窗口）+ 命中区间在片段内的字节范围。
+#[derive(Debug, PartialEq, Eq)]
+pub struct SearchSnippet {
+    pub text: String,
+    /// 命中区间 `[start, end)`，是 `text` 的字节偏移（渲染侧据此高亮 span）。
+    pub match_range: std::ops::Range<usize>,
+}
+
+/// 笔记正文里第一行包含查询词的行用作搜索结果片段；无命中/空查询返回 `None`。
+///
+/// 匹配大小写不敏感（与存储层一致）；超长行只保留命中附近约 60 字窗口并加省略号，
+/// 否则整行渲染、命中又被列表宽度裁掉，结果行反而看不到要点。
+pub fn search_snippet(content: &str, query: &str) -> Option<SearchSnippet> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    const SNIPPET_MAX_CHARS: usize = 60;
+    for line in content.lines() {
+        let Some((start, end)) = find_case_insensitive(line, query) else {
+            continue;
+        };
+        // 先裁首尾空白，区间跟着平移（区间完全落在空白里不可能：查询非空且不含首尾空白，
+        // 命中必然由非空白字符组成）。
+        let trimmed = line.trim();
+        let lead = line.len() - line.trim_start().len();
+        let (start, end) = (start - lead, end - lead);
+        let char_starts: Vec<usize> = trimmed.char_indices().map(|(i, _)| i).collect();
+        let total = char_starts.len();
+        if total <= SNIPPET_MAX_CHARS {
+            return Some(SearchSnippet {
+                text: trimmed.to_string(),
+                match_range: start..end,
+            });
+        }
+        let match_char = char_starts
+            .iter()
+            .position(|&i| i >= start)
+            .unwrap_or(total - 1);
+        let window_start = match_char
+            .saturating_sub(20)
+            .min(total.saturating_sub(SNIPPET_MAX_CHARS));
+        let window_end = (window_start + SNIPPET_MAX_CHARS).min(total);
+        let byte_at = |char_ix: usize| -> usize {
+            char_starts.get(char_ix).copied().unwrap_or(trimmed.len())
+        };
+        let mut text = String::new();
+        if window_start > 0 {
+            text.push('…');
+        }
+        let prefix_len = text.len();
+        text.push_str(&trimmed[byte_at(window_start)..byte_at(window_end)]);
+        if window_end < total {
+            text.push('…');
+        }
+        let match_start = prefix_len + (start - byte_at(window_start));
+        return Some(SearchSnippet {
+            match_range: match_start..match_start + (end - start),
+            text,
+        });
+    }
+    None
+}
+
+/// 大小写不敏感子串查找，返回字节区间。逐字符滑动比较（查询通常很短，
+/// 且只对可见行调用），避免小写化后字节长变化导致的区间错位。
+fn find_case_insensitive(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    let needle_chars: Vec<char> = needle.chars().collect();
+    let starts: Vec<usize> = haystack.char_indices().map(|(i, _)| i).collect();
+    let hay_chars: Vec<char> = haystack.chars().collect();
+    'outer: for i in 0..=hay_chars.len().saturating_sub(needle_chars.len()) {
+        for (j, &want) in needle_chars.iter().enumerate() {
+            if !hay_chars[i + j].eq_ignore_ascii_case(&want) && hay_chars[i + j] != want {
+                continue 'outer;
+            }
+        }
+        let start = starts[i];
+        let end = starts
+            .get(i + needle_chars.len())
+            .copied()
+            .unwrap_or(haystack.len());
+        return Some((start, end));
+    }
+    None
+}
+
 /// 存储层的错误码 -> 面向用户的原因（文案随 locale）。
 /// 未知错误码原样透出（含 SQLite 原文），便于用户截图反馈时定位。
 pub fn persist_error_message(code: &str) -> String {
@@ -131,6 +220,43 @@ mod tests {
         );
         // 上限为 0 不 panic。
         assert_eq!(note_title("abc", 0), "…");
+    }
+
+    #[test]
+    fn search_snippet_finds_first_matching_line_case_insensitively() {
+        // 深正文命中：取第一行含查询词的行，区间指向原文命中处（保留原文大小写）。
+        let snippet = search_snippet(
+            "title line\nbody has Meeting notes here\nlater Meeting",
+            "meeting",
+        )
+        .expect("snippet");
+        assert_eq!(snippet.text, "body has Meeting notes here");
+        assert_eq!(&snippet.text[snippet.match_range.clone()], "Meeting");
+        // 查询带首尾空白按 trim 后匹配；空查询/无命中返回 None。
+        assert!(search_snippet("abc", "  bc ").is_some());
+        assert_eq!(search_snippet("abc", ""), None);
+        assert_eq!(search_snippet("abc", "   "), None);
+        assert_eq!(search_snippet("abc", "zzz"), None);
+        assert_eq!(search_snippet("", "abc"), None);
+        // 中文按字符命中，区间是字节偏移且落在字符边界上。
+        let snippet = search_snippet("第一行\n买牛奶和面包", "牛奶").expect("snippet");
+        assert_eq!(&snippet.text[snippet.match_range.clone()], "牛奶");
+    }
+
+    #[test]
+    fn search_snippet_windows_long_lines_around_match() {
+        let line = format!("{}needle{}", "a".repeat(100), "b".repeat(100));
+        let snippet = search_snippet(&line, "NEEDLE").expect("snippet");
+        assert!(
+            snippet.text.starts_with('…'),
+            "前截断应加省略号：{snippet:?}"
+        );
+        assert!(snippet.text.ends_with('…'), "后截断应加省略号：{snippet:?}");
+        assert!(
+            snippet.text.chars().count() <= 62,
+            "窗口应收窄：{snippet:?}"
+        );
+        assert_eq!(&snippet.text[snippet.match_range.clone()], "needle");
     }
 
     #[test]

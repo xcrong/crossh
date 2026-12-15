@@ -1,6 +1,8 @@
+use std::rc::Rc;
+
 use gpui::{
-    AnimationExt, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    px,
+    AnimationExt, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crossh_ui::icons::{self, IconName};
@@ -39,11 +41,16 @@ impl ToastTone {
     }
 }
 
-/// Small, non-interactive feedback label. State and lifetime stay with the caller.
+type DismissHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Small feedback label. Lifetime stays with the caller; by default it is
+/// non-interactive, and setting `on_dismiss` makes the whole toast clickable.
 #[derive(IntoElement)]
 pub struct Toast {
     label: SharedString,
     tone: ToastTone,
+    id: Option<ElementId>,
+    on_dismiss: Option<DismissHandler>,
 }
 
 impl Toast {
@@ -51,6 +58,8 @@ impl Toast {
         Self {
             label: label.into(),
             tone: ToastTone::default(),
+            id: None,
+            on_dismiss: None,
         }
     }
 
@@ -58,12 +67,25 @@ impl Toast {
         self.tone = tone;
         self
     }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn on_dismiss(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for Toast {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let color = self.tone.color();
-        h_flex()
+        let base = h_flex()
             .min_w_0()
             .max_w(px(440.))
             .gap_2()
@@ -83,38 +105,60 @@ impl RenderOnce for Toast {
                     .items_center()
                     .child(icons::icon(self.tone.icon(), 14.).text_color(color)),
             )
-            .child(div().min_w_0().flex_1().child(self.label))
+            .child(div().min_w_0().flex_1().child(self.label));
+        // 无 dismiss 时保持纯展示，与既有非交互样式一致。
+        match (self.id, self.on_dismiss) {
+            (Some(id), Some(handler)) => base
+                .id(id)
+                .cursor_pointer()
+                .on_click(move |event, window, cx| handler(event, window, cx))
+                .into_any_element(),
+            _ => base.into_any_element(),
+        }
     }
 }
 
-/// Positions one Toast above the application's bottom status bar.
+/// Positions stacked Toasts above the application's bottom status bar.
 #[derive(IntoElement)]
 pub struct Toaster {
-    toast: Toast,
+    toasts: Vec<Toast>,
 }
 
 impl Toaster {
-    pub fn new(toast: Toast) -> Self {
-        Self { toast }
+    pub fn new(toasts: Vec<Toast>) -> Self {
+        Self { toasts }
     }
 }
 
 impl RenderOnce for Toaster {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        // 每条新提示按文本重新挂载动画，连续两条相同文案也不会吞掉入场。
-        let anim_id = SharedString::from(format!("toast-{}", self.toast.label));
+        // 每条新提示按唯一 id（缺省时退回序号+文本）挂载动画，连续相同文案也不会吞掉入场。
+        let children = self
+            .toasts
+            .into_iter()
+            .enumerate()
+            .map(|(index, toast)| {
+                let anim_id = match &toast.id {
+                    Some(id) => SharedString::from(format!("toast-{id}")),
+                    None => SharedString::from(format!("toast-{index}-{}", toast.label)),
+                };
+                div()
+                    .child(toast)
+                    .with_animation(anim_id, motion::enter_toast(), |el, t| {
+                        el.opacity(t).mt(px((1.0 - t) * 8.0))
+                    })
+            })
+            .collect::<Vec<_>>();
         div()
             .absolute()
             .left_0()
             .right_0()
             .bottom(px(toaster_bottom_offset(theme::STATUS_BAR_HEIGHT, 8.)))
             .flex()
-            .justify_center()
+            .flex_col()
+            .items_center()
+            .gap_2()
             .px_3()
-            .child(div().child(self.toast).with_animation(
-                anim_id,
-                motion::enter_toast(),
-                |el, t| el.opacity(t).mt(px((1.0 - t) * 8.0)),
-            ))
+            .children(children)
     }
 }

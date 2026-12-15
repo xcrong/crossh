@@ -186,6 +186,7 @@ macro_rules! define_icons {
 }
 
 define_icons! {
+    ArrowDown => "icons/arrow-down.svg",
     ArrowLeft => "icons/arrow-left.svg",
     ArrowLeftRight => "icons/arrow-left-right.svg",
     ArrowRight => "icons/arrow-right.svg",

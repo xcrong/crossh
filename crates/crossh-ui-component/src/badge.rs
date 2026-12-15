@@ -62,7 +62,7 @@ impl RenderOnce for Badge {
         h_flex()
             .flex_shrink_0()
             .justify_center()
-            .px(px(6.))
+            .px_1()
             .py(px(2.))
             .rounded(px(theme::RADIUS_XS))
             .bg(background)

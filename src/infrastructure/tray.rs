@@ -72,6 +72,7 @@ pub(crate) fn spawn(cx: &mut App) {
         let mut state = State {
             icon,
             status,
+            open,
             stop,
             last: None,
         };
@@ -167,6 +168,7 @@ fn dist_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
 struct State {
     icon: TrayIcon,
     status: MenuItem,
+    open: MenuItem,
     stop: MenuItem,
     last: Option<usize>,
 }
@@ -198,15 +200,22 @@ impl State {
     }
 
     fn refresh(&mut self, current: Option<usize>) {
+        // 文本每轮按当前语言刷新（语言切换后菜单项不需重建即可跟随）；
+        // 图标与使能状态只在存活数变化时更新，避免每 2s 重绘图标。
+        let status_text = match current {
+            Some(alive) => status_running(alive),
+            None => status_stopped(),
+        };
+        self.status.set_text(status_text.clone());
+        let _ = self.icon.set_tooltip(Some(status_text));
+        self.open.set_text(&rust_i18n::t!("tray.open_window"));
+        self.stop.set_text(&rust_i18n::t!("tray.stop_daemon"));
         if current == self.last {
             return;
         }
         self.last = current;
         match current {
-            Some(alive) => {
-                let text = status_running(alive);
-                self.status.set_text(text.clone());
-                let _ = self.icon.set_tooltip(Some(text));
+            Some(_) => {
                 // 图标刷新失败只记日志，保留旧图标，不影响轮询。
                 if let Some(icon) = status_icon(true) {
                     let _ = self.icon.set_icon(Some(icon));
@@ -216,8 +225,6 @@ impl State {
                 self.stop.set_enabled(true);
             }
             None => {
-                self.status.set_text(status_stopped());
-                let _ = self.icon.set_tooltip(Some(status_stopped()));
                 // 图标刷新失败只记日志，保留旧图标，不影响轮询。
                 if let Some(icon) = status_icon(false) {
                     let _ = self.icon.set_icon(Some(icon));
@@ -232,15 +239,14 @@ impl State {
     fn on_menu_event(&mut self, event: MenuEvent, cx: &gpui::AsyncApp) {
         match event.id.as_ref() {
             "open" => {
-                // 主实例已运行（菜单只在主实例存在时才有）：新进程的
-                // `try_forward` 会把它变成"给运行实例开窗"后退出。
-                let exe =
-                    std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("crossh"));
-                let _ = std::process::Command::new(exe)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+                // tray 只在主进程存在：直接聚焦/重建主窗口，不再 fork 新进程
+                // 靠单实例转发（多一次进程启停且依赖转发桥）。
+                let handle = cx.clone();
+                cx.foreground_executor()
+                    .spawn(async move {
+                        handle.update(crate::infrastructure::app_menu::show_main_window);
+                    })
+                    .detach();
             }
             "stop" => {
                 // daemon 没了 GUI 就是空壳：停完连 GUI 一起退。

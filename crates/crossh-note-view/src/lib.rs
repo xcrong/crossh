@@ -18,6 +18,10 @@ actions!(
         SaveNote,
         SelectNextNote,
         SelectPrevNote,
+        SelectPageNextNote,
+        SelectPagePrevNote,
+        SelectFirstNote,
+        SelectLastNote,
         EscapePreview,
         ToggleFind,
         FindNext,
@@ -48,6 +52,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNextNote, Some(NOTE_WINDOW_CONTEXT)),
         KeyBinding::new("ctrl-p", SelectPrevNote, Some(NOTE_WINDOW_CONTEXT)),
         KeyBinding::new("ctrl-n", SelectNextNote, Some(NOTE_WINDOW_CONTEXT)),
+        // PageUp/PageDown/Home/End 与 Up/Down 同理：只绑 NoteWindow context，
+        // 编辑器聚焦时由编辑器自己的 Input context 接管光标翻页/行首尾。
+        KeyBinding::new("pageup", SelectPagePrevNote, Some(NOTE_WINDOW_CONTEXT)),
+        KeyBinding::new("pagedown", SelectPageNextNote, Some(NOTE_WINDOW_CONTEXT)),
+        KeyBinding::new("home", SelectFirstNote, Some(NOTE_WINDOW_CONTEXT)),
+        KeyBinding::new("end", SelectLastNote, Some(NOTE_WINDOW_CONTEXT)),
         // Escape 只退出预览：预览是只读视图，退回编辑是安全且可逆的。
         // 关窗改用 ⌘W（见上），由 request_close 的脏检查把关。
         KeyBinding::new("escape", EscapePreview, Some(NOTE_WINDOW_CONTEXT)),
@@ -55,9 +65,12 @@ pub fn init(cx: &mut App) {
         // 当 Input/Textarea 聚焦时（context=Input），仍允许窗口级动作冒泡
         KeyBinding::new("cmd-w", CloseNoteWindow, Some("Input")),
         KeyBinding::new("ctrl-w", CloseNoteWindow, Some("Input")),
+        // ctrl-n 不配对：已被列表导航 SelectNextNote 占用（见上 ctrl-n）。
         KeyBinding::new("cmd-n", NewNote, Some("Input")),
         KeyBinding::new("cmd-s", SaveNote, Some("Input")),
+        KeyBinding::new("ctrl-s", SaveNote, Some("Input")),
         KeyBinding::new("cmd-d", DeleteNote, Some("Input")),
+        KeyBinding::new("ctrl-d", DeleteNote, Some("Input")),
         KeyBinding::new("cmd-shift-p", TogglePreview, Some("Input")),
         KeyBinding::new("ctrl-shift-p", TogglePreview, Some("Input")),
         // 笔记内查找：Cmd/Ctrl+F 开面板，F3 / Cmd+G 翻匹配。
@@ -87,6 +100,7 @@ mod context_menu;
 mod find_panel;
 mod format;
 mod markdown;
+mod nav;
 mod window;
 pub use window::open_note_window;
 

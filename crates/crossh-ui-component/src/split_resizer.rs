@@ -155,22 +155,48 @@ impl SplitResizer {
             .id(self.id)
             .absolute()
             .left_0()
-            .bottom(px(-4.))
+            .bottom(px(-6.))
             .w_full()
-            .h(px(8.))
+            .h(px(12.))
             .cursor_row_resize()
             .when(self.line, |this| {
-                this.flex().items_center().justify_center().child(
-                    div()
-                        .h(px(1.))
-                        .w_full()
-                        .bg(if resizing {
-                            theme::accent()
-                        } else {
-                            theme::border()
-                        })
-                        .hover(|style| style.bg(theme::accent())),
-                )
+                // 12px 命中区：1px 线 + 居中短 grip，hover/拖拽时 grip 转 accent。
+                this.flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .children([
+                        div()
+                            .flex_1()
+                            .h(px(1.))
+                            .bg(if resizing {
+                                theme::accent()
+                            } else {
+                                theme::border()
+                            })
+                            .into_any_element(),
+                        div()
+                            .w(px(28.))
+                            .h(px(3.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(if resizing {
+                                theme::accent()
+                            } else {
+                                theme::border_strong()
+                            })
+                            .hover(|style| style.bg(theme::accent()))
+                            .into_any_element(),
+                        div()
+                            .flex_1()
+                            .h(px(1.))
+                            .bg(if resizing {
+                                theme::accent()
+                            } else {
+                                theme::border()
+                            })
+                            .into_any_element(),
+                    ])
             })
             .on_mouse_down(MouseButton::Left, {
                 let dragging = self.dragging.clone();
@@ -187,26 +213,51 @@ impl SplitResizer {
             .absolute()
             .top_0()
             .when(self.handle_side == SplitHandleSide::Left, |this| {
-                this.left(px(-4.))
+                this.left(px(-6.))
             })
             .when(self.handle_side == SplitHandleSide::Right, |this| {
-                this.right(px(-4.))
+                this.right(px(-6.))
             })
-            .w(px(8.))
+            .w(px(12.))
             .h_full()
             .cursor_col_resize()
             .when(self.line, |this| {
-                this.flex().items_center().justify_center().child(
-                    div()
-                        .w(px(1.))
-                        .h_full()
-                        .bg(if resizing {
-                            theme::accent()
-                        } else {
-                            theme::border()
-                        })
-                        .hover(|style| style.bg(theme::accent())),
-                )
+                this.flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .children([
+                        div()
+                            .flex_1()
+                            .w(px(1.))
+                            .bg(if resizing {
+                                theme::accent()
+                            } else {
+                                theme::border()
+                            })
+                            .into_any_element(),
+                        div()
+                            .w(px(3.))
+                            .h(px(28.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(if resizing {
+                                theme::accent()
+                            } else {
+                                theme::border_strong()
+                            })
+                            .hover(|style| style.bg(theme::accent()))
+                            .into_any_element(),
+                        div()
+                            .flex_1()
+                            .w(px(1.))
+                            .bg(if resizing {
+                                theme::accent()
+                            } else {
+                                theme::border()
+                            })
+                            .into_any_element(),
+                    ])
             })
             .on_mouse_down(MouseButton::Left, {
                 let dragging = self.dragging.clone();

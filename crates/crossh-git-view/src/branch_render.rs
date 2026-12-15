@@ -17,9 +17,13 @@ use crossh_ui_component::{
 };
 
 use super::branch::BranchListState;
+use super::nav::NavMove;
 use super::session::OperationState;
 use super::window::GitWindow;
-use super::{GIT_BRANCH_CONTEXT, MoveBranchDown, MoveBranchUp, SwitchSelectedBranch};
+use super::{
+    GIT_BRANCH_CONTEXT, MoveBranchDown, MoveBranchUp, MoveEnd, MoveHome, MovePageDown, MovePageUp,
+    SwitchSelectedBranch,
+};
 
 /// 复制成功后图标保持反馈状态的时长。
 pub(super) const COPY_FEEDBACK_DURATION: Duration = Duration::from_secs(1);
@@ -79,6 +83,18 @@ impl GitWindow {
         }))
         .on_action(cx.listener(|this, _: &MoveBranchDown, _window, cx| {
             this.move_branch_selection(1, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageUp, _window, cx| {
+            this.move_branch_selection_by(NavMove::PageUp, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageDown, _window, cx| {
+            this.move_branch_selection_by(NavMove::PageDown, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveHome, _window, cx| {
+            this.move_branch_selection_by(NavMove::Home, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveEnd, _window, cx| {
+            this.move_branch_selection_by(NavMove::End, cx);
         }))
         .on_action(cx.listener(|this, _: &SwitchSelectedBranch, _window, cx| {
             this.switch_selected_branch(cx);

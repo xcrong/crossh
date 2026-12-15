@@ -18,6 +18,10 @@ pub(crate) struct WorkspaceSettings {
     /// 仅在分屏布局内生效，不跨标签页切换（横扫标签条会导致视图乱跳）。
     #[serde(default = "default_focus_follows_mouse")]
     pub(crate) focus_follows_mouse: bool,
+    /// 减少动态效果：开启时 GPUI 渲染最终态，overlay/滚动条等动画不播放。
+    /// GPUI 默认不跟随系统偏好，故需显式写入 `App::set_reduce_motion`（boot 与切换时）。
+    #[serde(default)]
+    pub(crate) reduce_motion: bool,
 }
 
 impl Default for WorkspaceSettings {
@@ -26,6 +30,7 @@ impl Default for WorkspaceSettings {
             show_host_sidebar: default_show_host_sidebar(),
             editor_command: None,
             focus_follows_mouse: default_focus_follows_mouse(),
+            reduce_motion: false,
         }
     }
 }
@@ -89,6 +94,16 @@ mod tests {
         .normalized();
         assert_eq!(once.editor_command.as_deref(), Some("zed"));
         assert_eq!(once.clone().normalized(), once);
+    }
+
+    #[test]
+    fn reduce_motion_defaults_off_and_round_trips() {
+        // 缺失键必须回落到 false（serde default 与 Default 须一致），显式 true 被尊重。
+        assert!(!WorkspaceSettings::default().reduce_motion);
+        let missing = toml::from_str::<WorkspaceSettings>("").unwrap();
+        assert!(!missing.reduce_motion, "缺失键应回落到默认值 false");
+        let on = toml::from_str::<WorkspaceSettings>("reduce_motion = true").unwrap();
+        assert!(on.reduce_motion, "显式开启必须被尊重");
     }
 
     #[test]

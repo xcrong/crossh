@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use std::cell::Cell;
 
-use gpui::{Entity, Subscription, Task};
+use gpui::{Entity, Subscription};
 
 use crossh_core::git_status::GitStatus;
 use crossh_session::workspace::{
@@ -45,7 +45,6 @@ pub(crate) struct WorkspaceState {
     pub(crate) git_refresh: BTreeMap<PaneId, GitStatusRefresh>,
     pub(crate) connection: ConnectionState,
     pub(crate) toaster: ToasterState,
-    pub(crate) _toast_task: Option<Task<()>>,
     pub(crate) pane_subscriptions: BTreeMap<PaneId, Subscription>,
     /// 每个 tab 的默认命令只在本次 GUI attach 后执行一次。
     pub(crate) default_command_runs: BTreeSet<TabId>,
@@ -72,7 +71,6 @@ impl WorkspaceState {
             git_refresh: BTreeMap::new(),
             connection: ConnectionState::Connecting,
             toaster: ToasterState::default(),
-            _toast_task: None,
             pane_subscriptions: BTreeMap::new(),
             default_command_runs: BTreeSet::new(),
             split_drag_cell: Rc::new(Cell::new(None)),

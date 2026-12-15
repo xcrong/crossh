@@ -96,6 +96,18 @@ fn selection_highlight_color() -> Hsla {
 const TIMESTAMP_GUTTER_WIDTH: f32 = 104.0;
 const TIMESTAMP_GUTTER_GAP: f32 = 8.0;
 const TIMESTAMP_GUTTER_PADDING: f32 = 8.0;
+/// 窄于此宽度的窗格直接隐藏时间戳栏；更宽时封顶为窗格宽度的四分之一，
+/// 防止固定栏宽挤占窄分屏（200px 窗格里 112px 栏会把终端压到不足两列）。
+const TIMESTAMP_GUTTER_MIN_PANE_WIDTH: f32 = 360.0;
+const TIMESTAMP_GUTTER_MAX_FRACTION: f32 = 0.25;
+
+fn timestamp_gutter_width(pane_width: f32, show_timestamps: bool) -> Pixels {
+    if !show_timestamps || pane_width < TIMESTAMP_GUTTER_MIN_PANE_WIDTH {
+        return px(0.);
+    }
+    px((TIMESTAMP_GUTTER_WIDTH + TIMESTAMP_GUTTER_GAP)
+        .min(pane_width * TIMESTAMP_GUTTER_MAX_FRACTION))
+}
 
 fn timestamp_rows(cells: &[IndexedCell], row_count: usize, columns: usize) -> Vec<TerminalRow> {
     let mut rows = Vec::with_capacity(row_count);
@@ -311,12 +323,7 @@ fn terminal_dimensions(
             font_pixels
         });
 
-    let gutter = if show_timestamps {
-        let available = (f32::from(bounds.size.width) - TIMESTAMP_GUTTER_GAP).max(0.0);
-        px((TIMESTAMP_GUTTER_WIDTH + TIMESTAMP_GUTTER_GAP).min(available))
-    } else {
-        px(0.)
-    };
+    let gutter = timestamp_gutter_width(f32::from(bounds.size.width), show_timestamps);
 
     let mut size = bounds.size;
     size.width -= gutter;
@@ -376,6 +383,7 @@ struct CellLayoutMetrics {
     cell_width: Pixels,
     line_height_px: f32,
     rem_size: Pixels,
+    selection: Option<Range>,
 }
 
 /// Computes the region of the terminal grid that survives parent clipping.
@@ -432,6 +440,7 @@ fn layout_terminal_cells(
             0,
             text_style,
             hover,
+            metrics.selection,
             metrics.minimum_contrast,
             metrics.cell_width,
             metrics.rem_size,
@@ -463,6 +472,7 @@ fn layout_terminal_cells(
             rows_above_viewport as i32,
             text_style,
             hover,
+            metrics.selection,
             metrics.minimum_contrast,
             metrics.cell_width,
             metrics.rem_size,
@@ -556,7 +566,8 @@ fn layout_terminal_cursor(
 }
 
 /// Syncs the terminal to the new dimensions and reports the viewport to the daemon.
-/// Returns the hovered word when the secondary modifier is held over the terminal.
+/// Returns the hovered word under the mouse (plain hover; modifiers only pick
+/// the open destination on click, see `link_open_kind`).
 fn sync_terminal_frame(
     terminal: &Entity<Terminal>,
     terminal_view: &Entity<TerminalView>,
@@ -568,7 +579,9 @@ fn sync_terminal_frame(
         terminal.set_size(dimensions);
         terminal.sync(window, cx);
 
-        (window.modifiers().secondary(cx) && dimensions.bounds.contains(&window.mouse_position()))
+        dimensions
+            .bounds
+            .contains(&window.mouse_position())
             .then(|| terminal.last_content.last_hovered_word.clone())
             .flatten()
     });
@@ -731,6 +744,7 @@ impl Element for TerminalElement {
                         cell_width: dimensions.cell_width,
                         line_height_px,
                         rem_size: window.rem_size(),
+                        selection: selection.map(|s| s.point_range()),
                     },
                     cx,
                 );
@@ -1031,4 +1045,20 @@ fn to_highlighted_range_lines(
     }
 
     Some((start_y, highlighted_range_lines))
+}
+
+#[cfg(test)]
+mod timestamp_gutter_tests {
+    use super::timestamp_gutter_width;
+    use gpui::px;
+
+    #[test]
+    fn gutter_hidden_on_narrow_panes_and_capped_on_wide() {
+        assert_eq!(timestamp_gutter_width(200.0, true), px(0.));
+        assert_eq!(timestamp_gutter_width(359.0, true), px(0.));
+        assert_eq!(timestamp_gutter_width(360.0, true), px(90.0));
+        assert_eq!(timestamp_gutter_width(448.0, true), px(112.0));
+        assert_eq!(timestamp_gutter_width(1000.0, true), px(112.0));
+        assert_eq!(timestamp_gutter_width(1000.0, false), px(0.));
+    }
 }

@@ -2,11 +2,11 @@
 //!
 //! 复用 `TextEditingState`（value / cursor / anchor / IME）作为单一状态源，
 //! 把 `view.rs` 中 2 个 `render_*_editor` 里 90% 逐行相同的
-//! `div().id(...).min_h(38).px_3.py_2.flex.items_center...` 骨架收敛到一处。
+//! `div().id(...).min_h(CONTROL_LG).px_3.py_2.flex.items_center...` 骨架收敛到一处。
 //! 空值 / 选中 / 光标三态 children 直接复用 `text_input` 的同名分支，
 //! 修 IME 选中只需改 `text_input` 一处。
-//! 与 `TextInput` 的差异仅剩容器层：固定 `min_h(38)` 边框骨架 +
-//! 可选横向滚动（`ScrollHandle`），专门服务模态单行编辑。
+//! 与 `TextInput` 的差异：容器层固定 `min_h(CONTROL_LG)` 边框骨架 +
+//! 可选横向滚动（`ScrollHandle`），以及故意大一档的字号/光标（见 `new`）。
 
 use std::rc::Rc;
 
@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use crate::text_input::{
-    TextRun, cursor_text_children, empty_text_children, selection_text_children,
+    TextRun, accent_focus_style, cursor_text_children, empty_text_children, selection_text_children,
 };
 use crate::theme;
 
@@ -56,6 +56,8 @@ impl<V> ModalField<V> {
             placeholder: None,
             prefix_icon: None,
             scroll: None,
+            // 故意比内联 TextInput（12px/16px）大一档：模态里只有一个字段，
+            // 大字号/长光标便于看清输入；这是刻意区分而非漂移。
             caret_height: px(20.),
             text_size: px(14.),
             entity: None,
@@ -214,7 +216,7 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
             .id(id)
             .w_full()
             .min_w_0()
-            .min_h(px(38.))
+            .min_h(px(theme::CONTROL_LG))
             .px_3()
             .py_2()
             .flex()
@@ -228,11 +230,7 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
             .text_color(theme::text())
             .track_focus(&focus)
             .tab_stop(true)
-            .focus(|style| {
-                style
-                    .border_color(theme::accent())
-                    .shadow(theme::elevation_low())
-            })
+            .focus(accent_focus_style)
             .on_click({
                 let focus = focus.clone();
                 move |_ev, window, cx| window.focus(&focus, cx)
@@ -253,7 +251,7 @@ impl<V: EntityInputHandler + 'static> RenderOnce for ModalField<V> {
 
         if let Some(icon) = prefix_icon {
             input = input.child(
-                icons::icon(icon, 15.)
+                icons::icon(icon, icons::ICON_MD)
                     .flex_shrink_0()
                     .text_color(theme::muted_text())
                     .mr_2(),

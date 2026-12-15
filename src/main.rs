@@ -106,13 +106,16 @@ fn run_gui() {
         cx.init_colors();
         crossh_ui::theme::install_crossh_theme(cx);
         crossh_core::bin_boot::load_fonts_or_warn(crossh_ui::assets::load_fonts(cx));
-        features::settings::init();
+        let settings_snapshot = features::settings::init();
+        // GPUI 默认 reduce_motion=false 且不跟随系统偏好：boot 时按持久化偏好显式同步。
+        cx.set_reduce_motion(settings_snapshot.workspace.reduce_motion);
         crossh_terminal_view::set_text_resolver(crossh_core::i18n::text);
         crossh_terminal_view::init(cx);
         features::workspace::shell::init(cx);
         cx.bind_keys([
             gpui::KeyBinding::new("cmd-`", ToggleScratchTerminal, Some("AppShell")),
             gpui::KeyBinding::new("ctrl-`", ToggleScratchTerminal, Some("AppShell")),
+            // cmd-j 不配 ctrl-j：Ctrl+J 在终端里等价 LF（回车），绑此会吞 Enter。
             gpui::KeyBinding::new("cmd-j", ToggleScratchTerminal, Some("AppShell")),
         ]);
         infrastructure::app_menu::install(cx);

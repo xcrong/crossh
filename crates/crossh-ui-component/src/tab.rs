@@ -52,26 +52,40 @@ impl TabStrip {
 
 impl RenderOnce for TabStrip {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let TabStrip {
+            id,
+            children,
+            scroll,
+            border_bottom,
+        } = self;
         let mut strip = div()
-            .id(self.id)
+            .id(id)
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_2()
+            .gap_1()
+            .items_center()
+            .children(children);
+        if let Some(scroll) = scroll {
+            strip = strip.track_scroll(&scroll).restrict_scroll_to_axis();
+            strip.style().overflow.x = Some(gpui::Overflow::Scroll);
+        }
+        // 标签条与侧栏/底栏同属 chrome 层，统一用 sidebar 底；底色/底边线收敛到外层，
+        // 保证横向滚动时不露白边。
+        div()
             .flex()
             .flex_row()
             .h(px(theme::TAB_HEIGHT))
             .flex_shrink_0()
-            .px_2()
-            .gap_1()
-            .items_center()
-            // 标签条与侧栏/底栏同属 chrome 层，统一用 sidebar 底，让内容区的 canvas 更突出。
+            .items_stretch()
             .bg(theme::sidebar())
-            .when(self.border_bottom, |strip| {
-                strip.border_b_1().border_color(theme::border())
+            .when(border_bottom, |row| {
+                row.border_b_1().border_color(theme::border())
             })
-            .children(self.children);
-        if let Some(scroll) = self.scroll {
-            strip = strip.track_scroll(&scroll).restrict_scroll_to_axis();
-            strip.style().overflow.x = Some(gpui::Overflow::Scroll);
-        }
-        strip
+            .child(strip)
     }
 }
 
@@ -120,6 +134,7 @@ pub struct TabItem {
     label_id: ElementId,
     label: SharedString,
     active: bool,
+    unread: bool,
     dot_color: Option<Rgba>,
     tooltip: Option<SharedString>,
     leading_icon: Option<AnyElement>,
@@ -139,6 +154,7 @@ impl TabItem {
             id,
             label: label.into(),
             active: false,
+            unread: false,
             dot_color: None,
             tooltip: None,
             leading_icon: None,
@@ -158,6 +174,12 @@ impl TabItem {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    /// 后台未读：标题加粗提亮 + 状态点加 accent 环（最廉价且不改行高的处理）。
+    pub fn unread(mut self, unread: bool) -> Self {
+        self.unread = unread;
         self
     }
 
@@ -215,6 +237,58 @@ impl TabItem {
     }
 }
 
+/// 标签文字本体：hover/激活/未读三重文字状态 + 状态点 + 前置图标 + 截断标签。
+fn tab_label_body(
+    label: SharedString,
+    active: bool,
+    unread: bool,
+    dot_color: Option<Rgba>,
+    leading_icon: Option<AnyElement>,
+    max_label_width: Pixels,
+) -> gpui::Div {
+    let on_hover_color = if active {
+        theme::text()
+    } else {
+        theme::muted_text()
+    };
+    h_flex()
+        .flex_shrink_0()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .cursor_pointer()
+        .text_xs()
+        .text_color(if active || unread {
+            theme::text()
+        } else {
+            theme::muted_text()
+        })
+        .hover(move |style| style.text_color(on_hover_color))
+        .font_weight(if unread {
+            FontWeight::BOLD
+        } else if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .when_some(dot_color, |view, color| {
+            let dot = StatusDot::new(color).size(px(7.));
+            view.child(if unread {
+                dot.border(theme::accent())
+            } else {
+                dot
+            })
+        })
+        .when_some(leading_icon, |view, icon| view.child(icon))
+        .child(
+            div()
+                .min_w_0()
+                .max_w(max_label_width)
+                .truncate()
+                .child(label),
+        )
+}
+
 impl RenderOnce for TabItem {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let TabItem {
@@ -222,6 +296,7 @@ impl RenderOnce for TabItem {
             label_id,
             label,
             active,
+            unread,
             dot_color,
             tooltip,
             leading_icon,
@@ -233,39 +308,15 @@ impl RenderOnce for TabItem {
             on_drop_tab,
         } = self;
 
-        let on_hover_color = if active {
-            theme::text()
-        } else {
-            theme::muted_text()
-        };
-        let label_view = h_flex()
-            .flex_shrink_0()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .cursor_pointer()
-            .text_xs()
-            .text_color(if active {
-                theme::text()
-            } else {
-                theme::muted_text()
-            })
-            .hover(move |style| style.text_color(on_hover_color))
-            .font_weight(if active {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
-            .when_some(dot_color, |view, color| view.child(StatusDot::new(color)))
-            .when_some(leading_icon, |view, icon| view.child(icon))
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(max_label_width)
-                    .truncate()
-                    .child(label),
-            );
-        let mut label_view = label_view.id(label_id);
+        let mut label_view = tab_label_body(
+            label,
+            active,
+            unread,
+            dot_color,
+            leading_icon,
+            max_label_width,
+        )
+        .id(label_id);
         if let Some(tooltip) = tooltip {
             label_view =
                 label_view.tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into());
@@ -285,9 +336,12 @@ impl RenderOnce for TabItem {
             .px_1()
             .rounded(px(theme::RADIUS_SM))
             // 选中：抬起的胶囊 + 底部 2px mint 指示条（内缩圆角、不改行高）；
-            // 未选中 hover 只提亮到 surface，不抢强调色。
+            // 未选中 hover 走半透明状态层，不显式抬升一档底色、不抢强调色。
             .when(active, |tab| tab.bg(theme::raised()))
-            .when(!active, |tab| tab.hover(|style| style.bg(theme::surface())))
+            .when(!active, |tab| {
+                tab.hover(|style| style.bg(theme::hover_layer()))
+                    .active(|style| style.bg(theme::active_layer()))
+            })
             .child(label_view)
             .children(children);
         if active {

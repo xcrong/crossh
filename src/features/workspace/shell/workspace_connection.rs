@@ -26,6 +26,7 @@ impl AppShell {
             loop {
                 let connecting = weak
                     .update(cx, |this, cx| {
+                        this.workspace_retry_requested.set(false);
                         this.workspace.connection = ConnectionState::Connecting;
                         this.status = Some(crossh_core::i18n::text("workspace.connecting"));
                         cx.notify();
@@ -88,8 +89,9 @@ impl AppShell {
                         });
                     }
                     let _ = weak.update(cx, |this, cx| {
-                        this.workspace.connection =
-                            ConnectionState::Error("workspace connection closed".into());
+                        this.workspace.connection = ConnectionState::Error(
+                            crossh_core::i18n::text("workspace.connection_closed"),
+                        );
                         this.workspace_connection = None;
                         this.status = Some(crossh_core::i18n::text("workspace.reconnecting"));
                         cx.notify();
@@ -102,7 +104,20 @@ impl AppShell {
                 if !retry {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                // 2s 等待拆成 100ms 步进：点「立即重试」置位即跳出，不等满节拍。
+                for _ in 0..20 {
+                    let requested = weak
+                        .update(cx, |this, _cx| {
+                            this.workspace_retry_requested.replace(false)
+                        })
+                        .unwrap_or(true);
+                    if requested {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                }
             }
         }));
     }
@@ -371,7 +386,26 @@ impl AppShell {
         );
     }
 
+    /// 手动确认单个 pane 的程序状态（如 Blocked）：daemon 全局已读 + 本地视图即时清。
+    pub(crate) fn acknowledge_pane_program_status(
+        &mut self,
+        pane_id: PaneId,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_workspace_op(WorkspaceOp::AcknowledgeProgramStatus { pane_id }, cx);
+        if let Some(view) = self.workspace.pane_view(pane_id).cloned() {
+            view.acknowledge_program_status(cx);
+        }
+    }
+
+    /// 错误 pill / 状态栏连接指示器的「立即重试」：唤醒重连等待，不等 2s 节拍。
+    pub(crate) fn retry_workspace_connection_now(&mut self, cx: &mut Context<Self>) {
+        self.workspace_retry_requested.set(true);
+        cx.notify();
+    }
+
     pub(crate) fn activate_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        self.scroll_tab_into_view(tab_id);
         self.send_workspace_op(WorkspaceOp::ActivateTab { tab_id }, cx);
         // 切 tab 自动确认 `done/error`（全局已读，revision-neutral；`blocked` 需手动）
         let panes: Vec<PaneId> = self

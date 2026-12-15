@@ -14,10 +14,14 @@ use crossh_ui_component::{
     selectable_row,
 };
 
+use super::nav::NavMove;
 use super::session::OperationState;
 use super::window::{GitWindow, PendingWorktreeRemove};
 use super::worktree::WorktreeListState;
-use super::{GIT_WORKTREE_CONTEXT, MoveWorktreeDown, MoveWorktreeUp, OpenSelectedWorktree};
+use super::{
+    GIT_WORKTREE_CONTEXT, MoveEnd, MoveHome, MovePageDown, MovePageUp, MoveWorktreeDown,
+    MoveWorktreeUp, OpenSelectedWorktree,
+};
 
 impl GitWindow {
     pub(super) fn render_worktree_list(
@@ -74,6 +78,18 @@ impl GitWindow {
         }))
         .on_action(cx.listener(|this, _: &MoveWorktreeDown, _window, cx| {
             this.move_worktree_selection(1, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageUp, _window, cx| {
+            this.move_worktree_selection_by(NavMove::PageUp, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageDown, _window, cx| {
+            this.move_worktree_selection_by(NavMove::PageDown, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveHome, _window, cx| {
+            this.move_worktree_selection_by(NavMove::Home, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveEnd, _window, cx| {
+            this.move_worktree_selection_by(NavMove::End, cx);
         }))
         .on_action(cx.listener(|this, _: &OpenSelectedWorktree, _window, cx| {
             this.open_selected_worktree(cx);

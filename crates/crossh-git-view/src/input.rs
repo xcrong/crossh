@@ -36,7 +36,7 @@ impl GitWindow {
         }
         if matches!(
             keystroke.key.to_lowercase().as_str(),
-            "up" | "down" | "arrowup" | "arrowdown"
+            "up" | "down" | "arrowup" | "arrowdown" | "pageup" | "pagedown"
         ) {
             return;
         }
@@ -56,6 +56,46 @@ impl GitWindow {
         cx: &mut Context<Self>,
     ) {
         if apply_pointer_selection(&mut self.history_query, event) {
+            cx.notify();
+        }
+    }
+
+    /// Changes 筛选与历史搜索同一语义：Esc 清空并回列表；方向/Page 键不进分发，冒泡到列表导航。
+    pub(super) fn handle_changes_filter_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        if keystroke.key == "escape" {
+            self.changes_filter.clear();
+            self.set_changes_filter(String::new(), cx);
+            window.focus(&self.changes_focus, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if matches!(
+            keystroke.key.to_lowercase().as_str(),
+            "up" | "down" | "arrowup" | "arrowdown" | "pageup" | "pagedown"
+        ) {
+            return;
+        }
+        if dispatch_text_editing_key(&mut self.changes_filter, event, cx) {
+            let query = self.changes_filter.value.clone();
+            self.set_changes_filter(query, cx);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_changes_filter_pointer(
+        &mut self,
+        event: &TextPointerEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if apply_pointer_selection(&mut self.changes_filter, event) {
             cx.notify();
         }
     }
@@ -368,6 +408,8 @@ impl GitWindow {
     fn focused_text_state(&mut self, window: &Window) -> &mut TextEditingState {
         if self.history_search_focus.is_focused(window) {
             &mut self.history_query
+        } else if self.changes_filter_focus.is_focused(window) {
+            &mut self.changes_filter
         } else if self.remote_add_name_focus.is_focused(window) {
             &mut self.remote_add_name
         } else if self.remote_add_url_focus.is_focused(window) {
@@ -384,6 +426,8 @@ impl GitWindow {
     fn focused_text_state_ref(&self, window: &Window) -> &TextEditingState {
         if self.history_search_focus.is_focused(window) {
             &self.history_query
+        } else if self.changes_filter_focus.is_focused(window) {
+            &self.changes_filter
         } else if self.remote_add_name_focus.is_focused(window) {
             &self.remote_add_name
         } else if self.remote_add_url_focus.is_focused(window) {
@@ -461,6 +505,7 @@ impl EntityInputHandler for GitWindow {
         cx: &mut Context<Self>,
     ) {
         let history_search = self.history_search_focus.is_focused(window);
+        let changes_filter = self.changes_filter_focus.is_focused(window);
         let state = self.focused_text_state(window);
         let (start, end) = state
             .ime_replacement
@@ -483,6 +528,8 @@ impl EntityInputHandler for GitWindow {
         window.invalidate_character_coordinates();
         if history_search {
             self.set_history_query(self.history_query.value.clone(), cx);
+        } else if changes_filter {
+            self.set_changes_filter(self.changes_filter.value.clone(), cx);
         } else {
             cx.notify();
         }

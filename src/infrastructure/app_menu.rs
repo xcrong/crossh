@@ -13,7 +13,7 @@ use crate::features::workspace::{AppShell, open_main_window, open_main_window_wi
 use crate::{
     About, CheckForUpdates, CloseActiveTab, CloseWindow, MinimizeWindow, NewTerminal, OpenProject,
     OpenSettings, Quit, ToggleCommandPalette, ToggleFullScreen, ToggleHostSidebar,
-    ToggleTimestamps, ZoomWindow,
+    ToggleScratchTerminal, ToggleTimestamps, ZoomWindow,
 };
 use crossh_core::i18n;
 
@@ -22,15 +22,25 @@ use crate::{Hide, HideOthers, ShowAll};
 
 /// 注册应用级快捷键与处理器，并发布原生菜单。
 pub(crate) fn install(cx: &mut App) {
+    // 菜单项无单独的键位等价声明（gpui MenuItem::action 只带 action），快捷键
+    // 全部来自这里的 KeyBinding，故每个 cmd 绑定都要配 ctrl：非 mac 平台
+    // cmd 即 Super 且常被系统拦截。例外：ctrl-m 不绑——Ctrl+M 在终端里等价
+    // 回车，绑最小化会吞掉终端的 Enter 语义。
     cx.bind_keys([
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("shift-cmd-w", CloseWindow, None),
+        KeyBinding::new("ctrl-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-m", MinimizeWindow, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-o", OpenProject, Some("AppShell")),
+        KeyBinding::new("ctrl-o", OpenProject, Some("AppShell")),
         KeyBinding::new("cmd-t", NewTerminal, Some("AppShell")),
+        KeyBinding::new("ctrl-t", NewTerminal, Some("AppShell")),
         KeyBinding::new("cmd-w", CloseActiveTab, Some("AppShell")),
+        KeyBinding::new("ctrl-w", CloseActiveTab, Some("AppShell")),
         KeyBinding::new("cmd-k", ToggleCommandPalette, None),
         KeyBinding::new("ctrl-k", ToggleCommandPalette, None),
     ]);
@@ -144,11 +154,17 @@ pub(crate) fn refresh(cx: &App) {
             MenuItem::action(i18n::text("app_menu.clear_terminal"), zed_terminal::Clear),
         ]),
         Menu::new(i18n::text("app_menu.view")).items([
+            MenuItem::action(i18n::text("app_menu.command_palette"), ToggleCommandPalette),
+            MenuItem::separator(),
             MenuItem::action(
                 i18n::text("app_menu.toggle_host_sidebar"),
                 ToggleHostSidebar,
             ),
             MenuItem::action(i18n::text("app_menu.toggle_timestamps"), ToggleTimestamps),
+            MenuItem::action(
+                i18n::text("tooltip.scratch_terminal"),
+                ToggleScratchTerminal,
+            ),
         ]),
         Menu::new(i18n::text("app_menu.window")).items([
             MenuItem::action(i18n::text("app_menu.minimize"), MinimizeWindow),

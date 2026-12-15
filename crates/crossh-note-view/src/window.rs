@@ -21,43 +21,46 @@ use crossh_note::{Note, NoteStore};
 use crossh_ui::widgets::ime_caret_bounds;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
-    BadgeTone, Button, ButtonSize, ButtonVariant, SplitResizer, StatusBar, StatusMetric,
-    TextPointerEvent, TextPointerPhase,
+    Banner, BannerTone, Button, ButtonSize, ButtonVariant, SplitResizer, TextPointerEvent,
+    TextPointerPhase,
     context_menu::{ContextMenuState, render_context_menu},
-    filter_text_input, pane_toolbar, status_divider,
+    filter_text_input, pane_toolbar,
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    ListSizingBehavior, ParentElement, Pixels, Point, SharedString, Size,
+    ListSizingBehavior, ParentElement, Pixels, Point, ScrollStrategy, Size,
     StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, UTF16Selection,
     UniformListScrollHandle, Window, WindowBounds, WindowOptions, div, point, px, uniform_list,
 };
 
+use gpui::prelude::FluentBuilder;
+
 use super::context_menu::NoteMenuAction;
-use super::format::{format_note_time, note_title, persist_error_message};
+use super::format::{
+    SearchSnippet, format_note_time, note_title, persist_error_message, search_snippet,
+};
 use super::markdown::render_markdown;
+use super::nav::{
+    LIST_PANE_DEFAULT_WIDTH, LIST_PANE_MIN_WIDTH, NoteNavMove, clamped_list_width_for_viewport,
+    max_list_width_for_viewport, nav_target, uses_compact_note_layout,
+};
+#[cfg(test)]
+use super::nav::{LIST_PANE_MAX_WIDTH, clamp_list_pane_width};
 use super::{
     CloseFind, CloseNoteWindow, DeleteNote, EscapePreview, FindNext, FindPrev, NewNote, SaveNote,
-    SelectNextNote, SelectPrevNote, ToggleFind, TogglePreview,
+    SelectFirstNote, SelectLastNote, SelectNextNote, SelectPageNextNote, SelectPagePrevNote,
+    SelectPrevNote, ToggleFind, TogglePreview,
 };
 
 const NOTE_WINDOW_CONTEXT: &str = "NoteWindow";
 // 预览正文的阅读宽度上限（px）。约 70 个西文字符，超出则居中留白，
 // 避免长行在大窗口里难以扫读。
 const PREVIEW_MAX_WIDTH: f32 = 720.;
-// 笔记列表栏宽度：默认/最小/最大（px）。可拖拽调整，窄窗下由 min 兜底。
-const LIST_PANE_DEFAULT_WIDTH: f32 = 260.;
-const LIST_PANE_MIN_WIDTH: f32 = 180.;
-const LIST_PANE_MAX_WIDTH: f32 = 420.;
 // 编辑器内容的呼吸空间（px）。走 `set_editor_paddings` 而非外壳 padding，
 // 这样行号栏紧贴左边缘，分隔线与文字之间不留多余空档。
 pub(super) const EDITOR_PADDING_X: f32 = theme::SPACE_4;
 pub(super) const EDITOR_PADDING_Y: f32 = theme::SPACE_3;
-
-fn clamp_list_pane_width(width: f32) -> f32 {
-    width.clamp(LIST_PANE_MIN_WIDTH, LIST_PANE_MAX_WIDTH)
-}
 
 /// 指针事件 → `TextEditingState` 的选区运算；搜索框与查找框共用。
 /// 与 `crossh-git-view` 内同名函数语义一致（Down/Drag/Up 三态），两处不合并引擎：
@@ -108,18 +111,6 @@ fn sync_editor_theme(cx: &mut App) {
     c.primary_foreground = Hsla::from(theme::canvas());
 }
 
-/// 状态栏一帧所需的派生状态；集中算好，左右两段渲染只读它。
-struct NoteStatusState {
-    total: usize,
-    pinned: usize,
-    char_count: usize,
-    dirty: bool,
-    save_disabled: bool,
-    title: String,
-    delete_armed: bool,
-    undo_armed: bool,
-}
-
 pub struct NoteWindow {
     store: Option<NoteStore>,
     // open_default 失败时的原因（store 为 None 时必有值），渲染错误行用。
@@ -163,6 +154,10 @@ pub struct NoteWindow {
     // 列表栏宽度与拖拽态：拖拽期间由 SplitResizer 直接写这两处，渲染时读取。
     list_width: Rc<Cell<f32>>,
     list_dragging: Rc<Cell<bool>>,
+    // 紧凑布局（窄于断点）：列表与编辑器二选一全宽，`compact_list_open` 只在
+    // 紧凑态有意义；宽布局恒显示列表（见 `render` 里由视口宽刷新）。
+    compact_layout: bool,
+    compact_list_open: bool,
     window_focus: FocusHandle,
     _content_sub: Subscription,
     pub(super) context_menu: Option<ContextMenuState<NoteMenuAction>>,
@@ -222,6 +217,25 @@ impl NoteWindow {
             log::warn!("note recovery notice dismissed: {msg}");
         }
         cx.notify();
+    }
+
+    /// 库打开错误横幅的重试：走与 `new` 相同的打开路径，成功即挂库并加载列表。
+    fn retry_open_store(&mut self, cx: &mut Context<Self>) {
+        if self.store.is_some() {
+            return;
+        }
+        match NoteStore::open_default() {
+            Ok(store) => {
+                self.store_error = None;
+                self.attach_store(store, cx);
+            }
+            Err(e) => {
+                log::warn!("note store reopen failed: {e}");
+                self.store_error =
+                    Some(rust_i18n::t!("note.error.store_open", error = e).to_string());
+                cx.notify();
+            }
+        }
     }
 
     /// 测试专用构造：不碰用户真实笔记库。
@@ -328,6 +342,8 @@ impl NoteWindow {
             list_scroll: UniformListScrollHandle::default(),
             list_width: Rc::new(Cell::new(LIST_PANE_DEFAULT_WIDTH)),
             list_dragging: Rc::new(Cell::new(false)),
+            compact_layout: false,
+            compact_list_open: false,
             window_focus: cx.focus_handle(),
             _content_sub,
             context_menu: None,
@@ -642,25 +658,76 @@ impl NoteWindow {
 
     fn select_note_focused(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.select_note(id, cx);
+        // 紧凑布局里列表占着整宽：选中成功就关列表回到编辑器，否则用户选完看不到正文。
+        // 脏保护失败（选中未变）时不关，避免把人留在无事可做的空列表上。
+        if self.compact_layout && self.selected_id == Some(id) {
+            self.compact_list_open = false;
+        }
+        window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
+    }
+
+    /// 紧凑布局下切换列表的可见性（状态栏按钮）；宽布局下按钮不渲染，此处也无操作。
+    fn toggle_compact_list(&mut self, cx: &mut Context<Self>) {
+        if self.compact_layout {
+            self.compact_list_open = !self.compact_list_open;
+            cx.notify();
+        }
+    }
+
+    /// 当前帧列表实际占宽：紧凑且未展开时为 0（编辑器占整宽），其余按视口钳制。
+    pub(super) fn visible_list_width(&self, viewport_width: f32) -> f32 {
+        if self.compact_layout && !self.compact_list_open {
+            0.
+        } else {
+            clamped_list_width_for_viewport(self.list_width.get(), viewport_width)
+        }
+    }
+
+    /// 跳到指定行：复用 `select_note` 的脏保护，成功后把选中行滚进可视区再聚焦编辑器。
+    /// 脏保护拒绝切换时不滚动——要滚的是仍在编辑器里的那篇，不是被拒的目标行。
+    fn move_to_index(&mut self, next: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.notes.get(next) else {
+            return;
+        };
+        let id = note.id;
+        self.select_note(id, cx);
+        if self.selected_id == Some(id) {
+            self.list_scroll
+                .scroll_to_item(next, ScrollStrategy::Nearest);
+        }
         window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
     }
 
     /// 键盘导航：按 delta 移动选中（越界钳制），复用 select_note 的脏保护，
     /// 切换后聚焦编辑器，空列表直接忽略。
     fn move_selection(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.notes.is_empty() {
-            return;
-        }
-        let len = self.notes.len() as i32;
+        self.move_selection_by(NoteNavMove::from_direction(delta), window, cx);
+    }
+
+    /// 键盘导航（PageUp/PageDown/Home/End）：目标下标由 `nav::nav_target` 纯计算。
+    fn move_selection_by(&mut self, mv: NoteNavMove, window: &mut Window, cx: &mut Context<Self>) {
         let current = self
             .selected_id
-            .and_then(|id| self.notes.iter().position(|n| n.id == id))
-            .map(|i| i as i32)
-            .unwrap_or(if delta > 0 { -1 } else { len });
-        let next = current.saturating_add(delta).clamp(0, len - 1) as usize;
-        let id = self.notes[next].id;
-        self.select_note(id, cx);
-        window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
+            .and_then(|id| self.notes.iter().position(|n| n.id == id));
+        let Some(next) = nav_target(current, self.notes.len(), mv) else {
+            return;
+        };
+        self.move_to_index(next, window, cx);
+    }
+
+    /// Escape 的分发顺序：先关右键菜单（共享菜单组件自己也会处理 Esc，两条路径都收敛到
+    /// `close_context_menu` 的 `take()`，重复执行是无操作），再退预览，最后才走关窗脏检查。
+    /// 菜单开着时按 Esc 绝不能关窗——菜单项还没选，关窗等于把刚点的操作吞掉。
+    fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.is_some() {
+            self.close_context_menu(cx);
+            return;
+        }
+        if self.preview {
+            self.toggle_preview(window, cx);
+        } else {
+            self.request_close(window, cx);
+        }
     }
 
     fn save_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -868,20 +935,34 @@ impl NoteWindow {
         cx.notify();
     }
 
-    fn toggle_pin(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(store) = &self.store
-            && let Some(note) = self.notes.iter().find(|n| n.id == id)
-        {
-            if let Err(e) = store.set_pinned(id, !note.pinned) {
+    /// 置顶切换只改这一行：就地翻转 `pinned`，不全量 reload（那会打断正在编辑的草稿
+    /// 的脏保护与列表位置），也不抢焦点（点的是未选中行时，用户正文编辑不应被打断）。
+    /// 代价是列表排序滞后到下次刷新，与 `upsert_note_in_place` 同一取舍。
+    fn toggle_pin(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(pinned) = self
+            .notes
+            .iter()
+            .find(|n| n.id == id)
+            .map(|note| note.pinned)
+        else {
+            return;
+        };
+        let Some(store) = &self.store else {
+            return;
+        };
+        match store.set_pinned(id, !pinned) {
+            Ok(()) => {
+                if let Some(note) = self.notes.iter_mut().find(|n| n.id == id) {
+                    note.pinned = !pinned;
+                }
+            }
+            Err(e) => {
                 log::warn!("note persist failed: {e}");
                 self.persist_error = Some(persist_error_message(&e));
                 self.persist_error_code = Some(e);
             }
-            self.reload_notes(cx);
-            if self.selected_id.is_some() {
-                window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
-            }
         }
+        cx.notify();
     }
 
     /// 记录编辑器当前载入的正文快照（判脏基准），归属当前选中项；无选中则作废。
@@ -980,13 +1061,83 @@ impl NoteWindow {
         text("note.status.no_selection")
     }
 
-    /// 列表单行：标题（首行，超长加省略号）+ 第二行小字（更新时间 · 字数）+ 置顶按钮。
+    /// 第二行：搜索命中片段优先（命中段着色），无片段回落到时间·字数。
+    fn note_second_line(snippet: Option<SearchSnippet>, meta: String) -> AnyElement {
+        match snippet {
+            Some(snippet) => {
+                let (before, matched, after) = (
+                    snippet.text[..snippet.match_range.start].to_string(),
+                    snippet.text[snippet.match_range.clone()].to_string(),
+                    snippet.text[snippet.match_range.end..].to_string(),
+                );
+                let part = |text: String, color: gpui::Rgba, weight: FontWeight| {
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .font_weight(weight)
+                        .text_color(color)
+                        .child(text)
+                };
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .overflow_hidden()
+                    .text_xs()
+                    .font_family("Lilex")
+                    .text_color(theme::faint_text())
+                    .when(!before.is_empty(), |row| {
+                        row.child(part(before, theme::faint_text(), FontWeight::NORMAL))
+                    })
+                    .child(part(matched, theme::accent(), FontWeight::SEMIBOLD))
+                    .when(!after.is_empty(), |row| {
+                        row.child(part(after, theme::faint_text(), FontWeight::NORMAL))
+                    })
+                    .into_any_element()
+            }
+            None => div()
+                .w_full()
+                .truncate()
+                .text_xs()
+                // 时间/字数用 Lilex 等宽数字对齐，弱化为 faint 与标题的 text 拉开层级。
+                .font_family("Lilex")
+                .text_color(theme::faint_text())
+                .child(meta)
+                .into_any_element(),
+        }
+    }
+
+    /// 置顶按钮：图标着色与 tooltip 随置顶态切换。
+    fn pin_button(note_id: i64, pinned: bool, cx: &mut Context<Self>) -> AnyElement {
+        Button::new(("pin", note_id as usize))
+            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+            .variant(ButtonVariant::Ghost)
+            .icon(
+                icons::icon(icons::IconName::Pin, 13.).text_color(if pinned {
+                    theme::accent()
+                } else {
+                    theme::faint_text()
+                }),
+            )
+            .tooltip(if pinned {
+                text("note.action.unpin")
+            } else {
+                text("note.action.pin")
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(note_id, cx)))
+            .into_any_element()
+    }
+
+    /// 列表单行：标题（首行，超长加省略号）+ 第二行小字 + 置顶按钮。
+    /// 搜索时第二行换成命中片段（命中 span 着色），否则是更新时间 · 字数——
+    /// 只显示标题的话，深正文命中与标题命中长得一样，无法区分。
     /// `uniform_list` 只对可视区调用本方法，故行内必须自带完整 padding/border。
     fn render_note_row(&mut self, note: &Note, cx: &mut Context<Self>) -> AnyElement {
         let is_selected = Some(note.id) == self.selected_id;
         let id = note.id;
-        let pin_label = if note.pinned { "📌 " } else { "" };
-        let title = format!("{}{}", pin_label, note_title(&note.content, 30));
+        // 置顶态由右侧 Pin 图标（着色+tooltip）表达，标题不再叠 emoji 前缀。
+        let title = note_title(&note.content, 30);
         let meta = rust_i18n::t!(
             "note.list.meta",
             time = format_note_time(note.updated_at),
@@ -997,6 +1148,11 @@ impl NoteWindow {
                 .unwrap_or_else(|| note.content.chars().count())
         )
         .to_string();
+        let query = self.search_query.value.trim().to_string();
+        let snippet = (!query.is_empty())
+            .then(|| search_snippet(&note.content, &query))
+            .flatten();
+        let second_line = Self::note_second_line(snippet, meta);
         let transparent = gpui::Rgba {
             r: 0.,
             g: 0.,
@@ -1050,354 +1206,133 @@ impl NoteWindow {
                         .text_color(theme::text())
                         .child(title),
                 )
-                .child(
-                    Button::new(("pin", id as usize))
-                        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                        .variant(ButtonVariant::Ghost)
-                        .icon(
-                            icons::icon(icons::IconName::Pin, 13.).text_color(if note.pinned {
-                                theme::accent()
-                            } else {
-                                theme::faint_text()
-                            }),
-                        )
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.toggle_pin(id, window, cx)),
-                        ),
-                ),
+                .child(Self::pin_button(id, note.pinned, cx)),
         )
-        .child(
-            div()
-                .w_full()
-                .truncate()
-                .text_xs()
-                // 时间/字数用 Lilex 等宽数字对齐，弱化为 faint 与标题的 text 拉开层级。
-                .font_family("Lilex")
-                .text_color(theme::faint_text())
-                .child(meta),
-        )
+        .child(second_line)
         .into_any_element()
     }
 
-    fn render_status_bar(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let state = NoteStatusState {
-            total: self.notes.len(),
-            pinned: self.notes.iter().filter(|n| n.pinned).count(),
-            // `len_chars()` 是 O(1) 的树长度，不扫全文（早前是 `value().chars().count()`，
-            // 每帧把整篇正文物化再数一遍）。
-            char_count: self.content_state.read(cx).text().len_chars(),
-            dirty: self.is_dirty(cx),
-            save_disabled: self.is_save_disabled(cx),
-            title: self.status_title(cx),
-            // 删除二次确认进行中：在状态栏明示“再按一次确认删除”。
-            delete_armed: self.selected_id.is_some() && self.pending_delete_id == self.selected_id,
-            // 软删后可撤销：与“再按一次确认删除”同一处表达状态，不引入 Toast/弹窗。
-            undo_armed: self.pending_restore_id.is_some(),
-        };
-        let left = self.render_note_status_left(&state, cx);
-        let actions = self.render_note_status_actions(&state, cx);
-
-        StatusBar::new("note-status-bar")
-            .child(left)
-            .child(actions)
-            .into_any_element()
-    }
-
-    /// 状态栏左段：图标、标题，以及按状态顺序追加的度量徽标。
-    fn render_note_status_left(
-        &self,
-        state: &NoteStatusState,
+    /// 关闭按钮（横幅共用）：小图标按钮，tooltip 为标签。`debug` 非空时外包一层
+    /// div 供测试按选择器点击（Button 本身不带 `debug_selector`）。
+    fn banner_dismiss_button(
+        id: &'static str,
+        debug: Option<&'static str>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let mut left = div()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(theme::SPACE_2))
-            .child(icons::icon(icons::IconName::FileText, 13.).text_color(theme::accent()))
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(px(240.))
-                    .truncate()
-                    .text_color(theme::text())
-                    .child(SharedString::from(state.title.clone())),
-            );
-        if state.total > 0 {
-            // 标题与计数之间用共享竖线分隔：28px 底栏内标题是身份、其余是状态。
-            left = left.child(status_divider()).child(
-                StatusMetric::new(
-                    rust_i18n::t!("note.status.note_count", count = state.total).to_string(),
-                )
-                .tone(BadgeTone::Neutral),
-            );
-        }
-        if state.pinned > 0 {
-            left = left
-                .child(StatusMetric::new(format!("📌 {}", state.pinned)).tone(BadgeTone::Accent));
-        }
-        if state.dirty {
-            left =
-                left.child(StatusMetric::new(text("note.status.unsaved")).tone(BadgeTone::Warning));
-        }
-        // 把一篇已有笔记的正文删空了：自动保存静默（不写库、也不删库），只留下永久的
-        // 「未保存」+ 灰保存按钮，用户读不出原因。用 muted 而非红色：这还不是错误，
-        // 而是「当前不会被写库」的解释（主动保存的解释走 `persist_error`）。
-        // 按 ⌘S 后横幅说的是同一句文案，这条就让位——两份并排出现只是重复。
-        if self.is_clearing_existing_note(cx)
-            && self.persist_error_code.as_deref() != Some("empty_content")
-        {
-            left = left.child(
-                div()
-                    .id("note-empty-hint")
-                    .debug_selector(|| "note-empty-hint".into())
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme::muted_text())
-                    .child(text("note.error.empty_content")),
-            );
-        }
-        if state.delete_armed {
-            left = left.child(
-                StatusMetric::new(text("note.status.confirm_delete")).tone(BadgeTone::Danger),
-            );
-        }
-        if state.undo_armed {
-            left = left.child(
-                StatusMetric::new(text("note.status.deleted_undoable")).tone(BadgeTone::Warning),
-            );
-        }
-        if self.preview {
-            left = left.child(StatusMetric::new(text("note.action.preview")).tone(BadgeTone::Info));
-        } else if state.char_count > 0 {
-            left = left.child(
-                StatusMetric::new(
-                    rust_i18n::t!("note.status.char_count", count = state.char_count).to_string(),
-                )
-                .tone(BadgeTone::Neutral),
-            );
-        }
-        left
-    }
-
-    /// 状态栏右段：新建 / 保存 /（可撤销时）撤销 / 删除 / 预览。
-    fn render_note_status_actions(
-        &self,
-        state: &NoteStatusState,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut actions = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(theme::SPACE_1))
-            .child(
-                Button::new("note-status-new")
-                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                    .variant(ButtonVariant::Ghost)
-                    .icon(icons::icon(icons::IconName::Plus, 13.).text_color(theme::muted_text()))
-                    .tooltip(text("note.action.new_note"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
-            )
-            .child(
-                Button::new("note-status-save")
-                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                    .variant(ButtonVariant::Ghost)
-                    .icon(icons::icon(icons::IconName::Save, 13.).text_color(
-                        if state.dirty && !state.save_disabled {
-                            theme::accent()
-                        } else {
-                            theme::muted_text()
-                        },
-                    ))
-                    .tooltip(text("note.action.save"))
-                    .disabled(state.save_disabled)
-                    .on_click(cx.listener(|this, _, window, cx| this.save_current(window, cx))),
-            );
-        // 软删后**额外**多一个撤销位，而不是用它替换删除按钮：`pending_restore_id`
-        // 会一直留到下次删除、切换选中笔记或撤销为止，替换的话鼠标用户在整个会话里
-        // 都点不到删除（⌘D 只绑在编辑器的 Input context，列表侧没有入口）。
-        // 代价只是多一个 22px 图标位。
-        if state.undo_armed
-            && let Some(id) = self.pending_restore_id
-        {
-            actions = actions.child(
-                // Button 本身不带 `debug_selector`（那是 gpui 的 Element 能力），包一层
-                // div 只为让测试能断言「撤销按钮在/不在」。
-                div()
-                    .debug_selector(|| "note-status-undo".into())
-                    .flex_shrink_0()
-                    .child(
-                        Button::new("note-status-undo")
-                            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                            .variant(ButtonVariant::Ghost)
-                            .icon(
-                                icons::icon(icons::IconName::RefreshCw, 13.)
-                                    .text_color(theme::accent()),
-                            )
-                            .tooltip(text("note.action.undo_delete"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.undo_delete(id, window, cx)
-                            })),
-                    ),
-            );
-        }
-        actions
-            .child(self.render_note_status_delete_button(state, cx))
-            .child(self.render_note_status_preview_button(cx))
-    }
-
-    fn render_note_status_delete_button(
-        &self,
-        state: &NoteStatusState,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new("note-status-delete")
-            .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-            // 二次确认进行中变红，松手即 UI 级确认（无弹窗）。
-            .variant(if state.delete_armed {
-                ButtonVariant::Danger
-            } else {
-                ButtonVariant::Ghost
-            })
-            .icon(
-                icons::icon(icons::IconName::Trash, 13.).text_color(if state.delete_armed {
-                    theme::canvas()
-                } else {
-                    theme::muted_text()
-                }),
-            )
-            .tooltip(if state.delete_armed {
-                text("note.action.confirm_delete")
-            } else {
-                text("note.action.delete")
-            })
-            .disabled(self.selected_id.is_none())
-            .on_click(cx.listener(|this, _, window, cx| this.delete_current(window, cx)))
-    }
-
-    fn render_note_status_preview_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("note-status-preview")
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let button = Button::new(id)
             .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
             .variant(ButtonVariant::Ghost)
-            .selected(self.preview)
-            .icon(if self.preview {
-                icons::icon(icons::IconName::Pencil, 13.).text_color(theme::accent())
-            } else {
-                icons::icon(icons::IconName::FileText, 13.).text_color(theme::muted_text())
-            })
-            .tooltip(if self.preview {
-                text("note.action.edit")
-            } else {
-                text("note.action.preview")
-            })
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
+            .icon(icons::icon(icons::IconName::X, 13.).text_color(theme::muted_text()))
+            .tooltip(text("note.action.dismiss"))
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)));
+        match debug {
+            Some(selector) => div()
+                .debug_selector(move || selector.into())
+                .flex_shrink_0()
+                .child(button)
+                .into_any_element(),
+            None => button.into_any_element(),
+        }
     }
 
     /// 列表顶部横幅：库错误 / 查询失败 / 中性提示 / 洗库提示，按此顺序堆叠。
-    /// 统一低透明度 tinted 底 + 同色低透明边框 + 亮色字，不用满强边框横贯列表。
+    /// 统一走共享 `Banner`：错误用 Danger 带重试，中性/洗库用 Warning 可关闭；
+    /// 此前四处近乎复制的 tinted div 只有关闭入口不一致（仅洗库可关）。
     fn render_list_banners(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut banners: Vec<AnyElement> = Vec::new();
-        // 列表顶部错误行：store 打不开 / 查询失败 / 洗过库时可见。
         if let Some(e) = self.store_error.clone() {
             banners.push(
-                div()
-                    .id("note-store-error")
-                    .mx(px(theme::SPACE_2))
-                    .mt(px(theme::SPACE_2))
-                    .px(px(theme::SPACE_2))
-                    .py(px(theme::SPACE_1))
-                    .rounded(px(theme::RADIUS_SM))
-                    .bg(Hsla::from(theme::danger()).opacity(0.12))
-                    .border_1()
-                    .border_color(Hsla::from(theme::danger()).opacity(0.4))
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(SharedString::from(e))
+                Banner::new("note-store-error")
+                    .tone(BannerTone::Danger)
+                    .icon(icons::icon(icons::IconName::CircleX, 14.).text_color(theme::danger()))
+                    .title(e)
+                    .action(
+                        Button::new("note-store-retry")
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .label(text("note.action.retry"))
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_open_store(cx))),
+                    )
                     .into_any_element(),
             );
         }
         if let Some(e) = self.list_error.clone() {
             banners.push(
-                div()
-                    .id("note-list-error")
-                    .mx(px(theme::SPACE_2))
-                    .mt(px(theme::SPACE_2))
-                    .px(px(theme::SPACE_2))
-                    .py(px(theme::SPACE_1))
-                    .rounded(px(theme::RADIUS_SM))
-                    .bg(Hsla::from(theme::danger()).opacity(0.12))
-                    .border_1()
-                    .border_color(Hsla::from(theme::danger()).opacity(0.4))
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(SharedString::from(e))
+                Banner::new("note-list-error")
+                    .tone(BannerTone::Danger)
+                    .icon(icons::icon(icons::IconName::CircleX, 14.).text_color(theme::danger()))
+                    .title(e)
+                    .action(
+                        Button::new("note-list-retry")
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .label(text("note.action.retry"))
+                            .on_click(cx.listener(|this, _, _, cx| this.reload_notes(cx))),
+                    )
+                    .action(Self::banner_dismiss_button(
+                        "note-list-error-dismiss",
+                        None,
+                        cx,
+                        |this, cx| {
+                            this.list_error = None;
+                            cx.notify();
+                        },
+                    ))
                     .into_any_element(),
             );
         }
-        // 列表顶部中性提示行（如撤销恢复被搜索挡住）。与错误行同构，但用 accent 色：
-        // 这不是"现在坏了"，而是"操作生效了，只是当前视图看不到"。
+        // 中性提示（如撤销恢复被搜索挡住）：操作已生效，只是当前视图看不到，给关闭即可。
         if let Some(msg) = self.list_notice.clone() {
             banners.push(
                 div()
-                    .id("note-list-notice")
                     .debug_selector(|| "note-list-notice".into())
-                    .mx(px(theme::SPACE_2))
-                    .mt(px(theme::SPACE_2))
-                    .px(px(theme::SPACE_2))
-                    .py(px(theme::SPACE_1))
-                    .rounded(px(theme::RADIUS_SM))
-                    .bg(Hsla::from(theme::accent()).opacity(0.12))
-                    .border_1()
-                    .border_color(Hsla::from(theme::accent()).opacity(0.4))
-                    .text_xs()
-                    .text_color(theme::accent())
-                    .child(SharedString::from(msg))
+                    .w_full()
+                    .flex_shrink_0()
+                    .child(
+                        Banner::new("note-list-notice")
+                            .tone(BannerTone::Warning)
+                            .icon(
+                                icons::icon(icons::IconName::ShieldAlert, 14.)
+                                    .text_color(theme::warning()),
+                            )
+                            .title(msg)
+                            .action(Self::banner_dismiss_button(
+                                "note-list-notice-dismiss",
+                                None,
+                                cx,
+                                |this, cx| {
+                                    this.list_notice = None;
+                                    cx.notify();
+                                },
+                            ))
+                            .into_any_element(),
+                    )
                     .into_any_element(),
             );
         }
-        // 洗库提示：与错误行同构（列表顶部一条醒目行），但用 warning 色——
-        // 这不是“现在坏了”，而是“旧数据已经搬到别处了”，指向还在的备份文件。
-        // 可关闭：永久占一行会挤列表；关掉后备份路径已写进日志（见 `dismiss_recovery_notice`）。
+        // 洗库提示：旧数据已搬去备份文件，可关闭；关掉后备份路径已写进日志。
         if let Some(msg) = self.recovery_notice.clone() {
             banners.push(
                 div()
-                    .id("note-recovery-notice")
                     .debug_selector(|| "note-recovery-notice".into())
-                    .mx(px(theme::SPACE_2))
-                    .mt(px(theme::SPACE_2))
-                    .px(px(theme::SPACE_2))
-                    .py(px(theme::SPACE_1))
-                    .flex()
-                    .items_center()
-                    .gap(px(theme::SPACE_1))
-                    .rounded(px(theme::RADIUS_SM))
-                    .bg(Hsla::from(theme::warning()).opacity(0.12))
-                    .border_1()
-                    .border_color(Hsla::from(theme::warning()).opacity(0.4))
-                    .text_xs()
-                    .text_color(theme::warning())
-                    .child(div().min_w_0().flex_1().child(SharedString::from(msg)))
+                    .w_full()
+                    .flex_shrink_0()
                     .child(
-                        // 包一层 div 只因为 Button 不带 `debug_selector`：测试靠它断言
-                        // 关闭按钮真的存在并点击它。
-                        div()
-                            .debug_selector(|| "note-recovery-dismiss".into())
-                            .flex_shrink_0()
-                            .child(
-                                Button::new("note-recovery-dismiss")
-                                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                                    .variant(ButtonVariant::Ghost)
-                                    .icon(
-                                        icons::icon(icons::IconName::X, 13.)
-                                            .text_color(theme::warning()),
-                                    )
-                                    .tooltip(text("note.action.dismiss"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.dismiss_recovery_notice(cx)
-                                    })),
-                            ),
+                        Banner::new("note-recovery-notice")
+                            .tone(BannerTone::Warning)
+                            .icon(
+                                icons::icon(icons::IconName::ShieldAlert, 14.)
+                                    .text_color(theme::warning()),
+                            )
+                            .title(msg)
+                            .action(Self::banner_dismiss_button(
+                                "note-recovery-dismiss",
+                                Some("note-recovery-dismiss"),
+                                cx,
+                                |this, cx| this.dismiss_recovery_notice(cx),
+                            ))
+                            .into_any_element(),
                     )
                     .into_any_element(),
             );
@@ -1472,7 +1407,8 @@ impl NoteWindow {
     }
 
     /// 左侧列表栏：搜索条 + 顶部横幅 + 列表本体 + 可拖拽分隔条。
-    fn render_note_list_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// 宽度按当前视口钳制（`viewport − 编辑器最小宽`），窄窗拖宽也不会挤裁编辑器。
+    fn render_note_list_pane(&mut self, viewport_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let banners = self.render_list_banners(cx);
         let body = self.render_list_body(cx);
         // 搜索条收敛到 40px 工具栏（pane_toolbar 与标签条同高、hairline 下边）：
@@ -1492,14 +1428,14 @@ impl NoteWindow {
             .on_pointer_select(cx.listener(Self::handle_search_pointer)),
         );
         // 列表栏宽度可拖拽（SplitResizer 直接写 list_width，拖拽中每次鼠标移动重绘）。
-        let list_width = clamp_list_pane_width(self.list_width.get());
+        let list_width = clamped_list_width_for_viewport(self.list_width.get(), viewport_width);
         let resizer = SplitResizer::new(
             "note-list-resize",
             self.list_dragging.clone(),
             self.list_width.clone(),
         )
         .min_width(LIST_PANE_MIN_WIDTH)
-        .max_width(LIST_PANE_MAX_WIDTH);
+        .max_width(max_list_width_for_viewport(viewport_width));
         div()
             .relative()
             .w(px(list_width))
@@ -1551,22 +1487,29 @@ impl NoteWindow {
             // 落库失败横幅：贴在编辑区上方。用户此前只能看到"保存没反应"+ 永久亮着的
             // "未保存"，无从判断是磁盘满、库损坏还是别的。
             let persist_banner: Option<AnyElement> = self.persist_error.clone().map(|e| {
-                div()
-                    .id("note-persist-error")
-                    .w_full()
-                    .flex_shrink_0()
-                    .mx(px(EDITOR_PADDING_X))
-                    .mt(px(EDITOR_PADDING_Y))
-                    .px(px(theme::SPACE_3))
-                    .py(px(theme::SPACE_2))
-                    .mb(px(theme::SPACE_2))
-                    .rounded(px(theme::RADIUS_MD))
-                    .bg(Hsla::from(theme::danger()).opacity(0.12))
-                    .border_1()
-                    .border_color(Hsla::from(theme::danger()).opacity(0.4))
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(SharedString::from(e))
+                Banner::new("note-persist-error")
+                    .tone(BannerTone::Danger)
+                    .icon(icons::icon(icons::IconName::CircleX, 14.).text_color(theme::danger()))
+                    .title(e)
+                    .action(
+                        Button::new("note-persist-retry")
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .label(text("note.action.retry"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_current(window, cx)),
+                            ),
+                    )
+                    .action(Self::banner_dismiss_button(
+                        "note-persist-dismiss",
+                        None,
+                        cx,
+                        |this, cx| {
+                            this.persist_error = None;
+                            this.persist_error_code = None;
+                            cx.notify();
+                        },
+                    ))
                     .into_any_element()
             });
             // 编辑区铺满整个右栏：原先在外面套 `p_2` + 边框 + 圆角做成"卡片"，
@@ -1609,14 +1552,8 @@ impl NoteWindow {
         .on_action(
             cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
         )
-        // Escape 只退出预览；预览已关时兜底走脏检查关窗，避免"按了没反应"。
-        .on_action(cx.listener(|this, _: &EscapePreview, window, cx| {
-            if this.preview {
-                this.toggle_preview(window, cx);
-            } else {
-                this.request_close(window, cx);
-            }
-        }))
+        // Escape：先关右键菜单，再退预览，最后兜底走脏检查关窗（见 `on_escape`）。
+        .on_action(cx.listener(|this, _: &EscapePreview, window, cx| this.on_escape(window, cx)))
         .on_action(cx.listener(|this, _: &DeleteNote, window, cx| this.delete_current(window, cx)))
         // 列表键盘导航：Up/ctrl-p 上一条，Down/ctrl-n 下一条（复用脏保护）。
         .on_action(
@@ -1625,6 +1562,18 @@ impl NoteWindow {
         .on_action(
             cx.listener(|this, _: &SelectPrevNote, window, cx| this.move_selection(-1, window, cx)),
         )
+        .on_action(cx.listener(|this, _: &SelectPageNextNote, window, cx| {
+            this.move_selection_by(NoteNavMove::PageDown, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &SelectPagePrevNote, window, cx| {
+            this.move_selection_by(NoteNavMove::PageUp, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &SelectFirstNote, window, cx| {
+            this.move_selection_by(NoteNavMove::Home, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &SelectLastNote, window, cx| {
+            this.move_selection_by(NoteNavMove::End, window, cx)
+        }))
         .key_context(NOTE_WINDOW_CONTEXT)
         .on_action(cx.listener(|this, _: &ToggleFind, window, cx| this.toggle_find(window, cx)))
         .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(cx)))
@@ -1800,25 +1749,38 @@ impl Focusable for NoteWindow {
 impl gpui::Render for NoteWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 主题已在 new_uncoupled 同步（静态深色固定），render 内不再每帧重写全局主题。
-        let list = self.render_note_list_pane(cx);
-        let right = self.render_note_right_pane(cx);
+        // 紧凑断点按实际视口宽刷新（与 Git 视图同法）：窄于断点时列表与编辑器
+        // 二选一全宽——列表收起时编辑器占整宽，展开时只显示列表、选中即收起。
+        let viewport_width: f32 = window.viewport_size().width.into();
+        self.compact_layout = uses_compact_note_layout(viewport_width);
+        let editor_visible = !self.compact_layout || !self.compact_list_open;
 
-        let body = div()
+        let mut body = div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
             .flex_row()
-            .overflow_hidden()
-            .child(list)
-            .child(right);
+            .overflow_hidden();
+        // 只构建实际显示的一侧：隐藏侧的列表/编辑区渲染纯属浪费。
+        if self.compact_layout {
+            body = if editor_visible {
+                body.child(self.render_note_right_pane(cx))
+            } else {
+                body.child(self.render_note_list_pane(viewport_width, cx))
+            };
+        } else {
+            body = body
+                .child(self.render_note_list_pane(viewport_width, cx))
+                .child(self.render_note_right_pane(cx));
+        }
 
         let linux_titlebar =
             crossh_ui::linux_titlebar::render_linux_titlebar(window, cx, text("note.title").into());
 
-        // 查找面板浮在编辑区之上（预览模式下无意义，不挂）。
-        let find_panel: Option<AnyElement> =
-            (self.find_open && !self.preview).then(|| self.render_find_panel(window, cx));
+        // 查找面板浮在编辑区之上（预览模式下无意义、编辑器不可见时也不挂）。
+        let find_panel: Option<AnyElement> = (self.find_open && !self.preview && editor_visible)
+            .then(|| self.render_find_panel(window, cx));
 
         let context_menu = self.context_menu.clone();
         let root = div()
@@ -1906,6 +1868,8 @@ fn create_note_window(cx: &mut App) {
     })
     .detach();
 }
+
+mod status_bar;
 
 #[cfg(test)]
 mod tests;

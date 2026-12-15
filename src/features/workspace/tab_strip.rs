@@ -3,8 +3,8 @@
 //! 标题、默认命令与 cwd 全部来自快照；本模块只组装视图与菜单动作。
 
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, Styled, Window, div, px,
+    AnyElement, ClickEvent, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Styled, Window, div, px,
 };
 
 use crate::features::workspace::projection;
@@ -17,11 +17,22 @@ use crate::features::workspace::status::{
 use crossh_core::i18n;
 use crossh_core::terminal::truncate_title;
 use crossh_session::workspace::{ProjectId, TabId, TabSnapshot};
+use crossh_terminal::{ProgramState, ProgramStatus};
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::context_menu::ShellMenuAction;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::context_menu::{MenuEntry, MenuItem};
 use crossh_ui_component::{Button, ButtonSize, ButtonVariant, DragLocalTab, TabItem, TabStrip};
+
+// 与命令面板分栏快捷键同一 cfg 口径：macOS 用 ⌘，其余平台用 Win。
+#[cfg(target_os = "macos")]
+const NEW_TAB_SHORTCUT: &str = "⌘T";
+#[cfg(not(target_os = "macos"))]
+const NEW_TAB_SHORTCUT: &str = "Win+T";
+#[cfg(target_os = "macos")]
+const CLOSE_TAB_SHORTCUT: &str = "⌘W";
+#[cfg(not(target_os = "macos"))]
+const CLOSE_TAB_SHORTCUT: &str = "Win+W";
 
 // 容器不绑定 click；标签名与关闭按钮分别绑定，避免事件叠加。
 #[allow(clippy::too_many_arguments)]
@@ -39,6 +50,7 @@ fn render_tab_chip<M, S, C>(
     close_id: impl Into<gpui::ElementId>,
     on_close: C,
     tab_id: TabId,
+    unread: bool,
 ) -> AnyElement
 where
     M: Fn(&MouseDownEvent, &mut AppShell, &mut Window, &mut Context<AppShell>) + 'static,
@@ -57,6 +69,7 @@ where
         }))
         .label_id(label_id)
         .active(is_active)
+        .unread(unread)
         .dot_color(dot_color)
         .on_mouse_down(
             MouseButton::Right,
@@ -81,6 +94,7 @@ where
     tab.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tab_menu_entries(
     tab_id: TabId,
     project_id: ProjectId,
@@ -89,6 +103,7 @@ pub(crate) fn tab_menu_entries(
     cwd: std::path::PathBuf,
     default_command: Option<String>,
     is_command_running: bool,
+    blocked_panes: Vec<u64>,
 ) -> Vec<MenuEntry<ShellMenuAction>> {
     let mut entries = vec![MenuEntry::Item(MenuItem {
         id: "switch".into(),
@@ -98,10 +113,20 @@ pub(crate) fn tab_menu_entries(
         danger: false,
         action: ShellMenuAction::ActivateTab(tab_id.0),
     })];
+    if !blocked_panes.is_empty() {
+        entries.push(MenuEntry::Item(MenuItem {
+            id: "acknowledge-program-status".into(),
+            label: i18n::text("inbox.mark_read"),
+            shortcut_hint: None,
+            disabled: false,
+            danger: false,
+            action: ShellMenuAction::AcknowledgeProgramStatus(blocked_panes),
+        }));
+    }
     entries.push(MenuEntry::Item(MenuItem {
         id: "new-tab".into(),
         label: i18n::text("context_menu.new_tab"),
-        shortcut_hint: None,
+        shortcut_hint: Some(NEW_TAB_SHORTCUT.into()),
         disabled: false,
         danger: false,
         action: ShellMenuAction::CreateTab(project_id.0),
@@ -145,7 +170,7 @@ pub(crate) fn tab_menu_entries(
         MenuEntry::Item(MenuItem {
             id: "close".into(),
             label: i18n::text("context_menu.close"),
-            shortcut_hint: None,
+            shortcut_hint: Some(CLOSE_TAB_SHORTCUT.into()),
             disabled: false,
             danger: false,
             action: ShellMenuAction::CloseTab(tab_id.0),
@@ -214,27 +239,13 @@ fn render_tab_entry(
     // 或为路径形态时仍能显示 app 名，退出后随 `PromptReached` 清空回 cwd。
     let terminal_title = view.and_then(|view| view.title(cx));
     let running_command = view.and_then(|view| view.running_command(cx));
-    let base_label = projection::tab_title_with_terminal(
+    let label = tab_display_label(
         tab,
         index,
         terminal_title.as_deref(),
         running_command.as_deref(),
+        &program_status,
     );
-    // 标题本体已是 app 名时后缀只留状态，避免 `opencode opencode:进行中` 重复。
-    let app_name = program_status
-        .as_ref()
-        .and_then(|status| status.app.as_deref())
-        .filter(|app| !app.trim().is_empty())
-        .map(|app| app.trim().to_string());
-    let suffix = if app_name.as_deref().is_some_and(|app| *app == base_label) {
-        program_status_state_suffix(&program_status)
-    } else {
-        program_status_label_suffix(&program_status)
-    };
-    let label = match suffix {
-        Some(suffix) => truncate_title(&format!("{base_label}{suffix}")),
-        None => truncate_title(&base_label),
-    };
     let cwd = tab
         .active_pane
         .and_then(|pane_id| tab.layout.find_pane(pane_id))
@@ -243,9 +254,22 @@ fn render_tab_entry(
         .unwrap_or_default();
     let default_command = tab.default_command.clone();
     let has_default_command = default_command.is_some();
-    // tooltip：hover 卡全量字段优先，退回 `状态名[: msg]`
+    // 后台未读与 Blocked 确认都以快照 pane 为准（与侧栏注意力同源）。
+    let has_unread = tab.layout.leaves().any(|pane| pane.has_unread);
+    let blocked_panes = tab
+        .layout
+        .leaves()
+        .filter(|pane| {
+            pane.program_status
+                .as_ref()
+                .is_some_and(|status| status.state == ProgramState::Blocked)
+        })
+        .map(|pane| pane.id.0)
+        .collect::<Vec<_>>();
+    // tooltip：hover 卡全量字段优先，退回 `状态名[: msg]`，再退回未读提示。
     let tooltip = program_status_hover_card(&program_status)
-        .or_else(|| program_status_tooltip(&program_status));
+        .or_else(|| program_status_tooltip(&program_status))
+        .or_else(|| has_unread.then(|| i18n::text("sidebar.unread")));
     let leading = tab_entry_leading(
         program_status_badge_icon(&program_status),
         has_default_command,
@@ -269,18 +293,51 @@ fn render_tab_entry(
                 cwd.clone(),
                 default_command.clone(),
                 command_running,
+                blocked_panes.clone(),
             );
             this.open_context_menu(ev.position, entries, cx);
         },
-        move |_ev: &ClickEvent, this, _window, cx| {
-            this.activate_tab(tab_id, cx);
+        move |ev: &ClickEvent, this, window, cx| {
+            // gpui 0.3.0 ClickEvent::click_count() >=2 为双击：直接进重命名。
+            if ev.click_count() >= 2 {
+                this.open_rename_tab(tab_id, window, cx);
+            } else {
+                this.activate_tab(tab_id, cx);
+            }
         },
         ("tab-close", tab_id.0),
         move |_ev: &ClickEvent, this, window, cx| {
             this.request_close_tab(tab_id, window, cx);
         },
         tab_id,
+        has_unread,
     )
+}
+
+/// 标签显示名：本体标题 + 程序状态后缀（标题本体已是 app 名时只留状态，避免重复）。
+fn tab_display_label(
+    tab: &TabSnapshot,
+    index: usize,
+    terminal_title: Option<&str>,
+    running_command: Option<&str>,
+    program_status: &Option<ProgramStatus>,
+) -> String {
+    let base_label =
+        projection::tab_title_with_terminal(tab, index, terminal_title, running_command);
+    let app_name = program_status
+        .as_ref()
+        .and_then(|status| status.app.as_deref())
+        .filter(|app| !app.trim().is_empty())
+        .map(|app| app.trim().to_string());
+    let suffix = if app_name.as_deref().is_some_and(|app| *app == base_label) {
+        program_status_state_suffix(program_status)
+    } else {
+        program_status_label_suffix(program_status)
+    };
+    match suffix {
+        Some(suffix) => truncate_title(&format!("{base_label}{suffix}")),
+        None => truncate_title(&base_label),
+    }
 }
 
 /// tab 前缀图标：状态徽标优先，否则回退到默认命令的播放图标。
@@ -294,7 +351,7 @@ fn tab_entry_leading(
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(icons::icon(icon, 8.).text_color(theme::muted_text()))
+                .child(icons::icon(icon, 12.).text_color(theme::muted_text()))
                 .into_any_element()
         })
         .or_else(|| {
@@ -303,7 +360,7 @@ fn tab_entry_leading(
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(icons::icon(icons::IconName::Play, 8.).text_color(theme::muted_text()))
+                    .child(icons::icon(icons::IconName::Play, 12.).text_color(theme::muted_text()))
                     .into_any_element()
             })
         })
@@ -323,7 +380,26 @@ pub(super) fn render_tab_strip(shell: &AppShell, cx: &mut Context<AppShell>) -> 
         }
     }
 
-    strip.child(render_new_tab_button(cx))
+    // "+" 与末尾落点紧跟最后一个标签（仍在滚动区内）：离手最近；
+    // 标签很多时需要滚到末尾才能新建，这是有意的取舍。
+    strip
+        .child(render_strip_end_drop_zone(cx))
+        .child(render_new_tab_button(cx))
+}
+
+/// 末尾落点：拖拽标签放到最后一个标签之后，提交 `before_tab_id: None`。
+fn render_strip_end_drop_zone(cx: &mut Context<AppShell>) -> AnyElement {
+    div()
+        .id("tab-end-drop-zone")
+        .w(px(24.))
+        .h_full()
+        .min_h(px(30.))
+        .flex_none()
+        .drag_over(|style, _drag: &DragLocalTab, _, _| style.bg(theme::overlay()))
+        .on_drop(cx.listener(move |this, drag: &DragLocalTab, _window, cx| {
+            this.reorder_tab_to_end(TabId(drag.session_id()), cx);
+        }))
+        .into_any_element()
 }
 
 fn render_new_tab_button(cx: &mut Context<AppShell>) -> impl IntoElement {

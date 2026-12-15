@@ -312,6 +312,117 @@ fn note_move_selection_clamps_and_focuses(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn note_move_selection_by_pages_home_end(cx: &mut TestAppContext) {
+    let window = cx.add_window(NoteWindow::new_for_test);
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, window, cx| {
+            note_window.notes = (1..=25)
+                .map(|id| sample_note(id, &format!("note-{id}")))
+                .collect();
+            note_window.selected_id = Some(1);
+            note_window
+                .content_state
+                .update(cx, |s, cx| s.set_value_simple("note-1", cx));
+            // PageDown 一步 10 行（nav::PAGE_STEP），End/Home 跳首尾，均钳制在列表内。
+            note_window.move_selection_by(NoteNavMove::PageDown, window, cx);
+            assert_eq!(note_window.selected_id, Some(11));
+            note_window.move_selection_by(NoteNavMove::PageDown, window, cx);
+            assert_eq!(note_window.selected_id, Some(21));
+            note_window.move_selection_by(NoteNavMove::End, window, cx);
+            assert_eq!(note_window.selected_id, Some(25));
+            note_window.move_selection_by(NoteNavMove::PageDown, window, cx);
+            assert_eq!(note_window.selected_id, Some(25), "末尾翻页应钳制不动");
+            note_window.move_selection_by(NoteNavMove::PageUp, window, cx);
+            assert_eq!(note_window.selected_id, Some(15));
+            note_window.move_selection_by(NoteNavMove::Home, window, cx);
+            assert_eq!(note_window.selected_id, Some(1));
+            assert_eq!(
+                note_window.content_state.read(cx).value().to_string(),
+                "note-1"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn note_toggle_pin_updates_row_in_place(cx: &mut TestAppContext) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = NoteStore::open(dir.path().join("note.db")).unwrap();
+    let first = store.create("first").unwrap();
+    let second = store.create("second").unwrap();
+    let window = window_with_store(cx, store);
+    window
+        .update(cx, |note_window, window, cx| {
+            note_window.select_note_focused(first.id, window, cx);
+            // 焦点停在搜索框（模拟用户正在搜列表时点另一行 pin）：toggle 不许抢焦点、
+            // 不许切选中、不许 reload 重排，每个断言都对应旧实现的一处行为。
+            window.focus(&note_window.search_focus, cx);
+            note_window.toggle_pin(second.id, cx);
+            assert!(
+                note_window.search_focus.is_focused(window),
+                "pin 不得抢焦点"
+            );
+            assert_eq!(note_window.selected_id, Some(first.id), "pin 不得切选中");
+            assert_eq!(
+                note_window.content_state.read(cx).value().to_string(),
+                "first",
+                "pin 未选中行不得改编辑器正文"
+            );
+            let row = note_window
+                .notes
+                .iter()
+                .find(|n| n.id == second.id)
+                .expect("行仍在");
+            assert!(row.pinned, "内存行的 pinned 应就地翻转");
+            assert!(
+                note_window
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .get(second.id)
+                    .unwrap()
+                    .unwrap()
+                    .pinned,
+                "库里同步翻转"
+            );
+            // 再点一次翻回去。
+            note_window.toggle_pin(second.id, cx);
+            assert!(
+                !note_window
+                    .notes
+                    .iter()
+                    .find(|n| n.id == second.id)
+                    .unwrap()
+                    .pinned
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn note_escape_closes_context_menu_before_preview(cx: &mut TestAppContext) {
+    let window = cx.add_window(NoteWindow::new_for_test);
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, window, cx| {
+            note_window.preview = true;
+            note_window.context_menu = Some(ContextMenuState {
+                position: point(px(0.), px(0.)),
+                entries: Vec::new(),
+            });
+            // 菜单开着时 Escape 只关菜单：不退预览、更不关窗。
+            note_window.on_escape(window, cx);
+            assert!(note_window.context_menu.is_none());
+            assert!(note_window.preview, "关菜单不得顺手退预览");
+            // 菜单已关，再按 Escape 才退预览（幂等：重复关菜单无副作用）。
+            note_window.on_escape(window, cx);
+            assert!(!note_window.preview);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn note_store_error_shows_in_title(cx: &mut TestAppContext) {
     let window = cx.add_window(NoteWindow::new_for_test);
     cx.run_until_parked();

@@ -707,12 +707,12 @@ fn suffix_icon_child(icon: icons::IconName) -> gpui::AnyElement {
         .flex_shrink_0()
         .flex()
         .items_center()
-        .child(icons::icon(icon, 13.).text_color(theme::muted_text()))
+        .child(icons::icon(icon, icons::ICON_SM).text_color(theme::muted_text()))
         .into_any_element()
 }
 
 /// 聚焦态边框与轻微抬升：鼠标聚焦与键盘 focus-visible 共用同一套样式。
-fn accent_focus_style(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+pub(crate) fn accent_focus_style(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
     style
         .border_color(theme::accent())
         .shadow(theme::elevation_low())

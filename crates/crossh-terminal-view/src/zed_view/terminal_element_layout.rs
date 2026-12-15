@@ -63,6 +63,7 @@ pub fn ambiguous_shrink_factor(shaped_width: Pixels, cell_width: Pixels) -> Opti
 struct GridLayoutContext<'a> {
     text_style: &'a TextStyle,
     hyperlink: Option<(HighlightStyle, &'a Range)>,
+    selection: Option<Range>,
     minimum_contrast: f32,
     cell_width: Pixels,
     base_font_pixels: Pixels,
@@ -255,6 +256,9 @@ fn collect_grid_runs<T: TerminalLayoutCell>(
             }
 
             collector.cell_count += 1;
+            let in_selection = ctx
+                .selection
+                .is_some_and(|selection| selection.contains(point));
             let mut style = TerminalElement::cell_style(
                 cell,
                 fg,
@@ -262,6 +266,7 @@ fn collect_grid_runs<T: TerminalLayoutCell>(
                 ctx.theme,
                 ctx.text_style,
                 ctx.minimum_contrast,
+                in_selection,
             );
             apply_hovered_link_style(point, ctx.hyperlink, &mut style);
             collector.append_text_cell(point, cell, display_line, style, &mut extra_offset, ctx);
@@ -329,6 +334,7 @@ impl TerminalElement {
         start_line_offset: i32,
         text_style: &TextStyle,
         hyperlink: Option<(HighlightStyle, &Range)>,
+        selection: Option<Range>,
         minimum_contrast: f32,
         cell_width: Pixels,
         rem_size: Pixels,
@@ -343,6 +349,7 @@ impl TerminalElement {
         let ctx = GridLayoutContext {
             text_style,
             hyperlink,
+            selection,
             minimum_contrast,
             cell_width,
             base_font_pixels: text_style.font_size.to_pixels(rem_size),
@@ -596,18 +603,25 @@ impl TerminalElement {
         colors: &CrosshTheme,
         text_style: &TextStyle,
         minimum_contrast: f32,
+        in_selection: bool,
     ) -> TextRun {
         let skip_contrast = Self::is_app_chosen_exact_color(&fg);
         let mut fg = convert_color(&fg, colors);
         let bg = convert_color(&bg, colors);
 
-        if !skip_contrast && !Self::is_decorative_character(cell.character()) {
-            fg = ensure_minimum_contrast(fg, bg, minimum_contrast);
-        }
-
-        // Use a dim multiplier that stays close to the existing Alacritty look.
+        // Dim/selection change what the glyph actually sits on, so apply them
+        // before the APCA correction or it optimizes for a color never painted.
         if cell.is_dim() {
             fg.a *= 0.7;
+        }
+        let effective_bg = if in_selection {
+            bg.blend(crossh_ui::theme::selection())
+        } else {
+            bg
+        };
+
+        if !skip_contrast && !Self::is_decorative_character(cell.character()) {
+            fg = ensure_minimum_contrast(fg, effective_bg, minimum_contrast);
         }
 
         let underline =

@@ -26,6 +26,7 @@ app_menu:
   view: View
   toggle_host_sidebar: Toggle Host Sidebar
   toggle_timestamps: Toggle Timestamps
+  command_palette: Command Palette
   window: Window
   minimize: Minimize
   zoom: Zoom
@@ -67,6 +68,18 @@ settings:
   about_license_open: View license
   language: Language
   language_description: Choose the language used by the Crossh interface.
+  show_host_sidebar: Show host sidebar
+  show_host_sidebar_description: Show the project sidebar on the left.
+  focus_follows_mouse: Focus follows mouse
+  focus_follows_mouse_description: In split view, hovering a pane moves keyboard focus to it.
+  reduce_motion: Reduce motion
+  reduce_motion_description: Disable non-essential animations in overlays and scrollbars.
+  restore_general_defaults: Restore General defaults
+  restore_general_defaults_description: Reset language, sidebar, focus, motion, and the default editor to their defaults.
+  restore_terminal_defaults: Restore Terminal defaults
+  restore_terminal_defaults_description: Reset notifications, timestamps, font size, and scrollback to their defaults.
+  timestamps: Timestamps
+  timestamps_description: Show line timestamps in all terminals.
   notifications: Terminal notifications
   notifications_description: Show desktop notifications from terminal apps when this terminal is unfocused.
   font_size: Font size
@@ -103,6 +116,11 @@ settings:
   updates_ready_short: "Ready: %{version}"
   updates_install: Restart and install update
   updates_failed: "Update failed: %{error}"
+  updates_failed_unknown: Update failed
+  updates_failed_platform: Updates are not supported on this platform
+  updates_failed_semver: The current version is invalid
+  updates_failed_task: The update task failed
+  updates_failed_no_package: No downloaded update is ready to install
 
 sidebar:
   active: ACTIVE
@@ -111,6 +129,9 @@ sidebar:
   search_placeholder: Filter projects
   projects: Projects
   project_meta: "%{tabs} tabs · %{panes} panes"
+  collapse_sidebar: Collapse Sidebar
+  expand_sidebar: Expand Sidebar
+  unread: Unread
 tooltip:
   new_terminal: New terminal
   forget_dir: Remove from recent
@@ -148,6 +169,7 @@ toast:
   editor_spawn_failed: Failed to launch editor
   search_no_match: No matching project
   update_downloaded: Update downloaded — restart from the status bar to install
+  settings_save_failed: Settings could not be saved and will revert on next launch
 
 tab:
   status:
@@ -187,7 +209,7 @@ notify:
 context_menu:
   copy_path: Copy Path
   open_local_terminal: Open Terminal Here
-  reveal_in_finder: Reveal in Finder
+  reveal_in_finder: Reveal in file manager
   forget_dir: Forget Directory
   stop_project: Stop Project
   switch: Switch
@@ -298,6 +320,11 @@ git:
   unstage_selected: "Unstage %{count} selected files"
   stage_hunk: Stage this hunk
   unstage_hunk: Unstage this hunk
+  hunk_unavailable: Hunk staging is not available for untracked or conflicted files
+  commit_blocker_no_staged: Stage at least one file before committing
+  commit_blocker_empty_message: Enter a commit message before committing
+  changes_filter: Filter changed files
+  changes_no_matches: No changed files match the filter
   select_all: Select all changes
   clear_selection: Clear selection
   discard_selected: Discard selected worktree changes
@@ -346,9 +373,13 @@ empty_state:
   description: Open a local project to get started
   local_projects: Local projects
   recent_projects: Recent projects
+  hint: "%{open} open project · %{palette} command palette"
+  new_terminal_here: New terminal here
+  show_all: "Show all %{count}"
 
 system_monitor:
   title: System Monitor
+  close: Close system monitor
   local: Local
   cpu: CPU
   memory: Memory
@@ -369,6 +400,12 @@ tab_close:
   confirm: Close Anyway
   cancel: Cancel
 
+update_install:
+  title: Install update and restart?
+  message: Running sessions will be stopped and Crossh will quit to install the update.
+  confirm: Install and Restart
+  cancel: Cancel
+
 quit:
   menu: Quit Crossh
   title: Quit Crossh?
@@ -385,6 +422,7 @@ terminal:
   closed: Session closed.
   bell: Terminal bell.
   readonly: Read-only — another frontend holds input.
+  jump_latest: "↓ Latest"
 rename_tab:
   title: Rename Tab
   name_placeholder: Tab name (empty restores the default)
@@ -446,6 +484,10 @@ note:
     preview: Preview
     edit: Edit
     dismiss: Dismiss
+    retry: Retry
+    pin: Pin note
+    unpin: Unpin note
+    toggle_list: Toggle note list
   find:
     placeholder: Find…
     no_matches: No matches
@@ -483,6 +525,9 @@ note:
 workspace:
   connecting: Connecting to workspace…
   connection_failed: "Workspace connection failed: %{error}"
+  connection_connected: Workspace connected
+  connection_closed: Workspace connection closed
+  retry_now: Retry now
   reconnecting: Workspace disconnected; reconnecting…
   disconnected: Workspace is disconnected; changes are disabled
   path_missing: Directory not found

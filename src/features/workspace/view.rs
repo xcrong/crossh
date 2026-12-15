@@ -25,6 +25,7 @@ use crossh_core::i18n;
 use crossh_session::workspace::{
     Axis, PaneId, PaneNodeSnapshot, PaneSnapshot, PaneStatus, SplitId, TabSnapshot,
 };
+use crossh_terminal::ConnectionState;
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
@@ -33,7 +34,7 @@ use crossh_ui_component::{
 };
 
 const TERMINAL_SPLIT_MIN_PANE_WIDTH: f32 = 160.0;
-const TERMINAL_SPLIT_HANDLE_WIDTH: f32 = 8.0;
+const TERMINAL_SPLIT_HANDLE_WIDTH: f32 = 12.0;
 const TERMINAL_SPLIT_MIN_PANE_HEIGHT: f32 = 80.0;
 
 fn terminal_split_available(width: Pixels) -> bool {
@@ -42,6 +43,14 @@ fn terminal_split_available(width: Pixels) -> bool {
 
 fn terminal_split_vertical_available(height: Pixels) -> bool {
     height.as_f32() >= TERMINAL_SPLIT_MIN_PANE_HEIGHT * 2.0 + TERMINAL_SPLIT_HANDLE_WIDTH
+}
+
+/// 状态栏紧凑断点（按主区可用宽）：右簇不可缩（5×24+连接位）+ 左侧开关簇与
+/// path/git 最小需求约 720px；低于此隐藏次级项（commit/行摘要/时间戳），保分支与同步。
+const STATUS_BAR_COMPACT_WIDTH: f32 = 720.;
+
+fn uses_compact_status_bar(available_width: Pixels) -> bool {
+    available_width.as_f32() < STATUS_BAR_COMPACT_WIDTH
 }
 
 /// 焦点跟随鼠标的纯判定：仅当开关开启、当前是纯悬停、且悬停格尚非聚焦侧时才切焦点。
@@ -86,7 +95,10 @@ pub fn render_main(
     };
 
     let mut terminal_area = div().flex_1().min_w_0().min_h_0().relative().child(body);
-    if let Some(status) = &shell.status {
+    // 连接反馈收敛：Connecting/Connected 只进状态栏指示器，浮层 pill 只留错误态并带立即重试。
+    if matches!(shell.workspace.connection, ConnectionState::Error(_))
+        && let Some(status) = &shell.status
+    {
         terminal_area = terminal_area.child(
             div()
                 .absolute()
@@ -94,6 +106,9 @@ pub fn render_main(
                 .left_2()
                 .px_3()
                 .py_1()
+                .flex()
+                .items_center()
+                .gap_2()
                 .rounded(px(theme::RADIUS_SM))
                 .border_1()
                 .border_color(theme::border_strong())
@@ -101,7 +116,17 @@ pub fn render_main(
                 .text_sm()
                 .shadow(theme::elevation_mid())
                 .text_color(theme::text())
-                .child(SharedString::from(status.clone())),
+                .child(SharedString::from(status.clone()))
+                .child(
+                    Button::new("workspace-retry-connection")
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Secondary)
+                        .icon(icons::icon(icons::IconName::RefreshCw, 12.))
+                        .label(i18n::text("workspace.retry_now"))
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.retry_workspace_connection_now(cx);
+                        })),
+                ),
         );
     }
 
@@ -225,12 +250,11 @@ fn render_pane_node(
             let ((first_width, first_height), (second_width, second_height)) =
                 split_child_sizes(is_row, width, height, total, ratio);
             // 上下分栏：下半窗格的顶边框会和分栏线叠成双线，隐藏它，分栏线即分隔线；
-            // 下半部分含焦点窗格时分栏线用 accent，保证焦点信号不丢。
+            // 任一侧子树含焦点窗格时分栏线用 accent，保证焦点信号不丢。
             let second_hide_top_border = if is_row { hide_top_border } else { true };
-            let divider_highlight = !is_row
-                && tab
-                    .active_pane
-                    .is_some_and(|id| subtree_contains(second, id));
+            let divider_highlight = tab
+                .active_pane
+                .is_some_and(|id| subtree_contains(first, id) || subtree_contains(second, id));
             container
                 .child(first_wrapper.child(render_pane_node(
                     shell,
@@ -281,7 +305,7 @@ fn split_child_sizes(
     }
 }
 
-/// 子树是否包含指定窗格；上下分栏线含焦点时用 accent 高亮。
+/// 子树是否包含指定窗格；分栏线任一侧含焦点时用 accent 高亮。
 fn subtree_contains(node: &PaneNodeSnapshot, pane: PaneId) -> bool {
     match node {
         PaneNodeSnapshot::Leaf(p) => p.id == pane,
@@ -291,7 +315,49 @@ fn subtree_contains(node: &PaneNodeSnapshot, pane: PaneId) -> bool {
     }
 }
 
-/// 分屏手柄：8px 命中区内的 1px 分隔线，按下时写入 `SplitDrag` 供全局监听换算比例。
+/// 分隔线轨道：两条 1px 线夹居中 grip；横向分屏（`is_row`）沿纵轴排布，纵向反之。
+fn divider_track(is_row: bool, hot: bool) -> AnyElement {
+    let line_color = if hot {
+        theme::accent()
+    } else {
+        theme::border()
+    };
+    let grip_color = if hot {
+        theme::accent()
+    } else {
+        theme::border_strong()
+    };
+    if is_row {
+        div().h_full().flex().flex_col().items_center().children([
+            div().w(px(1.)).flex_1().bg(line_color).into_any_element(),
+            div()
+                .w(px(3.))
+                .h(px(28.))
+                .flex_none()
+                .rounded_full()
+                .bg(grip_color)
+                .hover(|style| style.bg(theme::accent()))
+                .into_any_element(),
+            div().w(px(1.)).flex_1().bg(line_color).into_any_element(),
+        ])
+    } else {
+        div().w_full().flex().flex_row().items_center().children([
+            div().h(px(1.)).flex_1().bg(line_color).into_any_element(),
+            div()
+                .w(px(28.))
+                .h(px(3.))
+                .flex_none()
+                .rounded_full()
+                .bg(grip_color)
+                .hover(|style| style.bg(theme::accent()))
+                .into_any_element(),
+            div().h(px(1.)).flex_1().bg(line_color).into_any_element(),
+        ])
+    }
+    .into_any_element()
+}
+
+/// 分屏手柄：12px 命中区内的 1px 分隔线 + 居中 grip，按下时写入 `SplitDrag` 供全局监听换算比例。
 fn render_split_divider(
     shell: &AppShell,
     split_id: SplitId,
@@ -316,17 +382,7 @@ fn render_split_divider(
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                div()
-                    .w(if dragging { px(2.) } else { px(1.) })
-                    .h_full()
-                    .bg(if dragging {
-                        theme::accent()
-                    } else {
-                        theme::border()
-                    })
-                    .hover(|style| style.bg(theme::accent())),
-            )
+            .child(divider_track(true, dragging || highlight))
             .on_mouse_down(
                 MouseButton::Left,
                 move |event: &MouseDownEvent, window, _| {
@@ -351,17 +407,7 @@ fn render_split_divider(
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                div()
-                    .h(if dragging { px(2.) } else { px(1.) })
-                    .w_full()
-                    .bg(if dragging || highlight {
-                        theme::accent()
-                    } else {
-                        theme::border()
-                    })
-                    .hover(|style| style.bg(theme::accent())),
-            )
+            .child(divider_track(false, dragging || highlight))
             .on_mouse_down(
                 MouseButton::Left,
                 move |event: &MouseDownEvent, window, _| {
@@ -415,7 +461,7 @@ fn render_pane_leaf(
         .border_r_1()
         .border_b_1()
         .border_color(if active {
-            Hsla::from(theme::accent()).opacity(0.3)
+            Hsla::from(theme::accent()).opacity(0.55)
         } else {
             transparent_black()
         })
@@ -577,12 +623,14 @@ pub(crate) fn render_workspace_status_bar(
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
     let pane = shell.workspace.active_pane();
+    let compact = uses_compact_status_bar(available_width);
     let left = render_status_left_pane(
         render_status_left_basic(shell, cx),
         shell,
         available_width,
         available_height,
         pane,
+        compact,
         cx,
     );
     let right = render_status_right(shell, cx);
@@ -625,6 +673,7 @@ fn render_status_left_pane(
     available_width: Pixels,
     available_height: Pixels,
     pane: Option<&PaneSnapshot>,
+    compact: bool,
     cx: &mut Context<AppShell>,
 ) -> gpui::Div {
     // 分组：开关类控件 | 当前目录与 Git 状态；竖线让底部信息有层次而不是一串等权图标。
@@ -635,15 +684,18 @@ fn render_status_left_pane(
             .and_then(|pane| shell.workspace.pane_view(pane.id))
             .map(|view| view.show_timestamps(cx))
             .unwrap_or(shell.terminal_settings.show_timestamps);
-        pane_group = pane_group
-            .child(render_status_bar_toggle(
+        // 紧凑档隐藏时间戳开关（次级项），分屏/焦点/分支/同步保留。
+        if !compact {
+            pane_group = pane_group.child(render_status_bar_toggle(
                 "status-timestamps",
                 icons::IconName::Clock,
                 "tooltip.timestamps",
                 show_timestamps,
                 AppShell::toggle_timestamps,
                 cx,
-            ))
+            ));
+        }
+        pane_group = pane_group
             .child(render_workspace_terminal_toggle(
                 shell,
                 available_width,
@@ -694,6 +746,7 @@ fn render_status_left_pane(
                 pane.id,
                 pane.cwd.clone(),
                 sync,
+                compact,
                 cx,
             ));
         }
@@ -702,13 +755,40 @@ fn render_status_left_pane(
     left
 }
 
-/// 右侧开关：scratch、链接预览、系统监控、笔记与更新指示器。
+/// daemon 连接指示器：图标色随连接状态，错误时点击立即重试（完整错误在 tooltip）。
+fn render_connection_indicator(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyElement {
+    let state = &shell.workspace.connection;
+    let color = crate::features::workspace::status::conn_state_dot_color(&Some(state.clone()));
+    let is_error = matches!(state, ConnectionState::Error(_));
+    let tooltip = match state {
+        ConnectionState::Connecting => i18n::text("workspace.connecting"),
+        ConnectionState::Connected => i18n::text("workspace.connection_connected"),
+        ConnectionState::Error(error) => {
+            rust_i18n::t!("workspace.connection_failed", error = error.as_str()).to_string()
+        }
+        ConnectionState::Closed => i18n::text("workspace.connection_closed"),
+    };
+    Button::new("status-connection")
+        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+        .variant(ButtonVariant::Ghost)
+        .icon(icons::icon(icons::IconName::Server, 14.).text_color(color))
+        .tooltip(tooltip)
+        .on_click(cx.listener(move |this, _ev, _window, cx| {
+            if is_error {
+                this.retry_workspace_connection_now(cx);
+            }
+        }))
+        .into_any_element()
+}
+
+/// 右侧开关：连接、scratch、链接预览、系统监控、笔记与更新指示器。
 fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Div {
     div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap_1()
+        .child(render_connection_indicator(shell, cx))
         .child(
             Button::new("status-scratch")
                 .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
@@ -873,8 +953,8 @@ fn render_update_indicator(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
             .disabled(indicator.disabled)
             .icon(icons::icon(indicator.icon, 14.).text_color(indicator.color))
             .tooltip(indicator.tooltip)
-            .on_click(cx.listener(|this, _ev, _window, cx| {
-                this.activate_update_indicator(cx);
+            .on_click(cx.listener(|this, _ev, window, cx| {
+                this.activate_update_indicator(window, cx);
             })),
     );
     if let Some(progress) = indicator.progress {
@@ -969,7 +1049,8 @@ fn update_indicator(status: &UpdateStatus) -> UpdateIndicator {
         UpdateStatus::Failed(error) => UpdateIndicator {
             icon: icons::IconName::CircleX,
             color: theme::danger(),
-            tooltip: rust_i18n::t!("settings.updates_failed", error = error).to_string(),
+            // 状态栏只给分类文案：英文错误链留在设置页明细行，不漏进中文 UI。
+            tooltip: error.summary(),
             disabled: false,
             progress: None,
         },
@@ -1002,6 +1083,7 @@ fn render_git_status(
     pane_id: PaneId,
     cwd: PathBuf,
     sync: Option<&GitSyncState>,
+    compact: bool,
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
     let click_cwd = cwd;
@@ -1024,7 +1106,7 @@ fn render_git_status(
         .child(
             div()
                 .min_w_0()
-                .max_w(px(240.))
+                .max_w(px(if compact { 120. } else { 240. }))
                 .truncate()
                 .text_color(theme::text())
                 .child(SharedString::from(status.branch.clone())),
@@ -1037,7 +1119,8 @@ fn render_git_status(
                 );
             }
         }));
-    if !status.commit.is_empty() {
+    // 紧凑档隐藏 commit 短哈希（次级项），分支与 ahead/behind 保留。
+    if !compact && !status.commit.is_empty() {
         git = git.child(
             div()
                 .flex_shrink_0()
@@ -1060,7 +1143,7 @@ fn render_git_status(
     }
     // 总变更行数摘要：`GitStatus` 后台刷新时已随 `porcelain` 取好，此处只读渲染；
     // 为 0（干净）时隐藏，不断行、不挤占分支。
-    if let Some(lines) = git_line_metric(status.insertions, status.deletions) {
+    if !compact && let Some(lines) = git_line_metric(status.insertions, status.deletions) {
         git = git.child(lines);
     }
     if status.behind > 0 || status.ahead > 0 || sync.is_some() {
@@ -1106,7 +1189,7 @@ fn git_sync_button(
     let running = state.is_some_and(|state| state.running);
     let error = state.and_then(|state| state.error.as_deref());
     Button::new(id)
-        .size(ButtonSize::Icon(px(20.)))
+        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
         .variant(ButtonVariant::Ghost)
         .loading(running)
         .disabled(running)
@@ -1140,6 +1223,8 @@ struct ModalSpec {
     primary_label: String,
     save_id: &'static str,
     cancel_id: &'static str,
+    save_focus: gpui::FocusHandle,
+    cancel_focus: gpui::FocusHandle,
     on_save: fn(&mut AppShell, &mut Context<AppShell>),
     on_cancel: fn(&mut AppShell, &mut Context<AppShell>),
 }
@@ -1160,12 +1245,16 @@ fn render_single_line_modal(
     }
     let on_save = spec.on_save;
     let on_cancel = spec.on_cancel;
+    // 按钮容器同样挂模态键处理器：焦点在按钮上时 Tab 环/Esc 仍要生效
+    // （输入框的监听只覆盖输入焦点，按钮是其兄弟节点不在冒泡路径上）。
     let buttons = div()
         .flex()
         .flex_row()
         .gap_2()
+        .on_key_down(cx.listener(|this, e, w, cx| this.handle_modal_editor_key(e, w, cx)))
         .child(
             Button::new(spec.save_id)
+                .focus_handle(spec.save_focus.clone())
                 .size(ButtonSize::Medium)
                 .variant(ButtonVariant::Primary)
                 .icon(icons::icon(icons::IconName::Check, 13.).text_color(theme::canvas()))
@@ -1176,6 +1265,7 @@ fn render_single_line_modal(
         )
         .child(
             Button::new(spec.cancel_id)
+                .focus_handle(spec.cancel_focus.clone())
                 .size(ButtonSize::Medium)
                 .variant(ButtonVariant::Secondary)
                 .icon(icons::icon(icons::IconName::X, 13.).text_color(theme::muted_text()))
@@ -1230,6 +1320,8 @@ pub fn render_rename_editor(
             primary_label: i18n::text("rename_tab.save"),
             save_id: "rename-editor-save",
             cancel_id: "rename-editor-cancel",
+            save_focus: editor.save_focus.clone(),
+            cancel_focus: editor.cancel_focus.clone(),
             on_save: AppShell::submit_rename_tab,
             on_cancel: AppShell::cancel_rename_tab,
         },
@@ -1265,6 +1357,8 @@ pub fn render_default_command_editor(
             primary_label: i18n::text("default_command.save"),
             save_id: "default-command-editor-save",
             cancel_id: "default-command-editor-cancel",
+            save_focus: editor.save_focus.clone(),
+            cancel_focus: editor.cancel_focus.clone(),
             on_save: AppShell::submit_default_command,
             on_cancel: AppShell::cancel_default_command,
         },
@@ -1276,6 +1370,13 @@ mod tests {
     use super::*;
     use crossh_update::{ArtifactFormat, UpdateArtifact, UpdateCandidate, UpdateTarget};
     use gpui::{ClipboardEntry, TestAppContext};
+
+    #[test]
+    fn status_bar_compact_breakpoint() {
+        assert!(uses_compact_status_bar(px(STATUS_BAR_COMPACT_WIDTH - 1.)));
+        assert!(!uses_compact_status_bar(px(STATUS_BAR_COMPACT_WIDTH)));
+        assert!(!uses_compact_status_bar(px(STATUS_BAR_COMPACT_WIDTH + 1.)));
+    }
 
     #[test]
     fn hover_should_switch_focus_respects_toggle_drag_and_current_focus() {
@@ -1362,8 +1463,12 @@ mod tests {
         assert_eq!(ready.color, theme::accent());
         assert!(!ready.disabled);
 
-        let failed = update_indicator(&UpdateStatus::Failed("boom".into()));
+        let failed = update_indicator(&UpdateStatus::Failed(
+            crate::features::updates::UpdateFailure::Detail("boom".into()),
+        ));
         assert_eq!(failed.icon, icons::IconName::CircleX);
         assert_eq!(failed.color, theme::danger());
+        // 提示只给分类文案，技术细节原文不进状态栏。
+        assert!(!failed.tooltip.contains("boom"), "{}", failed.tooltip);
     }
 }

@@ -318,13 +318,9 @@ impl AppShell {
             .flat_map(|project| &project.tabs)
             .position(|candidate| candidate.id == tab_id)
             .unwrap_or(0);
-        let focus = cx.focus_handle();
-        self.rename_editor = Some(RenameEditor::new(
-            tab_id,
-            projection::tab_title(tab, index),
-            focus.clone(),
-        ));
-        window.focus(&focus, cx);
+        let editor = RenameEditor::new(tab_id, projection::tab_title(tab, index), cx);
+        window.focus(&editor.focus, cx);
+        self.rename_editor = Some(editor);
         cx.notify();
     }
 
@@ -360,13 +356,10 @@ impl AppShell {
         let Some((_, tab)) = self.workspace.tab(tab_id) else {
             return;
         };
-        let focus = cx.focus_handle();
-        self.default_command_editor = Some(DefaultCommandEditor::new(
-            tab_id,
-            tab.default_command.clone().unwrap_or_default(),
-            focus.clone(),
-        ));
-        window.focus(&focus, cx);
+        let editor =
+            DefaultCommandEditor::new(tab_id, tab.default_command.clone().unwrap_or_default(), cx);
+        window.focus(&editor.focus, cx);
+        self.default_command_editor = Some(editor);
         cx.notify();
     }
 
@@ -459,5 +452,31 @@ impl AppShell {
             },
             cx,
         );
+    }
+
+    /// 把 tab 拖到条带末尾：`before_tab_id: None` 即移到最后一位。
+    pub(crate) fn reorder_tab_to_end(&mut self, dragged: TabId, cx: &mut Context<Self>) {
+        let Some((project, _)) = self.workspace.tab(dragged) else {
+            return;
+        };
+        let project_id = project.id;
+        self.send_workspace_op(
+            WorkspaceOp::ReorderTabs {
+                project_id,
+                tab_id: dragged,
+                before_tab_id: None,
+            },
+            cx,
+        );
+    }
+
+    /// 激活后把目标 tab 滚入可见区；序号与条带子项一一对应（尾缘元素不在滚动区）。
+    pub(crate) fn scroll_tab_into_view(&mut self, tab_id: TabId) {
+        let Some(project) = self.workspace.active_project() else {
+            return;
+        };
+        if let Some(index) = project.tabs.iter().position(|tab| tab.id == tab_id) {
+            self.tab_scroll.scroll_to_item(index);
+        }
     }
 }

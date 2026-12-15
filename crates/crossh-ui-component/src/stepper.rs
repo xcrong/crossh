@@ -77,7 +77,7 @@ impl RenderOnce for Stepper {
         let increase_id = ElementId::Name(format!("{}-increase", self.id).into());
 
         let mut decrease = Button::new(decrease_id)
-            .size(ButtonSize::Icon(px(30.)))
+            .size(ButtonSize::Icon(px(theme::CONTROL_SM)))
             .variant(ButtonVariant::Secondary)
             .icon(
                 icon(IconName::Minus, 14.)
@@ -92,7 +92,7 @@ impl RenderOnce for Stepper {
         }
 
         let mut increase = Button::new(increase_id)
-            .size(ButtonSize::Icon(px(30.)))
+            .size(ButtonSize::Icon(px(theme::CONTROL_SM)))
             .variant(ButtonVariant::Secondary)
             .icon(
                 icon(IconName::Plus, 14.)
@@ -114,7 +114,7 @@ impl RenderOnce for Stepper {
             .child(
                 div()
                     .w(px(64.))
-                    .h(px(30.))
+                    .h(px(theme::CONTROL_SM))
                     .flex()
                     .items_center()
                     .justify_center()

@@ -15,10 +15,14 @@ use crossh_ui_component::{
 };
 
 use super::branch_render::COPY_FEEDBACK_DURATION;
+use super::nav::NavMove;
 use super::remote::RemoteListState;
 use super::session::OperationState;
 use super::window::GitWindow;
-use super::{FetchSelectedRemote, GIT_REMOTE_CONTEXT, MoveRemoteDown, MoveRemoteUp};
+use super::{
+    FetchSelectedRemote, GIT_REMOTE_CONTEXT, MoveEnd, MoveHome, MovePageDown, MovePageUp,
+    MoveRemoteDown, MoveRemoteUp,
+};
 
 impl GitWindow {
     pub(super) fn render_remote_list(
@@ -75,6 +79,18 @@ impl GitWindow {
         }))
         .on_action(cx.listener(|this, _: &MoveRemoteDown, _window, cx| {
             this.move_remote_selection(1, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageUp, _window, cx| {
+            this.move_remote_selection_by(NavMove::PageUp, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MovePageDown, _window, cx| {
+            this.move_remote_selection_by(NavMove::PageDown, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveHome, _window, cx| {
+            this.move_remote_selection_by(NavMove::Home, cx);
+        }))
+        .on_action(cx.listener(|this, _: &MoveEnd, _window, cx| {
+            this.move_remote_selection_by(NavMove::End, cx);
         }))
         .on_action(cx.listener(|this, _: &FetchSelectedRemote, _window, cx| {
             this.fetch_selected_remote(cx);

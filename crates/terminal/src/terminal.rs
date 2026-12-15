@@ -1860,9 +1860,9 @@ impl Terminal {
         self.last_content.mode.intersects(Modes::MOUSE_MODE) && !shift
     }
 
-    /// 链接打开手势的修饰键口径：`shift+悬停/点击` 与 `secondary(cmd/ctrl)+悬停/点击`
-    /// 高亮一致，去向不同——`shift` 进内置预览优先，其次 `secondary` 进外部浏览器，
-    /// 都不按则不是链接手势（选中/上报照旧）。
+    /// 链接打开手势的修饰键口径：裸悬停即高亮（`schedule_find_hyperlink` 不再要求
+    /// 修饰键），修饰键只决定点击去向——`shift` 进内置预览优先，其次
+    /// `secondary(cmd/ctrl)` 进外部浏览器，都不按则不打开（选中/上报照旧）。
     fn link_open_kind(modifiers: &Modifiers, cx: &App) -> Option<LinkOpenKind> {
         if modifiers.shift {
             Some(LinkOpenKind::Preview)
@@ -1911,12 +1911,11 @@ impl Terminal {
 
     fn schedule_find_hyperlink(
         &mut self,
-        modifiers: Modifiers,
+        _modifiers: Modifiers,
         position: GpuiPoint<Pixels>,
         cx: &mut Context<Self>,
     ) {
         if self.selection_phase == SelectionPhase::Selecting
-            || Self::link_open_kind(&modifiers, cx).is_none()
             || !self.last_content.terminal_bounds.bounds.contains(&position)
         {
             self.clear_hyperlink(cx);
@@ -2107,10 +2106,15 @@ impl Terminal {
                             .push_back(InternalEvent::SetSelection(Some(selection)));
                     }
                 }
-                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 MouseButton::Middle => {
-                    if let Some(item) = cx.read_from_primary() {
-                        let text = item.text().unwrap_or_default();
+                    // 非鼠标上报模式的中键粘贴：Linux/FreeBSD 读 primary selection，
+                    // 其余平台没有该概念，读普通剪贴板。鼠标上报模式已在上面
+                    // 转发给 PTY，不会走到这里。
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    let text = cx.read_from_primary().and_then(|item| item.text());
+                    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                    let text = cx.read_from_clipboard().and_then(|item| item.text());
+                    if let Some(text) = text {
                         self.paste(&text);
                     }
                 }
@@ -3683,7 +3687,7 @@ mod tests {
             update_test_entities(&test_entities, cx, |cx: &mut HyperlinkVisualTestContext| {
                 // Set initial expected hovered word
                 cx.write_output_lines(OUTPUT_ZED_DEV, 1);
-                Some(Expected(Wakeups(2), Notifies(0)))
+                Some(Expected(Wakeups(3), Notifies(1)))
             });
             update_test_entities(&test_entities, cx, |cx: &mut HyperlinkVisualTestContext| {
                 cx.assert_display_offset(0);
@@ -3856,25 +3860,22 @@ mod tests {
         }
 
         #[gpui::test]
-        async fn test_ctrl_hover_with_modifier_change_only(cx: &mut TestAppContext) {
-            let (test_entities, mut expected_hovered_word, cx) =
+        async fn test_hover_with_modifier_change_only(cx: &mut TestAppContext) {
+            let (test_entities, expected_hovered_word, cx) =
                 init_ctrl_hover_hyperlink_test_with_window(cx).await;
             for _ in 0..10 {
                 update_test_entities(&test_entities, cx, |cx: &mut HyperlinkVisualTestContext| {
                     cx.try_modifiers_change(Default::default());
-                    Some(Expected(Wakeups(0), Notifies(0)))
+                    Some(Expected(Wakeups(0), Notifies(1)))
                 });
                 update_test_entities(&test_entities, cx, |cx: &mut HyperlinkVisualTestContext| {
-                    // Existing hovered_word cleared when secondary not held
-                    cx.assert_hovered_word(None);
+                    // 裸悬停即高亮: 松开 secondary 不再清除 hovered_word, 同 id 复用
+                    cx.assert_hovered_word(Some(&expected_hovered_word));
 
                     cx.try_modifiers_change(Modifiers::secondary_key(&*cx.cx));
-                    Some(Expected(Wakeups(0), Notifies(2)))
+                    Some(Expected(Wakeups(0), Notifies(1)))
                 });
                 update_test_entities(&test_entities, cx, |cx: &mut HyperlinkVisualTestContext| {
-                    expected_hovered_word =
-                        expected_hovered_word.with_id(expected_hovered_word.id + 1);
-                    // hovered_word set when secondary is held
                     cx.assert_hovered_word(Some(&expected_hovered_word));
                     None
                 });

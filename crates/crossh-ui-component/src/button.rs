@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, ElementId, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px, transparent_black,
+    AnyElement, App, AppContext, ClickEvent, ElementId, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crossh_ui_base::BaseButton;
@@ -120,6 +120,7 @@ pub struct Button {
     tooltip: Option<SharedString>,
     hover_background: Option<gpui::Rgba>,
     on_click: Option<ClickHandler>,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl Button {
@@ -137,6 +138,7 @@ impl Button {
             tooltip: None,
             hover_background: None,
             on_click: None,
+            focus_handle: None,
         }
     }
 
@@ -197,6 +199,13 @@ impl Button {
         self.on_click = Some(Rc::new(on_click));
         self
     }
+
+    /// 外部持有的焦点句柄（模态焦点环需要先拿到句柄再决定 Tab 目标）。
+    /// 未设置时仍按 id 走 keyed state，与既有行为一致。
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
 }
 
 impl RenderOnce for Button {
@@ -214,7 +223,10 @@ impl RenderOnce for Button {
         if let Some(on_click) = self.on_click.clone() {
             behavior = behavior.on_click(move |event, window, cx| on_click(event, window, cx));
         }
-        let focus = behavior.focus_handle(window, cx);
+        let focus = self
+            .focus_handle
+            .clone()
+            .unwrap_or_else(|| behavior.focus_handle(window, cx));
         let focused = focus.is_focused(window);
         let disabled = self.disabled || self.loading;
         let has_label = self.label.is_some();

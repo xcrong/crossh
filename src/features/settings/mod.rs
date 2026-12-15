@@ -9,7 +9,9 @@ pub(crate) use window::{
 };
 
 /// Load persisted feature settings and initialize the locale during boot.
-pub(crate) fn init() {
+/// 返回快照供 boot 同步 GPUI 级标志（如 reduce_motion），避免二次读盘。
+pub(crate) fn init() -> SettingsSnapshot {
     let snapshot = load();
     crossh_core::i18n::set_locale(snapshot.language);
+    snapshot
 }

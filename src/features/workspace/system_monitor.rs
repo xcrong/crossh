@@ -1,18 +1,23 @@
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    px, relative,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
 use crossh_core::format::{format_bytes, format_gb};
 use crossh_core::i18n;
 use crossh_core::system_stats::SystemSnapshot;
 use crossh_ui::{icons, theme};
-use crossh_ui_component::Badge;
+use crossh_ui_component::{Badge, Button, ButtonSize, ButtonVariant};
 
 use crate::features::workspace::shell::AppShell;
 
 const CARD_WIDTH: f32 = 288.0;
 const BAR_HEIGHT: f32 = 6.0;
+
+/// 卡片高度上限：视口高扣状态栏与上下边距，磁盘多时列表内部滚动而非溢出顶边。
+fn system_monitor_max_height(viewport_height: f32) -> f32 {
+    (viewport_height - theme::STATUS_BAR_HEIGHT - 24.).max(0.)
+}
 
 /// 使用率语义色：≥90% 危险、≥75% 警告，其余用强调色；进度条与数值共用同一判定。
 fn usage_color(percent: Option<f32>) -> gpui::Rgba {
@@ -25,8 +30,8 @@ fn usage_color(percent: Option<f32>) -> gpui::Rgba {
 
 pub(crate) fn render_system_monitor_card(
     shell: &AppShell,
-    _window: &Window,
-    _cx: &mut Context<AppShell>,
+    window: &Window,
+    cx: &mut Context<AppShell>,
 ) -> Option<AnyElement> {
     if !shell.system_monitor.visible {
         return None;
@@ -39,6 +44,9 @@ pub(crate) fn render_system_monitor_card(
         .right(px(10.))
         .w(px(CARD_WIDTH))
         .max_w(px(CARD_WIDTH))
+        .max_h(px(system_monitor_max_height(
+            window.viewport_size().height.as_f32(),
+        )))
         .flex()
         .flex_col()
         .gap_3()
@@ -48,7 +56,7 @@ pub(crate) fn render_system_monitor_card(
         .border_1()
         .border_color(theme::border_strong())
         .shadow(theme::elevation_mid())
-        .child(render_header())
+        .child(render_header(cx))
         .child(render_cpu(&snapshot))
         .child(render_memory(&snapshot))
         .child(render_disk(&snapshot))
@@ -57,7 +65,7 @@ pub(crate) fn render_system_monitor_card(
     Some(card.into_any_element())
 }
 
-fn render_header() -> AnyElement {
+fn render_header(cx: &mut Context<AppShell>) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -76,7 +84,23 @@ fn render_header() -> AnyElement {
                         .child(SharedString::from(i18n::text("system_monitor.title"))),
                 ),
         )
-        .child(Badge::new(i18n::text("system_monitor.local")))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(Badge::new(i18n::text("system_monitor.local")))
+                .child(
+                    Button::new("system-monitor-close")
+                        .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+                        .variant(ButtonVariant::Ghost)
+                        .icon(icons::icon(icons::IconName::X, 14.).text_color(theme::muted_text()))
+                        .tooltip(i18n::text("system_monitor.close"))
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.toggle_system_monitor(cx);
+                        })),
+                ),
+        )
         .into_any_element()
 }
 
@@ -228,7 +252,14 @@ fn render_disks_list(s: &SystemSnapshot) -> AnyElement {
     for (idx, disk) in disks.iter().enumerate() {
         col = col.child(render_single_disk_entry(disk, idx, disks.len()));
     }
-    col.into_any_element()
+    // 磁盘数无上限：列表区可缩并内部滚动，卡片其余区（CPU/内存/网络）保持可见。
+    div()
+        .id("system-monitor-disks")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(col)
+        .into_any_element()
 }
 
 fn disk_label(disk: &crossh_core::system_stats::DiskSnapshot, idx: usize, total: usize) -> String {
@@ -326,4 +357,19 @@ fn render_network(snapshot: &Option<SystemSnapshot>) -> AnyElement {
                 )),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::system_monitor_max_height;
+    use crossh_ui::theme;
+
+    #[test]
+    fn max_height_deducts_status_bar_and_margins() {
+        assert_eq!(
+            system_monitor_max_height(420.),
+            420. - theme::STATUS_BAR_HEIGHT - 24.
+        );
+        assert_eq!(system_monitor_max_height(10.), 0.);
+    }
 }
