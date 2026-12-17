@@ -113,9 +113,23 @@ pub fn effective_path() -> OsString {
 
 /// 合并基线 env 的 PATH 并保留其余变量（只增不减：其余键原样保留）。
 /// 终端会话基线（调用方快照 / daemon 自身）经此函数再进 PTY。
+///
+/// PATH 键大小写不敏感查找（Windows 环境块里通常是 `Path`）：既要读到原值，
+/// 也要移除旧键，避免 `Path` 与空 `PATH` 同时进子进程、按哈希顺序随机覆盖。
 pub fn effective_env(base: &HashMap<String, String>) -> HashMap<String, String> {
     let mut merged = base.clone();
-    let path = base.get("PATH").map(OsString::from).unwrap_or_default();
+    let path_key = merged
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case("PATH"))
+        .cloned();
+    let path = path_key
+        .as_ref()
+        .and_then(|k| merged.get(k))
+        .map(OsString::from)
+        .unwrap_or_default();
+    if let Some(key) = &path_key {
+        merged.remove(key);
+    }
     merged.insert(
         "PATH".to_string(),
         effective_path_for(&path).to_string_lossy().into_owned(),
@@ -192,5 +206,16 @@ mod tests {
         assert_eq!(dirs[0], PathBuf::from("/usr/bin"));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
         // 快照只是 effective_env 的薄封装：覆盖合并语义即覆盖快照语义，不再单测 snapshot。
+    }
+
+    #[test]
+    fn spec_effective_env_path_key_is_case_insensitive() {
+        let mut base = std::collections::HashMap::new();
+        base.insert("Path".to_string(), "probe-bin-dir".to_string());
+        let merged = super::effective_env(&base);
+        assert!(!merged.contains_key("Path"), "old Path key must be removed");
+        let path = merged.get("PATH").expect("PATH should be present");
+        let dirs: Vec<PathBuf> = std::env::split_paths(OsStr::new(path)).collect();
+        assert!(dirs.contains(&PathBuf::from("probe-bin-dir")));
     }
 }
