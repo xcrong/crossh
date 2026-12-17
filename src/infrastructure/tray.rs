@@ -1,4 +1,4 @@
-//! 托盘（macOS 菜单栏 / Windows 通知区域）：daemon 可见性。
+//! 托盘（macOS 菜单栏 / Windows、Linux 通知区域）：daemon 可见性。
 //!
 //! - 图标常驻托盘：绿 = daemon 可达，灰 = 未运行；首项显示存活会话数。
 //! - 菜单：状态行（禁用）、打开终端窗口、停止 daemon（停完连 GUI 一起退）、
@@ -12,8 +12,9 @@
 //!   `select!` 同时等待事件与 2s 轮询，点击即响应。
 //! - Windows：左键单击打开主窗口、右键弹菜单；固定 GUID 让用户的“显示在
 //!   任务栏”偏好随二进制更新保留。
-//! - Linux 暂无 tray（不引 GTK/AppIndicator 系统依赖），见 `Cargo.toml` 的
-//!   target 门控与本模块的 `cfg`。
+//! - Linux：走 KSNI（StatusNotifierItem，纯 Rust D-Bus，不引 GTK/AppIndicator
+//!   系统依赖；GNOME 需 AppIndicator 扩展才能显示）。左键行为由 host 决定：
+//!   KDE 触发 Activate 打开主窗口，GNOME 扩展点击弹菜单。
 
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuId, MenuItem, MenuItemBuilder, PredefinedMenuItem},
 };
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crossh_session::{Client, instance::read_daemon_addr};
@@ -87,6 +88,9 @@ pub(crate) fn spawn(cx: &mut App) -> bool {
     // Windows 习惯：左键开窗口（菜单只在右键弹）；固定 GUID 保留任务栏显示偏好。
     #[cfg(target_os = "windows")]
     let builder = builder.with_menu_on_left_click(false).with_guid(TRAY_GUID);
+    // Linux KSNI 的 title 用作 tooltip 标题与可访问名称。
+    #[cfg(target_os = "linux")]
+    let builder = builder.with_title("Crossh");
     let icon = match builder.build() {
         Ok(icon) => icon,
         Err(error) => {
@@ -108,7 +112,7 @@ pub(crate) fn spawn(cx: &mut App) -> bool {
             let _ = menu_tx.send(event);
         }
     }));
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
@@ -119,7 +123,7 @@ pub(crate) fn spawn(cx: &mut App) -> bool {
             let _ = events_tx.send(TrayEvent::OpenWindow);
         }
     }));
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     let _ = events_tx;
 
     cx.spawn(async move |cx| {
