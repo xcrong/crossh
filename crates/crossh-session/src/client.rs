@@ -115,7 +115,11 @@ fn spawn_detached() -> io::Result<()> {
     let mut cmd = std::process::Command::new(bin);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        // cwd 必须离开安装目录：Windows 上只要有进程把 cwd 留在安装目录里，
+        // 自更新整树 rename 就会报 os error 32。daemon 是常驻进程，更不能继承
+        // 启动它的 GUI 的 cwd（GUI 可能正是从安装目录拉起的）。
+        .current_dir(std::env::temp_dir());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

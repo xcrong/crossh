@@ -27,7 +27,11 @@ pub fn spawn_note_process() -> std::io::Result<()> {
 }
 
 fn note_process_command() -> std::io::Result<Command> {
-    Ok(crate::process::sibling_command("crossh-note"))
+    let mut cmd = crate::process::sibling_command("crossh-note");
+    // 常驻同伴进程的 cwd 必须离开安装目录：Windows 上它会把目录 rename 锁住，
+    // 自更新整树切换报 os error 32。Note 不依赖 cwd。
+    cmd.current_dir(std::env::temp_dir());
+    Ok(cmd)
 }
 
 #[cfg(test)]

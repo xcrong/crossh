@@ -45,6 +45,10 @@ pub enum InstallerError {
     ArchiveTooLarge,
     #[error("update package does not contain {0}")]
     MissingPayload(String),
+    #[error(
+        "the installation directory is in use: {0} (close any program or terminal whose working directory is inside it, then retry)"
+    )]
+    InstallDirBusy(PathBuf),
     #[error("the previous Crossh process did not exit in time")]
     ProcessTimeout,
     #[error("unsupported update package format: {0}")]
@@ -98,7 +102,11 @@ pub fn spawn_updater(package: &Path, format: ArtifactFormat) -> Result<(), Insta
         .arg(&launch)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // cwd 必须离开安装目录：Windows 上任何进程把 cwd 留在安装目录里，
+        // 目录 rename 就会报 os error 32，整树切换被打住（自更新原地失败）。
+        // updater 只用绝对路径参数，不依赖 cwd。
+        .current_dir(std::env::temp_dir());
     // updater 保持控制台子系统（手动运行时能看到报错），但从 GUI 自更新
     // 启动时不能闪出黑色控制台窗口。stdout 已重定向到 null，结果落盘到
     // UpdateResult，所以隐藏控制台没有信息损失。
@@ -683,14 +691,14 @@ fn swap_install_tree(
         return Err(error);
     }
     if install.exists() {
-        fs::rename(install, &backup)?;
+        fs::rename(install, &backup).map_err(|error| rename_install_error(error, install))?;
     }
     if let Err(error) = fs::rename(&replacement, install) {
         // 新树换不进去时把旧树换回来；回滚失败也只报原始错误，旧树留在 backup 可人工恢复。
         if backup.exists() && !install.exists() {
             let _ = fs::rename(&backup, install);
         }
-        return Err(error.into());
+        return Err(rename_install_error(error, install));
     }
     let _ = fs::remove_dir_all(&backup);
     let _ = fs::remove_file(&backup);
@@ -701,6 +709,22 @@ fn swap_install_tree(
 /// 载荷里删掉的文件即已下线，旧安装残留必须消失，否则删文件更新永远清不掉；
 /// 历史替换残留也不再带入新树。安装目录的原子切换仍靠外层两次 rename，
 /// 建树失败时安装目录 untouched。
+/// 安装目录 rename 失败的错误翻译：Windows 上只要有进程把 cwd（或句柄）留在
+/// 安装目录里，目录改名就会报 ERROR_SHARING_VIOLATION(32)/ERROR_ACCESS_DENIED(5)，
+/// 原始系统错误对用户没有可操作性，这里换成名指安装目录的提示。
+#[cfg(windows)]
+fn rename_install_error(error: io::Error, install: &Path) -> InstallerError {
+    match error.raw_os_error() {
+        Some(32) | Some(5) => InstallerError::InstallDirBusy(install.to_path_buf()),
+        _ => error.into(),
+    }
+}
+
+#[cfg(not(windows))]
+fn rename_install_error(error: io::Error, _install: &Path) -> InstallerError {
+    error.into()
+}
+
 fn build_replacement_tree(
     entries: &[(OsString, PathBuf, fs::FileType)],
     replacement: &Path,
@@ -927,18 +951,21 @@ mod tests {
 
     #[test]
     fn updater_arguments_and_staging_paths_are_validated() {
+        // `/tmp/...` 在 Windows 上不是绝对路径，会让本用例假失败；改用平台临时目录拼。
+        let install = std::env::temp_dir().join("crossh");
+        let install_arg = install.to_string_lossy().into_owned();
         let arguments = parse_arguments(
             [
-                "--package",
-                "update.zip",
-                "--format",
-                "zip",
-                "--pid",
-                "42",
-                "--target",
-                "/tmp/crossh",
-                "--launch",
-                "/tmp/crossh",
+                "--package".to_string(),
+                "update.zip".to_string(),
+                "--format".to_string(),
+                "zip".to_string(),
+                "--pid".to_string(),
+                "42".to_string(),
+                "--target".to_string(),
+                install_arg.clone(),
+                "--launch".to_string(),
+                install_arg,
             ]
             .map(OsString::from),
         )
@@ -946,7 +973,7 @@ mod tests {
         assert_eq!(arguments.package, PathBuf::from("update.zip"));
         assert_eq!(arguments.format, ArtifactFormat::Zip);
         assert_eq!(arguments.pid, 42);
-        assert_eq!(arguments.target, PathBuf::from("/tmp/crossh"));
+        assert_eq!(arguments.target, install);
         // 暂存路径必须落在 staging 内：穿越与绝对路径直接拒绝。
         assert!(is_safe_relative_path(Path::new("crossh/bin")));
         assert!(!is_safe_relative_path(Path::new("")));
