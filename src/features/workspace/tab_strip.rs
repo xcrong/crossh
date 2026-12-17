@@ -380,36 +380,31 @@ pub(super) fn render_tab_strip(shell: &AppShell, cx: &mut Context<AppShell>) -> 
         }
     }
 
-    // "+" 与末尾落点紧跟最后一个标签（仍在滚动区内）：离手最近；
+    // "+" 紧跟最后一个标签（仍在滚动区内）：离手最近；
     // 标签很多时需要滚到末尾才能新建，这是有意的取舍。
-    strip
-        .child(render_strip_end_drop_zone(cx))
-        .child(render_new_tab_button(cx))
+    strip.child(render_new_tab_button(cx))
 }
 
-/// 末尾落点：拖拽标签放到最后一个标签之后，提交 `before_tab_id: None`。
-fn render_strip_end_drop_zone(cx: &mut Context<AppShell>) -> AnyElement {
+fn render_new_tab_button(cx: &mut Context<AppShell>) -> impl IntoElement {
+    // "+" 本身兼任末尾落点：拖拽标签放到它上面即移到末尾（`before_tab_id: None`）。
+    // 与标签同高的幽灵按钮：hover 才浮出 raised 底，不靠常驻描边抢注意力。
     div()
-        .id("tab-end-drop-zone")
-        .w(px(24.))
         .h_full()
-        .min_h(px(30.))
+        .flex()
         .flex_none()
+        .items_center()
         .drag_over(|style, _drag: &DragLocalTab, _, _| style.bg(theme::overlay()))
         .on_drop(cx.listener(move |this, drag: &DragLocalTab, _window, cx| {
             this.reorder_tab_to_end(TabId(drag.session_id()), cx);
         }))
-        .into_any_element()
-}
-
-fn render_new_tab_button(cx: &mut Context<AppShell>) -> impl IntoElement {
-    // 与标签同高的幽灵按钮：hover 才浮出 raised 底，不靠常驻描边抢注意力。
-    Button::new("new-tab")
-        .size(ButtonSize::Icon(px(26.)))
-        .variant(ButtonVariant::Ghost)
-        .icon(icons::icon(icons::IconName::Plus, 15.).text_color(theme::muted_text()))
-        .tooltip(i18n::text("tooltip.new_terminal"))
-        .on_click(cx.listener(|this, _ev, _window, cx| {
-            this.new_tab(cx);
-        }))
+        .child(
+            Button::new("new-tab")
+                .size(ButtonSize::Icon(px(26.)))
+                .variant(ButtonVariant::Ghost)
+                .icon(icons::icon(icons::IconName::Plus, 15.).text_color(theme::muted_text()))
+                .tooltip(i18n::text("tooltip.new_terminal"))
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.new_tab(cx);
+                })),
+        )
 }
