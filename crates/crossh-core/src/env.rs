@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::OnceLock;
 

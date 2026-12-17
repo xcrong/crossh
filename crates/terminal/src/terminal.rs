@@ -963,24 +963,6 @@ impl TerminalBuilder {
         });
         self.terminal
     }
-
-    #[cfg(windows)]
-    fn resolve_path(path: &str) -> Result<String> {
-        use windows::Win32::Storage::FileSystem::SearchPathW;
-        use windows::core::HSTRING;
-
-        let path = if path.starts_with(r"\\?\") || !path.contains(['/', '\\']) {
-            path.to_string()
-        } else {
-            r"\\?\".to_string() + path
-        };
-
-        let required_length = unsafe { SearchPathW(None, &HSTRING::from(&path), None, None, None) };
-        let mut buf = vec![0u16; required_length as usize];
-        let size = unsafe { SearchPathW(None, &HSTRING::from(&path), None, Some(&mut buf), None) };
-
-        Ok(String::from_utf16(&buf[..size as usize])?)
-    }
 }
 
 enum TerminalType {

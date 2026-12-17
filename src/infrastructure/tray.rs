@@ -99,32 +99,7 @@ pub(crate) fn spawn(cx: &mut App) -> bool {
         }
     };
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
-    let menu_tx = events_tx.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-        let mapped = match event.id.as_ref() {
-            "open" => Some(TrayEvent::OpenWindow),
-            "stop" => Some(TrayEvent::StopDaemon),
-            "quit" => Some(TrayEvent::Quit),
-            _ => None,
-        };
-        if let Some(event) = mapped {
-            let _ = menu_tx.send(event);
-        }
-    }));
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = event
-        {
-            let _ = events_tx.send(TrayEvent::OpenWindow);
-        }
-    }));
-    #[cfg(target_os = "macos")]
-    let _ = events_tx;
+    let mut events_rx = event_stream();
 
     cx.spawn(async move |cx| {
         let mut state = State {
@@ -156,6 +131,37 @@ pub(crate) fn spawn(cx: &mut App) -> bool {
     })
     .detach();
     true
+}
+
+/// 注册全局菜单/托盘点击回调，统一汇入 tray 事件流（回调只做投递）。
+fn event_stream() -> tokio::sync::mpsc::UnboundedReceiver<TrayEvent> {
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
+    let menu_tx = events_tx.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let mapped = match event.id.as_ref() {
+            "open" => Some(TrayEvent::OpenWindow),
+            "stop" => Some(TrayEvent::StopDaemon),
+            "quit" => Some(TrayEvent::Quit),
+            _ => None,
+        };
+        if let Some(event) = mapped {
+            let _ = menu_tx.send(event);
+        }
+    }));
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let _ = events_tx.send(TrayEvent::OpenWindow);
+        }
+    }));
+    #[cfg(target_os = "macos")]
+    let _ = events_tx;
+    events_rx
 }
 
 fn status_stopped() -> String {
