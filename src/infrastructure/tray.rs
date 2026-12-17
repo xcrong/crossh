@@ -1,15 +1,19 @@
-//! Menu-bar tray (macOS only): daemon 可见性。
+//! 托盘（macOS 菜单栏 / Windows 通知区域）：daemon 可见性。
 //!
-//! - 图标常驻菜单栏：绿 = daemon 可达，灰 = 未运行；首项显示存活会话数。
-//! - 菜单：状态行（禁用）、打开终端窗口、停止 daemon（停完连 GUI 一起退，
-//!   daemon 没了 GUI 就是空壳）。
+//! - 图标常驻托盘：绿 = daemon 可达，灰 = 未运行；首项显示存活会话数。
+//! - 菜单：状态行（禁用）、打开终端窗口、停止 daemon（停完连 GUI 一起退）、
+//!   退出 Crossh（只退 GUI，daemon 与会话照旧）。
 //! - 纯观察 + 停止：tray 永不自动拉起 daemon（`connect_to` 只连不建，
 //!   `ensure_daemon` 的拉起语义这里禁用）；拉起仍走按需建会话与 CLI。
 //! - `tray-icon`/`muda` 的句柄是 `!Send`（主线程亲和）：全部状态机跑在
-//!   GPUI 主线程任务里（2s timer + `MenuEvent::try_recv`），网络阻塞段
-//!   （connect/list/stop）交 `background_executor`，不卡 UI。
-//! - Linux 暂无 tray（不引 GTK/AppIndicator 系统依赖），Windows 后续跟进，
-//!   见 `Cargo.toml` 的 target 门控与本模块的 `cfg`。
+//!   GPUI 主线程任务里，网络阻塞段（connect/list/stop）交 `background_executor`，
+//!   不卡 UI。
+//! - 菜单与点击事件经 `set_event_handler` 投递到 tokio channel，主线程任务用
+//!   `select!` 同时等待事件与 2s 轮询，点击即响应。
+//! - Windows：左键单击打开主窗口、右键弹菜单；固定 GUID 让用户的“显示在
+//!   任务栏”偏好随二进制更新保留。
+//! - Linux 暂无 tray（不引 GTK/AppIndicator 系统依赖），见 `Cargo.toml` 的
+//!   target 门控与本模块的 `cfg`。
 
 use std::time::Duration;
 
@@ -18,15 +22,30 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuId, MenuItem, MenuItemBuilder, PredefinedMenuItem},
 };
+#[cfg(target_os = "windows")]
+use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crossh_session::{Client, instance::read_daemon_addr};
 
 /// 存活轮询间隔：`ls` 级别的轻请求，2s 一次不 disturb daemon。
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// 主线程调用（`NSStatusItem` 要求主线程建；`app.run` 闭包里调）。
-/// 失败只记日志，绝不阻塞应用启动。
-pub(crate) fn spawn(cx: &mut App) {
+/// Windows 托盘图标的稳定身份 GUID（tray-icon 要求每个图标一枚固定值）：
+/// 任务栏“显示/隐藏图标”偏好按它记忆，二进制路径不变时升级后不丢。
+#[cfg(target_os = "windows")]
+const TRAY_GUID: u128 = 0x9c90be25_f9c7_4ff9_81db_8f95dd566024;
+
+/// 托盘事件：平台回调只做投递（Send），不碰 GPUI 状态。
+enum TrayEvent {
+    OpenWindow,
+    StopDaemon,
+    Quit,
+}
+
+/// 主线程调用（`NSStatusItem` / Windows 托盘隐藏窗口要求主线程建；
+/// `app.run` 闭包里调）。返回托盘是否建立成功；失败只记日志，
+/// 绝不阻塞应用启动。
+pub(crate) fn spawn(cx: &mut App) -> bool {
     let status = MenuItemBuilder::new()
         .id(MenuId::new("status"))
         .text(status_stopped())
@@ -41,32 +60,67 @@ pub(crate) fn spawn(cx: &mut App) {
         .text(rust_i18n::t!("tray.stop_daemon").to_string())
         .enabled(false)
         .build();
+    let quit = MenuItemBuilder::new()
+        .id(MenuId::new("quit"))
+        .text(rust_i18n::t!("tray.quit").to_string())
+        .build();
     let menu = Menu::new();
     if menu.append(&status).is_err()
         || menu.append(&PredefinedMenuItem::separator()).is_err()
         || menu.append(&open).is_err()
         || menu.append(&stop).is_err()
+        || menu.append(&PredefinedMenuItem::separator()).is_err()
+        || menu.append(&quit).is_err()
     {
         log::warn!("tray: menu build failed");
-        return;
+        return false;
     }
     // 首帧图标构造失败只记日志，tray 整体降级，绝不阻塞应用启动。
     let Some(initial_icon) = status_icon(false) else {
         log::warn!("tray: initial icon unavailable, tray disabled");
-        return;
+        return false;
     };
-    let icon = match TrayIconBuilder::new()
+    let builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip(status_stopped())
-        .with_icon(initial_icon)
-        .build()
-    {
+        .with_icon(initial_icon);
+    // Windows 习惯：左键开窗口（菜单只在右键弹）；固定 GUID 保留任务栏显示偏好。
+    #[cfg(target_os = "windows")]
+    let builder = builder.with_menu_on_left_click(false).with_guid(TRAY_GUID);
+    let icon = match builder.build() {
         Ok(icon) => icon,
         Err(error) => {
             log::warn!("tray: icon build failed: {error}");
-            return;
+            return false;
         }
     };
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
+    let menu_tx = events_tx.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let mapped = match event.id.as_ref() {
+            "open" => Some(TrayEvent::OpenWindow),
+            "stop" => Some(TrayEvent::StopDaemon),
+            "quit" => Some(TrayEvent::Quit),
+            _ => None,
+        };
+        if let Some(event) = mapped {
+            let _ = menu_tx.send(event);
+        }
+    }));
+    #[cfg(target_os = "windows")]
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let _ = events_tx.send(TrayEvent::OpenWindow);
+        }
+    }));
+    #[cfg(not(target_os = "windows"))]
+    let _ = events_tx;
 
     cx.spawn(async move |cx| {
         let mut state = State {
@@ -74,16 +128,19 @@ pub(crate) fn spawn(cx: &mut App) {
             status,
             open,
             stop,
+            quit,
             last: None,
         };
         loop {
-            cx.background_executor().timer(POLL_INTERVAL).await;
-            // 菜单事件排空（`try_recv` 不阻塞主线程）。
-            {
-                let events = MenuEvent::receiver();
-                while let Ok(event) = events.try_recv() {
-                    state.on_menu_event(event, cx);
-                }
+            let poll = cx.background_executor().timer(POLL_INTERVAL);
+            let event = tokio::select! {
+                biased;
+                Some(event) = events_rx.recv() => Some(event),
+                _ = poll => None,
+            };
+            if let Some(event) = event {
+                state.on_event(event, cx);
+                continue;
             }
             // 网络段放 background 线程，主线程只做状态呈现。
             let snapshot = cx
@@ -94,6 +151,7 @@ pub(crate) fn spawn(cx: &mut App) {
         }
     })
     .detach();
+    true
 }
 
 fn status_stopped() -> String {
@@ -170,6 +228,7 @@ struct State {
     status: MenuItem,
     open: MenuItem,
     stop: MenuItem,
+    quit: MenuItem,
     last: Option<usize>,
 }
 
@@ -210,6 +269,7 @@ impl State {
         let _ = self.icon.set_tooltip(Some(status_text));
         self.open.set_text(&rust_i18n::t!("tray.open_window"));
         self.stop.set_text(&rust_i18n::t!("tray.stop_daemon"));
+        self.quit.set_text(&rust_i18n::t!("tray.quit"));
         if current == self.last {
             return;
         }
@@ -236,19 +296,18 @@ impl State {
         }
     }
 
-    fn on_menu_event(&mut self, event: MenuEvent, cx: &gpui::AsyncApp) {
-        match event.id.as_ref() {
-            "open" => {
+    fn on_event(&mut self, event: TrayEvent, cx: &gpui::AsyncApp) {
+        match event {
+            TrayEvent::OpenWindow => {
                 // tray 只在主进程存在：直接聚焦/重建主窗口，不再 fork 新进程
                 // 靠单实例转发（多一次进程启停且依赖转发桥）。
-                let handle = cx.clone();
-                cx.foreground_executor()
-                    .spawn(async move {
-                        handle.update(crate::infrastructure::app_menu::show_main_window);
-                    })
-                    .detach();
+                cx.update(crate::infrastructure::app_menu::show_main_window);
             }
-            "stop" => {
+            TrayEvent::Quit => {
+                // 只退 GUI：daemon 与会话继续存活，下次启动照常 attach。
+                cx.update(crate::infrastructure::app_menu::quit_app);
+            }
+            TrayEvent::StopDaemon => {
                 // daemon 没了 GUI 就是空壳：停完连 GUI 一起退。
                 // `daemon stop` 含 10s 等待确认：阻塞段扔 background主线程不卡；
                 // quit 挂前台任务（AsyncApp 非 Send进不了 background）。
@@ -269,7 +328,6 @@ impl State {
                     })
                     .detach();
             }
-            _ => {}
         }
     }
 }

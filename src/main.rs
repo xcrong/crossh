@@ -119,9 +119,15 @@ fn run_gui() {
             gpui::KeyBinding::new("cmd-j", ToggleScratchTerminal, Some("AppShell")),
         ]);
         infrastructure::app_menu::install(cx);
-        // 菜单栏 tray（仅 macOS）：主线程任务驱动，失败只记日志。
+        // 菜单栏 / 通知区域 tray（macOS / Windows）：主线程任务驱动，失败只记日志。
         #[cfg(target_os = "macos")]
         crate::infrastructure::tray::spawn(cx);
+        #[cfg(target_os = "windows")]
+        if crate::infrastructure::tray::spawn(cx) {
+            // Windows 默认关闭最后一个窗口就退出进程；托盘建成常驻后保留进程，
+            // 关窗退到托盘，托盘“打开终端窗口”再重建主窗口。
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
+        }
         // 单实例投递桥：监听线程只做阻塞收包（serve），前台消费与项目激活
         // 收敛在 app_menu，main 只做装配。
         let (open_tx, open_rx) =

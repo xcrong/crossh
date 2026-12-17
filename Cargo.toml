@@ -80,8 +80,8 @@ shlex = "2"
 schemars = "1"
 unicode-width = "0.2"
 
- # 菜单栏 tray（仅 macOS；Linux 不引 GTK/AppIndicator，Windows 后续跟进）。
- [target.'cfg(target_os = "macos")'.dependencies]
+ # 托盘（macOS 菜单栏 / Windows 通知区域；Linux 不引 GTK/AppIndicator）。
+ [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
  tray-icon = "0.26"
 
  # 链接预览的原生 WebView（macOS / Windows；Linux 不引 GTK/WebKitGTK，回退系统浏览器）。

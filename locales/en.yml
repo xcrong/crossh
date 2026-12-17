@@ -367,6 +367,7 @@ tray:
   stopped: Daemon stopped
   open_window: Open terminal window
   stop_daemon: Stop daemon and quit
+  quit: Quit Crossh
 
 empty_state:
   title: Ready when you are

@@ -76,15 +76,7 @@ pub(crate) fn install(cx: &mut App) {
 
     // 即使设置等辅助窗口处于前台，Quit 也统一交给 AppShell，避免绕过
     // 风险确认与资源清理。菜单 action 分发时当前窗口仍在 GPUI 更新栈中，
-    cx.on_action(|_: &Quit, cx| {
-        cx.defer(|cx| {
-            if let Some(window) = find_main_window(cx) {
-                let _ = window.update(cx, |shell, window, cx| shell.request_app_quit(window, cx));
-            } else {
-                cx.quit();
-            }
-        });
-    });
+    cx.on_action(|_: &Quit, cx| cx.defer(quit_app));
     cx.on_action(|_: &ToggleCommandPalette, cx| {
         cx.defer(|cx| {
             if let Some(window) = find_main_window(cx) {
@@ -228,6 +220,16 @@ fn find_main_window(cx: &App) -> Option<gpui::WindowHandle<AppShell>> {
     cx.windows()
         .iter()
         .find_map(|handle| handle.downcast::<AppShell>())
+}
+
+/// 退出 GUI：主窗口还在时走 AppShell 的清理流程（关临时终端），否则直接退出。
+/// 会话归属 daemon，退出 GUI 只 detach；托盘退出项与 Quit action 共用这里。
+pub(crate) fn quit_app(cx: &mut App) {
+    if let Some(window) = find_main_window(cx) {
+        let _ = window.update(cx, |shell, window, cx| shell.request_app_quit(window, cx));
+    } else {
+        cx.quit();
+    }
 }
 
 /// 聚焦应用并确保主窗口存在（窗口被关闭后按 `on_reopen` 的无窗口分支重建）。

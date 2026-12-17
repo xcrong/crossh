@@ -367,6 +367,7 @@ tray:
   stopped: Daemon 未运行
   open_window: 打开终端窗口
   stop_daemon: 停止 Daemon 并退出
+  quit: 退出 Crossh
 
 empty_state:
   title: 准备开始
