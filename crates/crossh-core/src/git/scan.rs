@@ -53,7 +53,8 @@ pub fn scan_changes(cwd: &Path) -> Result<ChangeScan, GitError> {
         }
     }
 
-    changes.sort_by_key(|entry| (!entry.staged, entry.status.rank(), entry.path.clone()));
+    // 暂存在前；组内按路径排序，让同目录的文件相邻（扁平列表的目录聚集效果）。
+    changes.sort_by_key(|entry| (!entry.staged, entry.path.clone()));
     let mut status = parse_status(&output);
     // 行数摘要：已追踪 `numstat`（暂存 + 未暂存）+ 未追踪文件新增行数，不另起 git 进程；
     // 冲突文件无行数（0），与状态栏口径一致。

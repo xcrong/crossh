@@ -26,17 +26,6 @@ pub enum ChangeStatus {
 }
 
 impl ChangeStatus {
-    /// 组内排序权重：冲突/新增优先于修改，便于稳定排序。
-    pub fn rank(self) -> u8 {
-        match self {
-            Self::Conflict => 0,
-            Self::Added | Self::Renamed => 1,
-            Self::Deleted => 2,
-            Self::Modified => 3,
-            Self::Untracked => 4,
-        }
-    }
-
     /// 列表行首的状态字形（VS Code 风格）。
     pub fn glyph(self) -> &'static str {
         match self {
