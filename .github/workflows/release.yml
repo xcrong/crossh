@@ -16,6 +16,12 @@ on:
 permissions:
   contents: write
 
+# 同一时间只保留最新一次发布：新 tag 触发时取消仍在进行/排队的旧 Release，
+# 避免旧版后完成抢走 Latest，或用旧 stable.json 覆盖更新源。
+concurrency:
+  group: release
+  cancel-in-progress: true
+
 jobs:
   validate:
     name: Validate release
