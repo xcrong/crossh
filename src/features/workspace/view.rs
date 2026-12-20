@@ -17,11 +17,13 @@ use crate::features::workspace::empty_state;
 use crate::features::workspace::projection;
 use crate::features::workspace::registry::SplitDrag;
 use crate::features::workspace::shell::{AppShell, GitSyncOperation, GitSyncState};
+use crate::features::workspace::split_model;
 use crate::features::workspace::tab_strip;
 use crate::features::workspace::toaster::{ToastNotice, ToastTone};
 use crossh_core::editor_launcher;
 use crossh_core::git_status::GitStatus;
 use crossh_core::i18n;
+use crossh_session::workspace::layout::{Rect, clamp_split_ratio, split_child_rects};
 use crossh_session::workspace::{
     Axis, PaneId, PaneNodeSnapshot, PaneSnapshot, PaneStatus, SplitId, TabSnapshot,
 };
@@ -33,18 +35,6 @@ use crossh_ui_component::{
     Button, ButtonSize, ButtonVariant, ModalDialog, ModalField, SharedTextState, StatusBar,
     Tooltip, git_line_metric, git_status_metrics, status_divider,
 };
-
-const TERMINAL_SPLIT_MIN_PANE_WIDTH: f32 = 160.0;
-const TERMINAL_SPLIT_HANDLE_WIDTH: f32 = 12.0;
-const TERMINAL_SPLIT_MIN_PANE_HEIGHT: f32 = 80.0;
-
-fn terminal_split_available(width: Pixels) -> bool {
-    width.as_f32() >= TERMINAL_SPLIT_MIN_PANE_WIDTH * 2.0 + TERMINAL_SPLIT_HANDLE_WIDTH
-}
-
-fn terminal_split_vertical_available(height: Pixels) -> bool {
-    height.as_f32() >= TERMINAL_SPLIT_MIN_PANE_HEIGHT * 2.0 + TERMINAL_SPLIT_HANDLE_WIDTH
-}
 
 /// 状态栏紧凑断点（按主区可用宽）：右簇不可缩（5×24+连接位）+ 左侧开关簇与
 /// path/git 最小需求约 720px；低于此隐藏次级项（commit/行摘要/时间戳），保分支与同步。
@@ -162,7 +152,7 @@ fn render_split_drag_overlay(shell: &AppShell, cx: &mut Context<AppShell>) -> An
                         Axis::Column => event.position.y.as_f32(),
                     };
                     let total = drag.total_px.max(1.);
-                    drag.ratio = projection::clamp_split_ratio(
+                    drag.ratio = clamp_split_ratio(
                         drag.start_ratio + (position - drag.start_position) / total,
                     );
                     drag_cell.set(Some(drag));
@@ -223,33 +213,42 @@ fn render_pane_node(
                 .get()
                 .filter(|drag| drag.split_id == *id)
                 .map(|drag| drag.ratio);
-            let ratio = preview.unwrap_or_else(|| projection::clamp_split_ratio(*ratio));
+            let ratio = preview.unwrap_or_else(|| clamp_split_ratio(*ratio));
             let is_row = *axis == Axis::Row;
-            let total = if is_row {
-                width.as_f32()
-            } else {
-                height.as_f32()
-            };
-            let first_px = px((total * ratio).max(0.));
             let container = if is_row {
                 div().size_full().flex().flex_row()
             } else {
                 div().size_full().flex().flex_col()
             };
-
+            let (first_rect, second_rect) = split_child_rects(
+                Rect::new(0., 0., width.as_f32(), height.as_f32()),
+                *axis,
+                ratio,
+                split_model::SPLIT_HANDLE_WIDTH,
+            );
             let first_wrapper = if is_row {
-                div().w(first_px).h_full().flex_none().min_w_0().min_h_0()
+                div()
+                    .w(px(first_rect.w.max(0.)))
+                    .h_full()
+                    .flex_none()
+                    .min_w_0()
+                    .min_h_0()
             } else {
-                div().h(first_px).w_full().flex_none().min_w_0().min_h_0()
+                div()
+                    .h(px(first_rect.h.max(0.)))
+                    .w_full()
+                    .flex_none()
+                    .min_w_0()
+                    .min_h_0()
             };
             let second_wrapper = if is_row {
                 div().flex_1().h_full().min_w_0().min_h_0()
             } else {
                 div().flex_1().w_full().min_w_0().min_h_0()
             };
-
-            let ((first_width, first_height), (second_width, second_height)) =
-                split_child_sizes(is_row, width, height, total, ratio);
+            let (first_width, first_height) = (px(first_rect.w.max(0.)), px(first_rect.h.max(0.)));
+            let (second_width, second_height) =
+                (px(second_rect.w.max(0.)), px(second_rect.h.max(0.)));
             // 上下分栏：下半窗格的顶边框会和分栏线叠成双线，隐藏它，分栏线即分隔线；
             // 任一侧子树含焦点窗格时分栏线用 accent，保证焦点信号不丢。
             let second_hide_top_border = if is_row { hide_top_border } else { true };
@@ -286,23 +285,6 @@ fn render_pane_node(
                 )))
                 .into_any_element()
         }
-    }
-}
-
-/// 分屏两侧子区域的像素尺寸：主轴按比例分配，交叉轴沿用父尺寸。
-fn split_child_sizes(
-    is_row: bool,
-    width: Pixels,
-    height: Pixels,
-    total: f32,
-    ratio: f32,
-) -> ((Pixels, Pixels), (Pixels, Pixels)) {
-    let first_px = px((total * ratio).max(0.));
-    let second_px = px((total - total * ratio).max(0.));
-    if is_row {
-        ((first_px, height), (second_px, height))
-    } else {
-        ((width, first_px), (width, second_px))
     }
 }
 
@@ -374,9 +356,10 @@ fn render_split_divider(
         .get()
         .is_some_and(|drag| drag.split_id == split_id);
     if axis == Axis::Row {
+        let total_px = (width.as_f32() - split_model::SPLIT_HANDLE_WIDTH).max(1.);
         div()
             .id(("split-divider", split_id.0))
-            .w(px(TERMINAL_SPLIT_HANDLE_WIDTH))
+            .w(px(split_model::SPLIT_HANDLE_WIDTH))
             .h_full()
             .flex_none()
             .cursor_col_resize()
@@ -390,7 +373,7 @@ fn render_split_divider(
                     drag_cell.set(Some(SplitDrag {
                         split_id,
                         axis: Axis::Row,
-                        total_px: width.as_f32(),
+                        total_px,
                         start_ratio: ratio,
                         start_position: event.position.x.as_f32(),
                         ratio,
@@ -399,10 +382,11 @@ fn render_split_divider(
                 },
             )
     } else {
+        let total_px = (height.as_f32() - split_model::SPLIT_HANDLE_WIDTH).max(1.);
         div()
             .id(("split-divider", split_id.0))
             .w_full()
-            .h(px(TERMINAL_SPLIT_HANDLE_WIDTH))
+            .h(px(split_model::SPLIT_HANDLE_WIDTH))
             .flex_none()
             .cursor_row_resize()
             .flex()
@@ -415,7 +399,7 @@ fn render_split_divider(
                     drag_cell.set(Some(SplitDrag {
                         split_id,
                         axis: Axis::Column,
-                        total_px: height.as_f32(),
+                        total_px,
                         start_ratio: ratio,
                         start_position: event.position.y.as_f32(),
                         ratio,
@@ -697,7 +681,7 @@ fn render_status_left_pane(
             ));
         }
         pane_group = pane_group
-            .child(render_workspace_terminal_toggle(
+            .child(render_workspace_split_actions(
                 shell,
                 available_width,
                 available_height,
@@ -844,7 +828,7 @@ fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Di
         .child(render_update_indicator(shell, cx))
 }
 
-fn render_workspace_terminal_toggle(
+fn render_workspace_split_actions(
     shell: &AppShell,
     available_width: Pixels,
     available_height: Pixels,
@@ -853,68 +837,87 @@ fn render_workspace_terminal_toggle(
     let Some(tab) = shell.workspace.active_tab() else {
         return div().h(px(0.)).flex_none().into_any_element();
     };
-    let has_split = tab.layout.leaves().count() > 1;
-    let can_split_horizontal = has_split || terminal_split_available(available_width);
-    let can_split_vertical = has_split || terminal_split_vertical_available(available_height);
-    div()
+    let width = available_width.as_f32();
+    let height = available_height.as_f32();
+    let horizontal = split_model::split_capability(
+        &tab.layout,
+        tab.active_pane,
+        Axis::Row,
+        width,
+        height,
+        shell.scratch_visible,
+    );
+    let vertical = split_model::split_capability(
+        &tab.layout,
+        tab.active_pane,
+        Axis::Column,
+        width,
+        height,
+        shell.scratch_visible,
+    );
+    let horizontal_tooltip = action_tooltip(
+        split_model::split_tooltip_key(Axis::Row, horizontal),
+        (horizontal == split_model::SplitCapability::Ready)
+            .then(|| shortcuts::SPLIT_HORIZONTAL.label()),
+    );
+    let vertical_tooltip = action_tooltip(
+        split_model::split_tooltip_key(Axis::Column, vertical),
+        (vertical == split_model::SplitCapability::Ready)
+            .then(|| shortcuts::SPLIT_VERTICAL.label()),
+    );
+    let mut controls = div()
         .flex()
         .flex_row()
         .gap_1()
         .child(
-            Button::new("terminal-split-toggle")
+            Button::new("terminal-split-right")
                 .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
-                .selected(has_split)
-                .disabled(!can_split_horizontal)
-                .icon(
-                    icons::icon(icons::IconName::Columns2, 14.).text_color(if has_split {
-                        theme::accent()
-                    } else {
-                        theme::muted_text()
-                    }),
-                )
-                .tooltip(split_toggle_tooltip(
-                    if has_split {
-                        "tooltip.close_split"
-                    } else {
-                        "tooltip.split_terminal"
-                    },
-                    Some(shortcuts::SPLIT_HORIZONTAL.label()),
-                ))
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.toggle_terminal_split(cx);
+                .disabled(horizontal != split_model::SplitCapability::Ready)
+                .icon(icons::icon(icons::IconName::Columns2, 14.).text_color(theme::muted_text()))
+                .tooltip(horizontal_tooltip)
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.split_terminal_horizontal(window, cx);
                 })),
         )
         .child(
-            Button::new("terminal-vertical-split-toggle")
+            Button::new("terminal-split-down")
                 .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
-                .selected(has_split)
-                .disabled(!can_split_vertical)
-                .icon(
-                    icons::icon(icons::IconName::Rows2, 14.).text_color(if has_split {
-                        theme::accent()
-                    } else {
-                        theme::muted_text()
-                    }),
-                )
-                .tooltip(split_toggle_tooltip(
-                    if has_split {
-                        "tooltip.close_vertical_split"
-                    } else {
-                        "tooltip.split_terminal_vertical"
-                    },
-                    Some(shortcuts::SPLIT_VERTICAL.label()),
-                ))
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.toggle_vertical_split(cx);
+                .disabled(vertical != split_model::SplitCapability::Ready)
+                .icon(icons::icon(icons::IconName::Rows2, 14.).text_color(theme::muted_text()))
+                .tooltip(vertical_tooltip)
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.split_terminal_vertical(window, cx);
                 })),
-        )
-        .into_any_element()
+        );
+    if split_model::show_close_pane_button(&tab.layout) {
+        let close_disabled = split_model::close_pane_disabled(shell.scratch_visible);
+        let close_tooltip = action_tooltip(
+            if close_disabled {
+                "tooltip.split_blocked_by_scratch"
+            } else {
+                "tooltip.close_pane"
+            },
+            (!close_disabled).then(|| shortcuts::CLOSE_PANE.label()),
+        );
+        controls = controls.child(
+            Button::new("terminal-close-pane")
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+                .variant(ButtonVariant::Ghost)
+                .disabled(close_disabled)
+                .icon(icons::icon(icons::IconName::X, 14.).text_color(theme::muted_text()))
+                .tooltip(close_tooltip)
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.close_focused_pane(window, cx);
+                })),
+        );
+    }
+    controls.into_any_element()
 }
 
 /// tooltip 文案 + 可选快捷键后缀。
-fn split_toggle_tooltip(base_key: &str, hint: Option<&str>) -> String {
+fn action_tooltip(base_key: &str, hint: Option<&str>) -> String {
     match hint {
         Some(hint) => format!("{}（{}）", i18n::text(base_key), hint),
         None => i18n::text(base_key),

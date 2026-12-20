@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub mod layout;
+
 use crossh_core::terminal::ProgramStatus;
 
 pub type SessionId = String;
@@ -229,33 +231,6 @@ pub struct PaneSnapshot {
     pub has_unread: bool,
 }
 
-impl PaneNodeSnapshot {
-    pub fn leaves(&self) -> impl Iterator<Item = &PaneSnapshot> {
-        let mut out = Vec::new();
-        self.collect_leaves(&mut out);
-        out.into_iter()
-    }
-
-    fn collect_leaves<'a>(&'a self, out: &mut Vec<&'a PaneSnapshot>) {
-        match self {
-            PaneNodeSnapshot::Leaf(pane) => out.push(pane),
-            PaneNodeSnapshot::Split { first, second, .. } => {
-                first.collect_leaves(out);
-                second.collect_leaves(out);
-            }
-        }
-    }
-
-    pub fn find_pane(&self, pane_id: PaneId) -> Option<&PaneSnapshot> {
-        match self {
-            PaneNodeSnapshot::Leaf(pane) => (pane.id == pane_id).then_some(pane),
-            PaneNodeSnapshot::Split { first, second, .. } => first
-                .find_pane(pane_id)
-                .or_else(|| second.find_pane(pane_id)),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MutateOutcome {
@@ -275,6 +250,7 @@ pub enum OpErrorKind {
     Conflict,
     PaneStarting,
     PaneLive,
+    PaneLimit,
 }
 
 impl std::fmt::Display for OpErrorKind {
@@ -286,6 +262,7 @@ impl std::fmt::Display for OpErrorKind {
             Self::Conflict => "conflict",
             Self::PaneStarting => "pane_starting",
             Self::PaneLive => "pane_live",
+            Self::PaneLimit => "pane_limit",
         };
         write!(f, "{s}")
     }
@@ -976,6 +953,15 @@ impl Workspace {
             .map(|cwd| normalize_pane_cwd(&cwd))
             .unwrap_or_else(|| target.cwd.clone());
         let size = target.size;
+        if self
+            .tab(tab_id)
+            .is_some_and(|tab| layout::pane_count(&tab.layout) >= layout::MAX_PANES_PER_TAB)
+        {
+            return ApplyResult::rejected(OpError::new(
+                OpErrorKind::PaneLimit,
+                "pane limit reached",
+            ));
+        }
         let split_id = self.allocate(SplitId);
         let new_pane_id = self.allocate(PaneId);
         let Some(tab) = self.tab_mut(tab_id) else {
@@ -1076,7 +1062,7 @@ impl Workspace {
     }
 
     fn set_split_ratio(&mut self, split_id: SplitId, ratio: f32) -> ApplyResult {
-        let ratio = ratio.clamp(0.05, 0.95);
+        let ratio = layout::clamp_split_ratio(ratio);
         let current = self
             .projects
             .iter()
@@ -1147,249 +1133,6 @@ fn tab_pane_cwd(tabs: &[Tab], pane_id: PaneId) -> Option<PathBuf> {
 impl Default for Workspace {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// 分屏查询与修改。
-impl PaneNode {
-    pub fn split_ratio(&self, split_id: SplitId) -> Option<f32> {
-        match self {
-            PaneNode::Leaf(_) => None,
-            PaneNode::Split {
-                id,
-                ratio,
-                first,
-                second,
-                ..
-            } => {
-                if *id == split_id {
-                    return Some(*ratio);
-                }
-                first
-                    .split_ratio(split_id)
-                    .or_else(|| second.split_ratio(split_id))
-            }
-        }
-    }
-
-    pub fn set_split_ratio(&mut self, split_id: SplitId, ratio: f32) -> bool {
-        match self {
-            PaneNode::Leaf(_) => false,
-            PaneNode::Split {
-                id,
-                ratio: current,
-                first,
-                second,
-                ..
-            } => {
-                if *id == split_id {
-                    *current = ratio;
-                    return true;
-                }
-                first.set_split_ratio(split_id, ratio) || second.set_split_ratio(split_id, ratio)
-            }
-        }
-    }
-}
-
-impl PaneNode {
-    pub fn leaves(&self) -> impl Iterator<Item = &Pane> {
-        let mut out = Vec::new();
-        self.collect_leaves(&mut out);
-        out.into_iter()
-    }
-
-    fn collect_leaves<'a>(&'a self, out: &mut Vec<&'a Pane>) {
-        match self {
-            PaneNode::Leaf(pane) => out.push(pane),
-            PaneNode::Split { first, second, .. } => {
-                first.collect_leaves(out);
-                second.collect_leaves(out);
-            }
-        }
-    }
-
-    pub fn find_pane(&self, pane_id: PaneId) -> Option<&Pane> {
-        match self {
-            PaneNode::Leaf(pane) => (pane.id == pane_id).then_some(pane),
-            PaneNode::Split { first, second, .. } => first
-                .find_pane(pane_id)
-                .or_else(|| second.find_pane(pane_id)),
-        }
-    }
-
-    pub fn find_pane_mut(&mut self, pane_id: PaneId) -> Option<&mut Pane> {
-        match self {
-            PaneNode::Leaf(pane) => (pane.id == pane_id).then_some(pane),
-            PaneNode::Split { first, second, .. } => first
-                .find_pane_mut(pane_id)
-                .or_else(|| second.find_pane_mut(pane_id)),
-        }
-    }
-
-    /// 用 `make` 替换第一个匹配的叶子。
-    pub fn replace_leaf(self, pane_id: PaneId, make: impl FnOnce(Pane) -> PaneNode) -> PaneNode {
-        let mut make = Some(make);
-        self.replace_leaf_inner(pane_id, &mut make).0
-    }
-
-    fn replace_leaf_inner<F: FnOnce(Pane) -> PaneNode>(
-        self,
-        pane_id: PaneId,
-        make: &mut Option<F>,
-    ) -> (PaneNode, bool) {
-        match self {
-            PaneNode::Leaf(pane) if pane.id == pane_id => {
-                let Some(make) = make.take() else {
-                    return (PaneNode::Leaf(pane), false);
-                };
-                (make(pane), true)
-            }
-            PaneNode::Leaf(pane) => (PaneNode::Leaf(pane), false),
-            PaneNode::Split {
-                id,
-                axis,
-                ratio,
-                first,
-                second,
-            } => {
-                let (first, hit) = first.replace_leaf_inner(pane_id, make);
-                if hit {
-                    return (
-                        PaneNode::Split {
-                            id,
-                            axis,
-                            ratio,
-                            first: Box::new(first),
-                            second,
-                        },
-                        true,
-                    );
-                }
-                let (second, hit) = second.replace_leaf_inner(pane_id, make);
-                (
-                    PaneNode::Split {
-                        id,
-                        axis,
-                        ratio,
-                        first: Box::new(first),
-                        second: Box::new(second),
-                    },
-                    hit,
-                )
-            }
-        }
-    }
-
-    /// 删除叶子；返回 `None` 表示未命中，`Some(None)` 表示删除后为空
-    /// （根叶子），`Some(Some(node))` 为折叠后的树。`focus` 收下兄弟子树
-    /// 第一个 leaf 的 id。
-    pub fn remove_leaf(
-        self,
-        pane_id: PaneId,
-        focus: &mut Option<PaneId>,
-    ) -> Option<Option<PaneNode>> {
-        match self {
-            PaneNode::Leaf(pane) => (pane.id == pane_id).then_some(None),
-            PaneNode::Split {
-                id,
-                axis,
-                ratio,
-                first,
-                second,
-            } => {
-                if let Some(PaneNode::Leaf(pane)) = Some(first.as_ref())
-                    && pane.id == pane_id
-                {
-                    *focus = second.leaves().next().map(|pane| pane.id);
-                    return Some(Some(*second));
-                }
-                if let Some(PaneNode::Leaf(pane)) = Some(second.as_ref())
-                    && pane.id == pane_id
-                {
-                    *focus = first.leaves().next().map(|pane| pane.id);
-                    return Some(Some(*first));
-                }
-                if let Some(result) = first.as_ref().clone().remove_leaf(pane_id, focus) {
-                    return Some(Some(match result {
-                        Some(first) => PaneNode::Split {
-                            id,
-                            axis,
-                            ratio,
-                            first: Box::new(first),
-                            second,
-                        },
-                        None => *second,
-                    }));
-                }
-                if let Some(result) = second.as_ref().clone().remove_leaf(pane_id, focus) {
-                    return Some(Some(match result {
-                        Some(second) => PaneNode::Split {
-                            id,
-                            axis,
-                            ratio,
-                            first,
-                            second: Box::new(second),
-                        },
-                        None => *first,
-                    }));
-                }
-                None
-            }
-        }
-    }
-
-    pub fn snapshot(&self, available: bool, runtime: &Runtime) -> PaneNodeSnapshot {
-        match self {
-            PaneNode::Leaf(pane) => {
-                let session = runtime.pane_session.get(&pane.id).cloned();
-                let cwd_available = pane.cwd.is_dir();
-                let status = if session.is_some() {
-                    PaneStatus::Live
-                } else if runtime.starting.contains(&pane.id) {
-                    PaneStatus::Starting
-                } else if !available {
-                    PaneStatus::Unavailable {
-                        reason: PaneStatusReason::ProjectRootMissing,
-                    }
-                } else if !cwd_available {
-                    PaneStatus::Unavailable {
-                        reason: PaneStatusReason::CwdMissing,
-                    }
-                } else {
-                    PaneStatus::Dormant {
-                        reason: if runtime.spawn_failed.contains(&pane.id) {
-                            PaneStatusReason::SpawnFailed
-                        } else {
-                            PaneStatusReason::NotStarted
-                        },
-                    }
-                };
-                PaneNodeSnapshot::Leaf(PaneSnapshot {
-                    id: pane.id,
-                    cwd: pane.cwd.clone(),
-                    size: pane.size,
-                    session,
-                    cwd_available,
-                    status,
-                    program_status: runtime.program_status.get(&pane.id).cloned(),
-                    has_unread: runtime.program_unread.contains(&pane.id),
-                })
-            }
-            PaneNode::Split {
-                id,
-                axis,
-                ratio,
-                first,
-                second,
-            } => PaneNodeSnapshot::Split {
-                id: *id,
-                axis: *axis,
-                ratio: *ratio,
-                first: Box::new(first.snapshot(available, runtime)),
-                second: Box::new(second.snapshot(available, runtime)),
-            },
-        }
     }
 }
 
@@ -1568,6 +1311,86 @@ mod tests {
         let last = ws.apply(&WorkspaceOp::ClosePane { pane_id: pane });
         assert_eq!(last.outcome, MutateOutcome::Applied);
         assert!(ws.tabs_is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn split_pane_enforces_tab_limit_without_revision_change() {
+        let root = temp_dir("limit");
+        let mut ws = Workspace::new();
+        let created = open(&mut ws, &root);
+        let mut target = created.pane.unwrap();
+        for _ in 0..layout::MAX_PANES_PER_TAB - 1 {
+            let split = ws
+                .apply(&WorkspaceOp::SplitPane {
+                    pane_id: target,
+                    axis: Axis::Row,
+                    cwd: None,
+                })
+                .created;
+            target = split.pane.unwrap();
+        }
+        let tab = ws.tab(created.tab.unwrap()).unwrap();
+        assert_eq!(layout::pane_count(&tab.layout), layout::MAX_PANES_PER_TAB);
+        let revision = ws.revision;
+        let rejected = ws.apply(&WorkspaceOp::SplitPane {
+            pane_id: target,
+            axis: Axis::Column,
+            cwd: None,
+        });
+        assert_eq!(rejected.outcome, MutateOutcome::Rejected);
+        assert_eq!(rejected.error.unwrap().code, OpErrorKind::PaneLimit);
+        assert_eq!(ws.revision, revision);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn close_pane_focuses_near_edge_sibling_leaf() {
+        let root = temp_dir("close-focus");
+        let mut ws = Workspace::new();
+        let created = open(&mut ws, &root);
+        let first = created.pane.unwrap();
+        let right = ws
+            .apply(&WorkspaceOp::SplitPane {
+                pane_id: first,
+                axis: Axis::Row,
+                cwd: None,
+            })
+            .created
+            .pane
+            .unwrap();
+        let right_bottom = ws
+            .apply(&WorkspaceOp::SplitPane {
+                pane_id: right,
+                axis: Axis::Column,
+                cwd: None,
+            })
+            .created
+            .pane
+            .unwrap();
+        let right_top = ws
+            .tab(created.tab.unwrap())
+            .unwrap()
+            .layout
+            .leaves()
+            .map(|pane| pane.id)
+            .find(|id| *id != first && *id != right_bottom)
+            .unwrap();
+        let result = ws.apply(&WorkspaceOp::ClosePane { pane_id: first });
+        assert_eq!(result.outcome, MutateOutcome::Applied);
+        assert_eq!(
+            ws.tab(created.tab.unwrap()).unwrap().active_pane,
+            Some(right_top)
+        );
+        // 关闭 second 侧叶子时取 first 子树最后一片叶子（唯一剩余的兄弟分支）。
+        let result = ws.apply(&WorkspaceOp::ClosePane {
+            pane_id: right_bottom,
+        });
+        assert_eq!(result.outcome, MutateOutcome::Applied);
+        assert_eq!(
+            ws.tab(created.tab.unwrap()).unwrap().active_pane,
+            Some(right_top)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

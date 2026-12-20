@@ -59,6 +59,11 @@ check_absent \
     "$repo_root/crates/crossh-update"
 
 check_absent \
+    "workspace split model imports GPUI" \
+    '(use|extern crate).*gpui|gpui::' \
+    "$repo_root/src/features/workspace/split_model.rs"
+
+check_absent \
     "logic crates import the application or shared UI crate" \
     'crossh_ui|crossh::|crate::features|crate::app' \
     "$repo_root/crates/crossh-core" \

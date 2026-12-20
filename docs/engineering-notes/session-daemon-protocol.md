@@ -54,7 +54,7 @@ to be running at all"），帧格式照其切分：`u32` 小端长度 + 1 字节
  - 回归：`remote_replay_suppresses_stale_query_replies`（消费侧）+
    `zed_listener_drops_replies_at_emit_time_while_replaying`（发射侧，清旗后消费也拿不回）。
 
-## 工作区（协议 v2）
+## 工作区（协议 v3）
 
 - daemon 是工作区的唯一属主：项目、tab、递归分屏树、比例与焦点都持久化在
   daemon，GUI 只消费 `WorkspaceSnapshot`，断线期间布局仍由 daemon 持有。
@@ -63,7 +63,7 @@ to be running at all"），帧格式照其切分：`u32` 小端长度 + 1 字节
   在激活时物化，daemon 重启后按 pane 重建会话。
 - 消息：`WorkspaceGet`(17) 读快照；`WorkspaceAttach`(18) 先回当前快照再
   持续推送 `WorkspaceSnapshot`(20)；`WorkspaceMutate`(19) 的应答是
-  `WorkspaceMutateReply`(21)。能力标志 `workspace-v1`，协议版本 v2，v1
+  `WorkspaceMutateReply`(21)。能力标志 `workspace-v1`，协议版本 v3，v1/v2
   客户端或 daemon 在握手阶段被拒绝。
 - 修改回执：请求可带 `expected_revision`，与当前 `revision` 不等直接回
   `Conflict`（`error` 文案含期望值与当前值）；其余结果分 `Applied`、
@@ -88,6 +88,6 @@ to be running at all"），帧格式照其切分：`u32` 小端长度 + 1 字节
 `replaying_remote`, `ReplayDone`, 重放抑制, 旧查询重放, `setsid`,
 `DETACHED_PROCESS`, 重连回放, 输入权, 只读,
 `WorkspaceSnapshot`, `WorkspaceActor`, `revision`, `expected_revision`,
-`workspace-v1`, 协议 v2, 递归分屏, `durable`, `storage_error`,
+`workspace-v1`, 协议 v3, 递归分屏, `durable`, `storage_error`,
 `workspace.json`, `CROSSH_CONFIG_DIR`, `daemon.error`, 升级恢复, 自动重启,
 `ensure_daemon`, `Shutdown`

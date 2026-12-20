@@ -62,12 +62,13 @@ pub(crate) enum PaletteCommandKind {
     NewTerminal,
     OpenProject,
     CloseActiveTab,
+    CloseFocusedPane,
     ToggleHostSidebar,
     ToggleTimestamps,
     ToggleScratchTerminal,
     OpenSettings,
-    SplitHorizontal,
-    SplitVertical,
+    SplitRight,
+    SplitDown,
     OpenInEditor,
     OpenGitViewer,
     OpenNotes,
@@ -259,6 +260,15 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             shortcut: Some(shortcut_label(app_shortcuts::CLOSE_TAB)),
             keywords: &[],
         },
+        PaletteCommand {
+            id: "close_pane",
+            label: i18n::text("palette.close_pane"),
+            icon: icons::IconName::X,
+            kind: PaletteCommandKind::CloseFocusedPane,
+            group: PaletteGroup::Terminal,
+            shortcut: Some(shortcut_label(app_shortcuts::CLOSE_PANE)),
+            keywords: &["close", "pane"],
+        },
     ]
 }
 
@@ -294,22 +304,22 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             keywords: &["scratch"],
         },
         PaletteCommand {
-            id: "split_horizontal",
-            label: i18n::text("palette.split_horizontal"),
+            id: "split_right",
+            label: i18n::text("palette.split_right"),
             icon: icons::IconName::Columns2,
-            kind: PaletteCommandKind::SplitHorizontal,
+            kind: PaletteCommandKind::SplitRight,
             group: PaletteGroup::View,
             shortcut: Some(shortcut_label(app_shortcuts::SPLIT_HORIZONTAL)),
-            keywords: &["left", "right"],
+            keywords: &["right"],
         },
         PaletteCommand {
-            id: "split_vertical",
-            label: i18n::text("palette.split_vertical"),
+            id: "split_down",
+            label: i18n::text("palette.split_down"),
             icon: icons::IconName::Rows2,
-            kind: PaletteCommandKind::SplitVertical,
+            kind: PaletteCommandKind::SplitDown,
             group: PaletteGroup::View,
             shortcut: Some(shortcut_label(app_shortcuts::SPLIT_VERTICAL)),
-            keywords: &["up", "down"],
+            keywords: &["down"],
         },
         PaletteCommand {
             id: "zoom_window",
@@ -459,11 +469,14 @@ impl AppShell {
             PaletteCommandKind::OpenSettings => {
                 self.toggle_settings(cx);
             }
-            PaletteCommandKind::SplitHorizontal => {
-                self.split_terminal_horizontal(cx);
+            PaletteCommandKind::CloseFocusedPane => {
+                self.close_focused_pane(window, cx);
             }
-            PaletteCommandKind::SplitVertical => {
-                self.split_terminal_vertical(cx);
+            PaletteCommandKind::SplitRight => {
+                self.split_terminal_horizontal(window, cx);
+            }
+            PaletteCommandKind::SplitDown => {
+                self.split_terminal_vertical(window, cx);
             }
             PaletteCommandKind::OpenInEditor => {
                 self.open_focused_project_in_editor(cx);
@@ -1044,8 +1057,9 @@ mod tests {
         let kinds: Vec<PaletteCommandKind> =
             palette_commands().iter().map(|cmd| cmd.kind).collect();
         for kind in [
-            PaletteCommandKind::SplitHorizontal,
-            PaletteCommandKind::SplitVertical,
+            PaletteCommandKind::CloseFocusedPane,
+            PaletteCommandKind::SplitRight,
+            PaletteCommandKind::SplitDown,
             PaletteCommandKind::OpenInEditor,
             PaletteCommandKind::OpenGitViewer,
             PaletteCommandKind::OpenNotes,
@@ -1090,16 +1104,22 @@ mod tests {
             assert!(zh.matches_query(query), "query {query:?} should match zoom");
         }
         // split 方向互斥。
-        let horizontal = find(PaletteCommandKind::SplitHorizontal);
-        let vertical = find(PaletteCommandKind::SplitVertical);
-        for query in ["left", "right", "LEFT"] {
-            assert!(horizontal.matches_query(query));
-            assert!(!vertical.matches_query(query));
+        let right = find(PaletteCommandKind::SplitRight);
+        let down = find(PaletteCommandKind::SplitDown);
+        for query in ["right", "RIGHT"] {
+            assert!(right.matches_query(query));
+            assert!(!down.matches_query(query));
         }
-        for query in ["up", "down"] {
-            assert!(vertical.matches_query(query));
-            assert!(!horizontal.matches_query(query));
+        for query in ["down", "DOWN"] {
+            assert!(down.matches_query(query));
+            assert!(!right.matches_query(query));
         }
+        let close_pane = find(PaletteCommandKind::CloseFocusedPane);
+        assert!(close_pane.matches_query("pane"));
+        assert_eq!(
+            close_pane.shortcut.as_deref(),
+            Some(app_shortcuts::CLOSE_PANE.label())
+        );
         // git / notes 关键词。
         let git = find(PaletteCommandKind::OpenGitViewer);
         assert_eq!(git.keywords, &["git", "viewer"]);

@@ -351,15 +351,6 @@ fn merge_node_runtime(current: &mut PaneNodeSnapshot, incoming: &PaneNodeSnapsho
     }
 }
 
-/// 分屏比例的本地预览：拖拽期间仅 clamp，松手后才提交 daemon。
-pub(crate) fn clamp_split_ratio(ratio: f32) -> f32 {
-    if ratio.is_finite() {
-        ratio.clamp(0.05, 0.95)
-    } else {
-        0.5
-    }
-}
-
 pub(crate) fn pane_status_reason_key(status: &PaneStatus) -> &'static str {
     match status {
         PaneStatus::Starting => "workspace.pane_starting",
@@ -556,14 +547,6 @@ mod tests {
             merge_snapshot(current, older).active_project,
             Some(ProjectId(1))
         );
-    }
-
-    #[test]
-    fn split_ratio_preview_is_clamped_and_nan_falls_back() {
-        assert_eq!(clamp_split_ratio(0.01), 0.05);
-        assert_eq!(clamp_split_ratio(0.5), 0.5);
-        assert_eq!(clamp_split_ratio(0.99), 0.95);
-        assert_eq!(clamp_split_ratio(f32::NAN), 0.5);
     }
 
     #[test]

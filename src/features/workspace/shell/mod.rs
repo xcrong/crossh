@@ -37,7 +37,7 @@ use crossh_core::i18n::{self, LanguagePreference};
 use crossh_core::system_stats::{SystemMonitorState, SystemSampler};
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
 use crossh_session::WorkspaceConnection;
-use crossh_session::workspace::{PaneId, ProjectId, TabId, WorkspaceOp};
+use crossh_session::workspace::{OpErrorKind, PaneId, ProjectId, TabId, WorkspaceOp};
 use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::TerminalSettings;
 use crossh_terminal_view::{TerminalItem as _, TerminalView};
@@ -83,6 +83,7 @@ actions!(
         SwitchToTab9,
         SplitTerminalHorizontal,
         SplitTerminalVertical,
+        CloseFocusedPane,
         FocusSplitLeft,
         FocusSplitRight,
         FocusSplitUp,
@@ -165,6 +166,11 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(
             shortcuts::SPLIT_VERTICAL.chord(),
             SplitTerminalVertical,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::CLOSE_PANE.chord(),
+            CloseFocusedPane,
             Some("AppShell"),
         ),
         KeyBinding::new(
@@ -329,6 +335,24 @@ pub struct AppShell {
 }
 
 impl AppShell {
+    /// 主区可用尺寸：渲染与命令能力判断共用，避免按整窗或重复公式估算。
+    pub(crate) fn available_main_size(&self, window: &Window) -> (Pixels, Pixels) {
+        let viewport = window.viewport_size();
+        let sidebar_width = if self.workspace_settings.show_host_sidebar {
+            effective_sidebar_width(self.sidebar_width.get(), viewport.width.as_f32())
+        } else {
+            theme::SIDEBAR_RAIL_WIDTH
+        };
+        let width =
+            crossh_ui_component::panel_available_main_width(viewport.width, sidebar_width, 0.);
+        let height = crossh_ui_component::panel_available_main_height(
+            viewport.height,
+            theme::TAB_HEIGHT + theme::STATUS_BAR_HEIGHT,
+            120.,
+        );
+        (width, height)
+    }
+
     /// 构造外壳：只读设置，连接 daemon 后由快照驱动布局。
     pub fn new(cx: &mut App) -> Entity<Self> {
         let snapshot = settings::load();
@@ -1184,7 +1208,11 @@ impl AppShell {
         match result {
             Ok(reply) => {
                 if let Some(error) = reply.error {
-                    self.show_toast(ToastNotice::new(error.message, ToastTone::Error), cx);
+                    let message = match error.code {
+                        OpErrorKind::PaneLimit => i18n::text("tooltip.split_tab_full"),
+                        _ => error.message,
+                    };
+                    self.show_toast(ToastNotice::new(message, ToastTone::Error), cx);
                 }
             }
             Err(error) => {

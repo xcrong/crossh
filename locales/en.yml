@@ -45,8 +45,9 @@ palette:
     view: View
     tools: Tools
     app: App
-  split_horizontal: Split terminal left/right
-  split_vertical: Split terminal up/down
+  split_right: Split terminal right
+  split_down: Split terminal down
+  close_pane: Close focused pane
   open_in_editor: Open current project in editor
   open_git_viewer: Open Git Viewer for current project
   open_notes: Open Notes
@@ -143,12 +144,13 @@ tooltip:
   host_sidebar: Show or hide the project sidebar
   timestamps: Show or hide line timestamps
   focus_follows_mouse: Switch panes on hover in split view
-  split_terminal: Split the terminal into two columns
-  close_split: Close the right terminal
-  split_terminal_narrow: The window is too narrow for two terminal columns
-  split_terminal_vertical: Split the terminal into two rows
-  close_vertical_split: Close the bottom terminal
-  split_terminal_vertical_full: Maximum 4 terminal panes reached
+  split_right: Split the terminal to the right
+  split_down: Split the terminal downward
+  close_pane: Close the focused pane
+  split_pane_too_small: The focused pane is too small to split further
+  split_tab_full: Each tab can hold at most 4 terminal panes
+  split_blocked_by_scratch: Split controls are unavailable while the scratch terminal is open
+  split_no_pane: No terminal pane is available to split
   open_in_editor: Open the current directory in an external editor
   open_in_editor_with: Open the current directory in %{editor}
   compose_bar: Toggle independent input bar

@@ -1,6 +1,6 @@
 # crossh-session
 
-职责：常驻进程 `crossh-daemon` 的属主实现，拥有 PTY 与输出环形缓冲，持有项目/标签页/递归分屏工作区并持久化到 `daemon/workspace.json`，对外提供协议 v2 会话与工作区服务。
+职责：常驻进程 `crossh-daemon` 的属主实现，拥有 PTY 与输出环形缓冲，持有项目/标签页/递归分屏工作区并持久化到 `daemon/workspace.json`，对外提供协议 v3 会话与工作区服务。
 
 边界：
 

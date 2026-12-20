@@ -24,26 +24,7 @@ impl Render for AppShell {
 
         // Materialize opaque elements before attaching the root listener so Rust 2024 does not
         // keep `cx` borrowed through the render helpers.
-        let sidebar_width = if self.workspace_settings.show_host_sidebar {
-            // 按视口收紧：小窗口下保住主区最小宽度（见 effective_sidebar_width）。
-            super::effective_sidebar_width(
-                self.sidebar_width.get(),
-                window.viewport_size().width.as_f32(),
-            )
-        } else {
-            theme::SIDEBAR_RAIL_WIDTH
-        };
-        let available_main_width = crossh_ui_component::panel_available_main_width(
-            window.viewport_size().width,
-            sidebar_width,
-            0.,
-        );
-        // ponytail: 高度单源在此一次计算，render_main 只接收不再重算，避免双定义分叉。
-        let available_height = crossh_ui_component::panel_available_main_height(
-            window.viewport_size().height,
-            theme::TAB_HEIGHT + theme::STATUS_BAR_HEIGHT,
-            120.,
-        );
+        let (available_main_width, available_height) = self.available_main_size(window);
         let main = render_main(self, available_main_width, available_height, cx);
         let sidebar = if self.workspace_settings.show_host_sidebar {
             render_sidebar(self, window, cx)
@@ -119,6 +100,7 @@ fn configure_shell_root(
         .on_action(cx.listener(AppShell::handle_switch_to_tab9))
         .on_action(cx.listener(AppShell::handle_split_terminal_horizontal))
         .on_action(cx.listener(AppShell::handle_split_terminal_vertical))
+        .on_action(cx.listener(AppShell::handle_close_focused_pane))
         .on_action(cx.listener(AppShell::handle_focus_split_left))
         .on_action(cx.listener(AppShell::handle_focus_split_right))
         .on_action(cx.listener(AppShell::handle_focus_split_up))

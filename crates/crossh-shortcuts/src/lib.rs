@@ -111,6 +111,7 @@ pub mod global {
         // Ctrl+D 是终端 EOF，非 mac 的左右分屏改用 Ctrl+Alt+D。
         SPLIT_HORIZONTAL = Shortcut::new("cmd-d", "ctrl-alt-d", "⌘D", "Ctrl+Alt+D"),
         SPLIT_VERTICAL = Shortcut::new("cmd-shift-d", "ctrl-shift-d", "⇧⌘D", "Ctrl+Shift+D"),
+        CLOSE_PANE = Shortcut::new("cmd-alt-w", "ctrl-alt-w", "⌥⌘W", "Ctrl+Alt+W"),
         FOCUS_SPLIT_LEFT = Shortcut::new("cmd-alt-left", "ctrl-alt-left", "⌥⌘←", "Ctrl+Alt+Left"),
         FOCUS_SPLIT_RIGHT =
             Shortcut::new("cmd-alt-right", "ctrl-alt-right", "⌥⌘→", "Ctrl+Alt+Right"),
