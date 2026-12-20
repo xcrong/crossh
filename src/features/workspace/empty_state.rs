@@ -9,21 +9,14 @@ use crate::features::workspace::projection::project_display_name;
 use crate::features::workspace::shell::AppShell;
 use crossh_core::i18n;
 use crossh_session::workspace::ProjectSnapshot;
+use crossh_shortcuts::global as shortcuts;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{Button, ButtonSize, ButtonVariant, CountBadge};
 
 const CONTINUE_ENTRY_LIMIT: usize = 8;
 const COMPACT_LAYOUT_BREAKPOINT: f32 = 520.;
 
-// 与状态栏/面板同一 cfg 口径：macOS 用 ⌘，其余平台用 Win（cmd 绑定即平台键）。
-#[cfg(target_os = "macos")]
-const OPEN_PROJECT_HINT: &str = "⌘O";
-#[cfg(not(target_os = "macos"))]
-const OPEN_PROJECT_HINT: &str = "Win+O";
-#[cfg(target_os = "macos")]
-const COMMAND_PALETTE_HINT: &str = "⌘K";
-#[cfg(not(target_os = "macos"))]
-const COMMAND_PALETTE_HINT: &str = "Win+K";
+// 快捷键标签统一取 `crossh-shortcuts`，与真实绑定同源。
 
 fn visible_entry_count(total: usize, show_all: bool) -> usize {
     if show_all {
@@ -77,8 +70,8 @@ pub(crate) fn render(
                 .child(SharedString::from(
                     rust_i18n::t!(
                         "empty_state.hint",
-                        open = OPEN_PROJECT_HINT,
-                        palette = COMMAND_PALETTE_HINT
+                        open = shortcuts::OPEN_PROJECT.label(),
+                        palette = shortcuts::COMMAND_PALETTE.label()
                     )
                     .to_string(),
                 )),

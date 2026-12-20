@@ -51,7 +51,9 @@ check_absent \
     "logic crates import GPUI" \
     '(use|extern crate).*gpui|gpui::' \
     "$repo_root/crates/crossh-core" \
+    "$repo_root/crates/crossh-shortcuts" \
     "$repo_root/crates/crossh-assets" \
+    "$repo_root/crates/crossh-note" \
     "$repo_root/crates/crossh-terminal" \
     "$repo_root/crates/crossh-session" \
     "$repo_root/crates/crossh-update"
@@ -60,7 +62,9 @@ check_absent \
     "logic crates import the application or shared UI crate" \
     'crossh_ui|crossh::|crate::features|crate::app' \
     "$repo_root/crates/crossh-core" \
+    "$repo_root/crates/crossh-shortcuts" \
     "$repo_root/crates/crossh-assets" \
+    "$repo_root/crates/crossh-note" \
     "$repo_root/crates/crossh-terminal" \
     "$repo_root/crates/crossh-session" \
     "$repo_root/crates/crossh-update"
@@ -86,6 +90,19 @@ check_absent \
     "standalone binaries include application source with #[path]" \
     '#\[path' \
     "$repo_root/src/bin"
+
+# Shortcut chords/labels live in crossh-shortcuts; terminal_view keeps its own
+# platform keymap because terminal copy/paste deliberately differs from cmd/ctrl.
+# Match literals containing a label anywhere (not only at the string start), so
+# prefixed forms such as "Shift+Win+D" are caught too. Comment lines are skipped.
+stray_shortcut_labels=$(grep -R -n -E --include='*.rs' -- '"[^"]*(Win\+|⌘|Ctrl\+)' "$repo_root/src" "$repo_root/crates" 2>/dev/null \
+    | grep -v '/crates/crossh-shortcuts/' \
+    | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//' || true)
+if [ -n "$stray_shortcut_labels" ]; then
+    printf '%s\n' "architecture violation: hardcoded shortcut label (use crossh_shortcuts)"
+    printf '%s\n' "$stray_shortcut_labels"
+    failure=1
+fi
 
 # `#[path]` 在 src 下仅允许两处：shell 的平台二选一（link_preview）
 # 与 settings 窗口的同名 render 模块；其他新增一律视为回抄。

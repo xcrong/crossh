@@ -2,6 +2,7 @@
 
 rust_i18n::i18n!("../../locales", fallback = "en");
 
+use crossh_shortcuts::git as shortcuts;
 use gpui::{App, KeyBinding, actions};
 
 actions!(
@@ -62,14 +63,21 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", MoveSelectionUp, Some(GIT_CHANGES_CONTEXT)),
         KeyBinding::new("down", MoveSelectionDown, Some(GIT_CHANGES_CONTEXT)),
         KeyBinding::new("space", ToggleSelectedStage, Some(GIT_CHANGES_CONTEXT)),
-        KeyBinding::new("cmd-enter", CommitChanges, Some(GIT_WINDOW_CONTEXT)),
-        // 非 mac 平台 cmd 即 Super（常被系统拦截），ctrl 为实际可用形态；
-        // 右键菜单本就按平台宣称 Ctrl+A（window.rs），此前只有 Super+A 能用。
-        KeyBinding::new("ctrl-enter", CommitChanges, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-r", RefreshChanges, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-r", RefreshChanges, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-a", SelectAllChanges, Some(GIT_CHANGES_CONTEXT)),
-        KeyBinding::new("ctrl-a", SelectAllChanges, Some(GIT_CHANGES_CONTEXT)),
+        KeyBinding::new(
+            shortcuts::COMMIT.chord(),
+            CommitChanges,
+            Some(GIT_WINDOW_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::REFRESH.chord(),
+            RefreshChanges,
+            Some(GIT_WINDOW_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::SELECT_ALL.chord(),
+            SelectAllChanges,
+            Some(GIT_CHANGES_CONTEXT),
+        ),
         KeyBinding::new("up", MoveHistoryUp, Some(GIT_HISTORY_CONTEXT)),
         KeyBinding::new("down", MoveHistoryDown, Some(GIT_HISTORY_CONTEXT)),
         KeyBinding::new("up", MoveBranchUp, Some(GIT_BRANCH_CONTEXT)),
@@ -95,18 +103,36 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", MoveHistoryFileDown, Some(GIT_HISTORY_FILE_CONTEXT)),
         KeyBinding::new("up", MoveDiffUp, Some(GIT_DIFF_CONTEXT)),
         KeyBinding::new("down", MoveDiffDown, Some(GIT_DIFF_CONTEXT)),
-        KeyBinding::new("cmd-1", ShowChangesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-1", ShowChangesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-2", ShowHistoryPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-2", ShowHistoryPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-3", ShowBranchesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-3", ShowBranchesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-4", ShowStashesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-4", ShowStashesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-5", ShowRemotesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-5", ShowRemotesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-6", ShowWorktreesPage, Some(GIT_WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-6", ShowWorktreesPage, Some(GIT_WINDOW_CONTEXT)),
+        KeyBinding::new(
+            shortcuts::SHOW_CHANGES.chord(),
+            ShowChangesPage,
+            Some(GIT_WINDOW_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::SHOW_HISTORY.chord(),
+            ShowHistoryPage,
+            Some(GIT_WINDOW_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::SHOW_BRANCHES.chord(),
+            ShowBranchesPage,
+            Some(GIT_WINDOW_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::SHOW_STASHES.chord(),
+            ShowStashesPage,
+            Some(GIT_WINDOW_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::SHOW_REMOTES.chord(),
+            ShowRemotesPage,
+            Some(GIT_WINDOW_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::SHOW_WORKTREES.chord(),
+            ShowWorktreesPage,
+            Some(GIT_WINDOW_CONTEXT),
+        ),
     ];
     for context in [
         GIT_CHANGES_CONTEXT,

@@ -5,6 +5,7 @@
 //! `scripts/check-architecture.sh` 的 2000 行上限内。
 
 use crossh_core::i18n::text;
+use crossh_shortcuts::editor as shortcuts;
 use crossh_ui_component::context_menu::{ContextMenuState, MenuEntry, MenuItem};
 use gpui::{Context, Pixels, Point, Window};
 
@@ -18,28 +19,6 @@ pub(super) enum NoteMenuAction {
     SelectAll,
     Undo,
     Redo,
-}
-
-/// macOS 用 ⌘ 系提示，其它平台沿用 Ctrl 系（与 `lib.rs` 的键位表一致）。
-///
-/// 早前六个菜单项各写一遍 `if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" }`，
-/// 同一份平台判断重复了十二次；改一处键位得改十二行，漏一行就出现两个平台提示不一致。
-fn primary_shortcut(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("⌘{key}")
-    } else {
-        format!("Ctrl+{key}")
-    }
-}
-
-/// 重做的提示不能套 `primary_shortcut`：macOS 是 ⇧⌘Z，Linux 惯例是 Ctrl+Y，
-/// 字母本身就不同（与 `lib.rs` 的 `KeyBinding` 一致）。
-fn redo_shortcut() -> String {
-    if cfg!(target_os = "macos") {
-        "⇧⌘Z".to_string()
-    } else {
-        "Ctrl+Y".to_string()
-    }
 }
 
 impl NoteWindow {
@@ -69,21 +48,21 @@ impl NoteWindow {
             item(
                 "copy",
                 text("note.menu.copy"),
-                primary_shortcut("C"),
+                shortcuts::COPY.label().to_string(),
                 !has_selection,
                 NoteMenuAction::Copy,
             ),
             item(
                 "cut",
                 text("note.menu.cut"),
-                primary_shortcut("X"),
+                shortcuts::CUT.label().to_string(),
                 !has_selection || !editable,
                 NoteMenuAction::Cut,
             ),
             item(
                 "paste",
                 text("note.menu.paste"),
-                primary_shortcut("V"),
+                shortcuts::PASTE.label().to_string(),
                 !editable,
                 NoteMenuAction::Paste,
             ),
@@ -91,7 +70,7 @@ impl NoteWindow {
             item(
                 "select-all",
                 text("note.menu.select_all"),
-                primary_shortcut("A"),
+                shortcuts::SELECT_ALL.label().to_string(),
                 false,
                 NoteMenuAction::SelectAll,
             ),
@@ -99,14 +78,14 @@ impl NoteWindow {
             item(
                 "undo",
                 text("note.menu.undo"),
-                primary_shortcut("Z"),
+                shortcuts::UNDO.label().to_string(),
                 !editable,
                 NoteMenuAction::Undo,
             ),
             item(
                 "redo",
                 text("note.menu.redo"),
-                redo_shortcut(),
+                shortcuts::REDO.label().to_string(),
                 !editable,
                 NoteMenuAction::Redo,
             ),

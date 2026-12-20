@@ -9,6 +9,7 @@ visual-tests = []
 
 [dependencies]
 crossh-core = { path = "../crossh-core" }
+crossh-shortcuts = { path = "../crossh-shortcuts" }
 crossh-editor = { path = "../crossh-editor" }
 crossh-ui = { path = "../crossh-ui" }
 crossh-ui-component = { path = "../crossh-ui-component" }

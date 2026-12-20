@@ -38,6 +38,7 @@ use crossh_core::system_stats::{SystemMonitorState, SystemSampler};
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
 use crossh_session::WorkspaceConnection;
 use crossh_session::workspace::{PaneId, ProjectId, TabId, WorkspaceOp};
+use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::TerminalSettings;
 use crossh_terminal_view::{TerminalItem as _, TerminalView};
 use crossh_ui::context_menu::ShellMenuAction;
@@ -93,56 +94,119 @@ actions!(
     ]
 );
 
-/// 注册声明式快捷键：`cmd/ctrl+数字` 直达标签、`cmd/ctrl+tab/shift+tab` 循环标签。
+/// 注册声明式快捷键：chord 与平台标签统一由 `crossh-shortcuts` 提供。
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-tab", CycleNextTab, Some("AppShell")),
-        KeyBinding::new("ctrl-tab", CycleNextTab, Some("AppShell")),
-        KeyBinding::new("cmd-shift-tab", CyclePrevTab, Some("AppShell")),
-        KeyBinding::new("ctrl-shift-tab", CyclePrevTab, Some("AppShell")),
-        KeyBinding::new("cmd-1", SwitchToTab1, Some("AppShell")),
-        KeyBinding::new("ctrl-1", SwitchToTab1, Some("AppShell")),
-        KeyBinding::new("cmd-2", SwitchToTab2, Some("AppShell")),
-        KeyBinding::new("ctrl-2", SwitchToTab2, Some("AppShell")),
-        KeyBinding::new("cmd-3", SwitchToTab3, Some("AppShell")),
-        KeyBinding::new("ctrl-3", SwitchToTab3, Some("AppShell")),
-        KeyBinding::new("cmd-4", SwitchToTab4, Some("AppShell")),
-        KeyBinding::new("ctrl-4", SwitchToTab4, Some("AppShell")),
-        KeyBinding::new("cmd-5", SwitchToTab5, Some("AppShell")),
-        KeyBinding::new("ctrl-5", SwitchToTab5, Some("AppShell")),
-        KeyBinding::new("cmd-6", SwitchToTab6, Some("AppShell")),
-        KeyBinding::new("ctrl-6", SwitchToTab6, Some("AppShell")),
-        KeyBinding::new("cmd-7", SwitchToTab7, Some("AppShell")),
-        KeyBinding::new("ctrl-7", SwitchToTab7, Some("AppShell")),
-        KeyBinding::new("cmd-8", SwitchToTab8, Some("AppShell")),
-        KeyBinding::new("ctrl-8", SwitchToTab8, Some("AppShell")),
-        KeyBinding::new("cmd-9", SwitchToTab9, Some("AppShell")),
-        KeyBinding::new("ctrl-9", SwitchToTab9, Some("AppShell")),
-        // 与标签绑定同走 cmd/ctrl 双绑：非 mac 平台无 cmd 键，ctrl-b 为唯一可用形态。
-        KeyBinding::new("cmd-b", crate::ToggleHostSidebar, Some("AppShell")),
-        KeyBinding::new("ctrl-b", crate::ToggleHostSidebar, Some("AppShell")),
-        KeyBinding::new("cmd-d", SplitTerminalHorizontal, Some("AppShell")),
-        // ctrl-d 不配对：终端里 Ctrl+D 是 EOF，绑分屏会吞掉 shell 的退出语义；
-        // ctrl-shift-d 与 ctrl-alt 系无终端冲突且是 Super 的可用替代（cmd 在
-        // 非 mac 平台即 Super，常被系统拦截）。
-        KeyBinding::new("cmd-shift-d", SplitTerminalVertical, Some("AppShell")),
-        KeyBinding::new("ctrl-shift-d", SplitTerminalVertical, Some("AppShell")),
-        KeyBinding::new("cmd-alt-left", FocusSplitLeft, Some("AppShell")),
-        KeyBinding::new("ctrl-alt-left", FocusSplitLeft, Some("AppShell")),
-        KeyBinding::new("cmd-alt-right", FocusSplitRight, Some("AppShell")),
-        KeyBinding::new("ctrl-alt-right", FocusSplitRight, Some("AppShell")),
-        KeyBinding::new("cmd-alt-up", FocusSplitUp, Some("AppShell")),
-        KeyBinding::new("ctrl-alt-up", FocusSplitUp, Some("AppShell")),
-        KeyBinding::new("cmd-alt-down", FocusSplitDown, Some("AppShell")),
-        KeyBinding::new("ctrl-alt-down", FocusSplitDown, Some("AppShell")),
-        KeyBinding::new("cmd-alt-shift-left", ResizeSplitLeft, Some("AppShell")),
-        KeyBinding::new("ctrl-alt-shift-left", ResizeSplitLeft, Some("AppShell")),
-        KeyBinding::new("cmd-alt-shift-right", ResizeSplitRight, Some("AppShell")),
-        KeyBinding::new("ctrl-alt-shift-right", ResizeSplitRight, Some("AppShell")),
-        KeyBinding::new("cmd-alt-shift-up", ResizeSplitUp, Some("AppShell")),
-        KeyBinding::new("ctrl-alt-shift-up", ResizeSplitUp, Some("AppShell")),
-        KeyBinding::new("cmd-alt-shift-down", ResizeSplitDown, Some("AppShell")),
-        KeyBinding::new("ctrl-alt-shift-down", ResizeSplitDown, Some("AppShell")),
+        KeyBinding::new(
+            shortcuts::CYCLE_NEXT_TAB.chord(),
+            CycleNextTab,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::CYCLE_PREV_TAB.chord(),
+            CyclePrevTab,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_1.chord(),
+            SwitchToTab1,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_2.chord(),
+            SwitchToTab2,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_3.chord(),
+            SwitchToTab3,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_4.chord(),
+            SwitchToTab4,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_5.chord(),
+            SwitchToTab5,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_6.chord(),
+            SwitchToTab6,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_7.chord(),
+            SwitchToTab7,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_8.chord(),
+            SwitchToTab8,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SWITCH_TAB_9.chord(),
+            SwitchToTab9,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::TOGGLE_SIDEBAR.chord(),
+            crate::ToggleHostSidebar,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SPLIT_HORIZONTAL.chord(),
+            SplitTerminalHorizontal,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::SPLIT_VERTICAL.chord(),
+            SplitTerminalVertical,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::FOCUS_SPLIT_LEFT.chord(),
+            FocusSplitLeft,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::FOCUS_SPLIT_RIGHT.chord(),
+            FocusSplitRight,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::FOCUS_SPLIT_UP.chord(),
+            FocusSplitUp,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::FOCUS_SPLIT_DOWN.chord(),
+            FocusSplitDown,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::RESIZE_SPLIT_LEFT.chord(),
+            ResizeSplitLeft,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::RESIZE_SPLIT_RIGHT.chord(),
+            ResizeSplitRight,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::RESIZE_SPLIT_UP.chord(),
+            ResizeSplitUp,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::RESIZE_SPLIT_DOWN.chord(),
+            ResizeSplitDown,
+            Some("AppShell"),
+        ),
     ]);
 }
 

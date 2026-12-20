@@ -9,11 +9,11 @@ the UI.
 
 Truth lives in `Cargo.toml` `[workspace] members` (`ls crates`) plus `scripts/check-architecture.sh`. Do not duplicate the diagram or ownership list here.
 
-Why the split survives: pure-logic crates (`crossh-core`, `crossh-terminal`, `crossh-session`, `crossh-update`, `crossh-note`) must not import `gpui`. `crossh-session` (`crossh-daemon`) owns PTYs, the replay ring, and the persistent workspace (`daemon/workspace.json`, `expected_revision` CAS); the GUI attaches as a byte-stream client (`TerminalType::Remote`) and consumes snapshots, so closing windows never ends sessions and layout survives daemon restarts.
+Why the split survives: pure-logic crates (`crossh-core`, `crossh-shortcuts`, `crossh-assets`, `crossh-note`, `crossh-terminal`, `crossh-session`, `crossh-update`) must not import `gpui`. `crossh-session` (`crossh-daemon`) owns PTYs, the replay ring, and the persistent workspace (`daemon/workspace.json`, `expected_revision` CAS); the GUI attaches as a byte-stream client (`TerminalType::Remote`) and consumes snapshots, so closing windows never ends sessions and layout survives daemon restarts.
 
 ## Boundary Rules
 
-1. `crossh-core`, `crossh-assets`, `crossh-terminal`, `crossh-session`, and `crossh-update` must not import `gpui`, `gpui_platform`, or `crossh-ui`. `crossh-ui-base` must not import `crossh-ui`, `crossh-ui-component`, or any application crate.
+1. `crossh-core`, `crossh-shortcuts`, `crossh-assets`, `crossh-note`, `crossh-terminal`, `crossh-session`, and `crossh-update` must not import `gpui`, `gpui_platform`, or `crossh-ui`. `crossh-ui-base` must not import `crossh-ui`, `crossh-ui-component`, or any application crate.
 2. Feature views consume crate-root APIs, not private implementation modules from `crossh-update`.
 3. Feature settings stay next to the feature that owns their behavior; the persistence layer composes snapshots without becoming the settings owner.
 4. `main.rs` is assembly only: logging, runtime warm-up, platform setup, Crossh theme installation, key bindings, and window boot.

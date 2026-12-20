@@ -62,7 +62,7 @@ open dist/crossh.app
 
 目录真相以 `ls crates`、`ls src/bin`、`Cargo.toml [workspace] members` 为准，不在此处重复完整树；打包入口见 `scripts/package.sh` / `package-linux.sh` / `package-windows.ps1`。
 
-依赖方向保持单向：`crossh-core`、`crossh-assets`、`crossh-terminal`、`crossh-session` 和 `crossh-update` 不依赖 GPUI；`crossh-ui`（含调色板 `palette`）将 `crossh-assets` 适配为 GPUI 的资源源；根 package 的 GPUI feature adapter 依赖这些 crate；`workspace` 只把 daemon 快照投影为 `PaneId → TerminalView`，自身不持有布局。可重复执行的分层检查位于 `scripts/check-architecture.sh`。
+依赖方向保持单向：`crossh-core`、`crossh-shortcuts`、`crossh-assets`、`crossh-note`、`crossh-terminal`、`crossh-session` 和 `crossh-update` 不依赖 GPUI；`crossh-ui`（含调色板 `palette`）将 `crossh-assets` 适配为 GPUI 的资源源；根 package 的 GPUI feature adapter 依赖这些 crate；`workspace` 只把 daemon 快照投影为 `PaneId → TerminalView`，自身不持有布局。可重复执行的分层检查位于 `scripts/check-architecture.sh`。
 
 UI 图标统一放在 `crates/crossh-assets/assets/icons/`，由 `crossh-assets`
 自动嵌入。图标引用必须通过 `crossh_ui::icons::IconName`，不要在业务视图中

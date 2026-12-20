@@ -17,6 +17,7 @@ use crate::features::workspace::status::{
 use crossh_core::i18n;
 use crossh_core::terminal::truncate_title;
 use crossh_session::workspace::{ProjectId, TabId, TabSnapshot};
+use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::{ProgramState, ProgramStatus};
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::context_menu::ShellMenuAction;
@@ -24,15 +25,7 @@ use crossh_ui::{icons, theme};
 use crossh_ui_component::context_menu::{MenuEntry, MenuItem};
 use crossh_ui_component::{Button, ButtonSize, ButtonVariant, DragLocalTab, TabItem, TabStrip};
 
-// 与命令面板分栏快捷键同一 cfg 口径：macOS 用 ⌘，其余平台用 Win。
-#[cfg(target_os = "macos")]
-const NEW_TAB_SHORTCUT: &str = "⌘T";
-#[cfg(not(target_os = "macos"))]
-const NEW_TAB_SHORTCUT: &str = "Win+T";
-#[cfg(target_os = "macos")]
-const CLOSE_TAB_SHORTCUT: &str = "⌘W";
-#[cfg(not(target_os = "macos"))]
-const CLOSE_TAB_SHORTCUT: &str = "Win+W";
+// 快捷键标签统一取 `crossh-shortcuts`，与真实绑定同源。
 
 // 容器不绑定 click；标签名与关闭按钮分别绑定，避免事件叠加。
 #[allow(clippy::too_many_arguments)]
@@ -126,7 +119,7 @@ pub(crate) fn tab_menu_entries(
     entries.push(MenuEntry::Item(MenuItem {
         id: "new-tab".into(),
         label: i18n::text("context_menu.new_tab"),
-        shortcut_hint: Some(NEW_TAB_SHORTCUT.into()),
+        shortcut_hint: Some(shortcuts::NEW_TERMINAL.label().into()),
         disabled: false,
         danger: false,
         action: ShellMenuAction::CreateTab(project_id.0),
@@ -170,7 +163,7 @@ pub(crate) fn tab_menu_entries(
         MenuEntry::Item(MenuItem {
             id: "close".into(),
             label: i18n::text("context_menu.close"),
-            shortcut_hint: Some(CLOSE_TAB_SHORTCUT.into()),
+            shortcut_hint: Some(shortcuts::CLOSE_TAB.label().into()),
             disabled: false,
             danger: false,
             action: ShellMenuAction::CloseTab(tab_id.0),

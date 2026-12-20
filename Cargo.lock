@@ -1458,6 +1458,7 @@ dependencies = [
  "crossh-note",
  "crossh-note-view",
  "crossh-session",
+ "crossh-shortcuts",
  "crossh-terminal",
  "crossh-terminal-view",
  "crossh-ui",
@@ -1518,6 +1519,7 @@ version = "0.57.1"
 dependencies = [
  "aho-corasick",
  "async-channel",
+ "crossh-shortcuts",
  "futures",
  "gpui",
  "gpui-macros",
@@ -1545,6 +1547,7 @@ version = "0.57.1"
 dependencies = [
  "crossh-core",
  "crossh-editor",
+ "crossh-shortcuts",
  "crossh-ui",
  "crossh-ui-component",
  "gpui",
@@ -1573,6 +1576,7 @@ dependencies = [
  "crossh-core",
  "crossh-editor",
  "crossh-note",
+ "crossh-shortcuts",
  "crossh-ui",
  "crossh-ui-component",
  "gpui",
@@ -1597,6 +1601,10 @@ dependencies = [
  "serial_test",
  "tokio",
 ]
+
+[[package]]
+name = "crossh-shortcuts"
+version = "0.57.1"
 
 [[package]]
 name = "crossh-terminal"

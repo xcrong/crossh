@@ -21,6 +21,7 @@ use crate::features::workspace::status::{
 };
 use crossh_core::i18n::{self};
 use crossh_session::workspace::{PaneSnapshot, ProjectId, ProjectSnapshot};
+use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::ProgramState;
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::context_menu::ShellMenuAction;
@@ -148,20 +149,12 @@ fn sidebar_toggle_button(
         .tooltip(format!(
             "{} ({})",
             i18n::text(key),
-            sidebar_toggle_shortcut()
+            shortcuts::TOGGLE_SIDEBAR.label()
         ))
         .on_click(cx.listener(|this, _ev, _window, cx| {
             this.toggle_host_sidebar(cx);
         }))
         .into_any_element()
-}
-
-fn sidebar_toggle_shortcut() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘B"
-    } else {
-        "Ctrl+B"
-    }
 }
 
 fn render_sidebar_search(
@@ -454,7 +447,7 @@ fn rail_add_menu_entries(projects: &[ProjectSnapshot]) -> Vec<MenuEntry<ShellMen
         MenuEntry::Item(MenuItem {
             id: "rail-open-local-project".into(),
             label: i18n::text("rail_add.open_local_project"),
-            shortcut_hint: Some("⌘O".into()),
+            shortcut_hint: Some(shortcuts::OPEN_PROJECT.label().into()),
             disabled: false,
             danger: false,
             action: ShellMenuAction::ChooseLocalProject,

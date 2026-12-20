@@ -12,6 +12,7 @@ use gpui::{
 
 use crossh_core::i18n;
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
+use crossh_shortcuts::global as app_shortcuts;
 use crossh_ui::{icons, motion, theme};
 use crossh_ui_component::{ModalField, SharedTextState};
 
@@ -50,25 +51,9 @@ pub(crate) struct PaletteCommand {
     pub keywords: &'static [&'static str],
 }
 
-/// 分栏快捷键展示：macOS `⌘` = Linux/Windows Win/Super
-///（GPUI `platform` 修饰键），按目标平台显示对应字形。
-#[cfg(target_os = "macos")]
-const SPLIT_HORIZONTAL_SHORTCUT: &str = "⌘D";
-#[cfg(not(target_os = "macos"))]
-const SPLIT_HORIZONTAL_SHORTCUT: &str = "Win+D";
-#[cfg(target_os = "macos")]
-const SPLIT_VERTICAL_SHORTCUT: &str = "⇧⌘D";
-#[cfg(not(target_os = "macos"))]
-const SPLIT_VERTICAL_SHORTCUT: &str = "Shift+Win+D";
-
-/// 平台主修饰键字形（镜像 Note 视图 `primary_shortcut`）：macOS 用 `⌘`，
-/// 其余平台应用级绑定实际走 Ctrl（见 app_menu 的 ctrl 配对），故显示 Ctrl+。
-fn primary_shortcut(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("⌘{key}")
-    } else {
-        format!("Ctrl+{key}")
-    }
+/// 平台主修饰键字形：chord 与标签统一取 `crossh-shortcuts`。
+fn shortcut_label(shortcut: crossh_shortcuts::Shortcut) -> String {
+    shortcut.label().to_string()
 }
 
 /// 面板可执行的最小命令集（MVP）。
@@ -253,7 +238,7 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::Terminal,
             kind: PaletteCommandKind::NewTerminal,
             group: PaletteGroup::Terminal,
-            shortcut: Some(primary_shortcut("T")),
+            shortcut: Some(shortcut_label(app_shortcuts::NEW_TERMINAL)),
             keywords: &[],
         },
         PaletteCommand {
@@ -262,7 +247,7 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::FolderOpen,
             kind: PaletteCommandKind::OpenProject,
             group: PaletteGroup::Terminal,
-            shortcut: Some(primary_shortcut("O")),
+            shortcut: Some(shortcut_label(app_shortcuts::OPEN_PROJECT)),
             keywords: &[],
         },
         PaletteCommand {
@@ -271,7 +256,7 @@ fn terminal_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::X,
             kind: PaletteCommandKind::CloseActiveTab,
             group: PaletteGroup::Terminal,
-            shortcut: Some(primary_shortcut("W")),
+            shortcut: Some(shortcut_label(app_shortcuts::CLOSE_TAB)),
             keywords: &[],
         },
     ]
@@ -286,7 +271,7 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::PanelLeft,
             kind: PaletteCommandKind::ToggleHostSidebar,
             group: PaletteGroup::View,
-            shortcut: None,
+            shortcut: Some(shortcut_label(app_shortcuts::TOGGLE_SIDEBAR)),
             keywords: &["sidebar"],
         },
         PaletteCommand {
@@ -304,8 +289,8 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::Terminal,
             kind: PaletteCommandKind::ToggleScratchTerminal,
             group: PaletteGroup::View,
-            // 绑定在 main.rs：cmd/ctrl+`（cmd-j 仅 macOS 额外形态，取主形态显示）。
-            shortcut: Some(primary_shortcut("`")),
+            // 绑定在 main.rs：平台主修饰键 + 反引号（cmd-j/Ctrl+Alt+J 为额外形态，取主形态显示）。
+            shortcut: Some(shortcut_label(app_shortcuts::TOGGLE_SCRATCH)),
             keywords: &["scratch"],
         },
         PaletteCommand {
@@ -314,7 +299,7 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::Columns2,
             kind: PaletteCommandKind::SplitHorizontal,
             group: PaletteGroup::View,
-            shortcut: Some(SPLIT_HORIZONTAL_SHORTCUT.into()),
+            shortcut: Some(shortcut_label(app_shortcuts::SPLIT_HORIZONTAL)),
             keywords: &["left", "right"],
         },
         PaletteCommand {
@@ -323,7 +308,7 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::Rows2,
             kind: PaletteCommandKind::SplitVertical,
             group: PaletteGroup::View,
-            shortcut: Some(SPLIT_VERTICAL_SHORTCUT.into()),
+            shortcut: Some(shortcut_label(app_shortcuts::SPLIT_VERTICAL)),
             keywords: &["up", "down"],
         },
         PaletteCommand {
@@ -374,7 +359,7 @@ fn tool_commands() -> Vec<PaletteCommand> {
             icon: icons::IconName::Settings,
             kind: PaletteCommandKind::OpenSettings,
             group: PaletteGroup::Tools,
-            shortcut: Some(primary_shortcut(",")),
+            shortcut: Some(shortcut_label(app_shortcuts::OPEN_SETTINGS)),
             keywords: &["preferences"],
         },
     ]
@@ -388,7 +373,7 @@ fn app_commands() -> Vec<PaletteCommand> {
         icon: icons::IconName::CircleX,
         kind: PaletteCommandKind::QuitApp,
         group: PaletteGroup::App,
-        shortcut: Some(primary_shortcut("Q")),
+        shortcut: Some(shortcut_label(app_shortcuts::QUIT)),
         keywords: &["exit"],
     }]
 }
@@ -1034,19 +1019,24 @@ mod tests {
 
     #[test]
     fn primary_shortcut_matches_platform_modifier() {
-        // macOS 显示 ⌘、其余平台显示 Ctrl+（实际 ctrl 绑定）；且面板条目已挂提示。
-        let expected = if cfg!(target_os = "macos") {
-            "⌘T"
-        } else {
-            "Ctrl+T"
-        };
-        assert_eq!(primary_shortcut("T"), expected);
+        // 标签来自 crossh-shortcuts，命令面板条目与真实绑定共用同一份描述。
         let commands = palette_commands();
+        let new_terminal = commands
+            .iter()
+            .find(|cmd| cmd.kind == PaletteCommandKind::NewTerminal)
+            .expect("new terminal command");
+        assert_eq!(
+            new_terminal.shortcut.as_deref(),
+            Some(app_shortcuts::NEW_TERMINAL.label())
+        );
         let scratch = commands
             .iter()
             .find(|cmd| cmd.kind == PaletteCommandKind::ToggleScratchTerminal)
             .expect("scratch command");
-        assert!(scratch.shortcut.is_some(), "scratch hint must be present");
+        assert_eq!(
+            scratch.shortcut.as_deref(),
+            Some(app_shortcuts::TOGGLE_SCRATCH.label())
+        );
     }
 
     #[test]

@@ -211,7 +211,7 @@ pub(crate) fn menu_entries(
         MenuEntry::Item(MenuItem {
             id: "git-select-all".into(),
             label: i18n::text("git.select_all"),
-            shortcut_hint: Some(select_all_shortcut().into()),
+            shortcut_hint: Some(crossh_shortcuts::git::SELECT_ALL.label().into()),
             disabled: false,
             danger: false,
             action: GitMenuAction::SelectAll,
@@ -234,16 +234,6 @@ pub(crate) fn menu_entries(
             action: GitMenuAction::DiscardSelected,
         }),
     ]
-}
-
-#[cfg(target_os = "macos")]
-const fn select_all_shortcut() -> &'static str {
-    "⌘A"
-}
-
-#[cfg(not(target_os = "macos"))]
-const fn select_all_shortcut() -> &'static str {
-    "Ctrl+A"
 }
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);

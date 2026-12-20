@@ -12,6 +12,8 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crossh_shortcuts::editor as shortcuts;
+
 use crate::{
     AutoScroll, ElementExt, TextSelection,
     async_util::{Receiver, Sender, unbounded},
@@ -36,14 +38,12 @@ const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(vec![
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-c", input::Copy, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-c", input::Copy, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-a", input::SelectAll, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-a", input::SelectAll, Some(CONTEXT)),
+        KeyBinding::new(shortcuts::COPY.chord(), input::Copy, Some(CONTEXT)),
+        KeyBinding::new(
+            shortcuts::SELECT_ALL.chord(),
+            input::SelectAll,
+            Some(CONTEXT),
+        ),
     ]);
 }
 

@@ -25,6 +25,7 @@ use crossh_core::i18n;
 use crossh_session::workspace::{
     Axis, PaneId, PaneNodeSnapshot, PaneSnapshot, PaneStatus, SplitId, TabSnapshot,
 };
+use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::ConnectionState;
 use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::{icons, theme};
@@ -878,7 +879,7 @@ fn render_workspace_terminal_toggle(
                     } else {
                         "tooltip.split_terminal"
                     },
-                    split_horizontal_hint(),
+                    Some(shortcuts::SPLIT_HORIZONTAL.label()),
                 ))
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.toggle_terminal_split(cx);
@@ -903,33 +904,13 @@ fn render_workspace_terminal_toggle(
                     } else {
                         "tooltip.split_terminal_vertical"
                     },
-                    split_vertical_hint(),
+                    Some(shortcuts::SPLIT_VERTICAL.label()),
                 ))
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.toggle_vertical_split(cx);
                 })),
         )
         .into_any_element()
-}
-
-#[cfg(target_os = "macos")]
-fn split_horizontal_hint() -> Option<&'static str> {
-    Some("⌘D")
-}
-
-#[cfg(not(target_os = "macos"))]
-fn split_horizontal_hint() -> Option<&'static str> {
-    Some("Win+D")
-}
-
-#[cfg(target_os = "macos")]
-fn split_vertical_hint() -> Option<&'static str> {
-    Some("⇧⌘D")
-}
-
-#[cfg(not(target_os = "macos"))]
-fn split_vertical_hint() -> Option<&'static str> {
-    Some("Shift+Win+D")
 }
 
 /// tooltip 文案 + 可选快捷键后缀。

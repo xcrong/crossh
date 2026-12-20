@@ -5,6 +5,7 @@
 // 输入状态的回调类型复杂（多菜单/悬停/覆盖层处理器），为上游派生结构；
 // 拆别名会扩大改动面，仅豁免本文件的复杂度 lint。
 #![allow(clippy::type_complexity)]
+use crossh_shortcuts::editor as shortcuts;
 use gpui::TextAlign;
 use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, Div, Edges, Entity,
@@ -133,10 +134,16 @@ fn editing_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         KeyBinding::new("shift-delete", Delete, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-delete", DeleteToEndOfLine, Some(CONTEXT)),
+        KeyBinding::new(
+            shortcuts::DELETE_TO_LINE_START.chord(),
+            DeleteToBeginningOfLine,
+            Some(CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::DELETE_TO_LINE_END.chord(),
+            DeleteToEndOfLine,
+            Some(CONTEXT),
+        ),
         #[cfg(target_os = "macos")]
         KeyBinding::new("alt-backspace", DeleteToPreviousWordStart, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
@@ -161,18 +168,8 @@ fn editing_bindings() -> Vec<KeyBinding> {
             },
             Some(CONTEXT),
         ),
-        #[cfg(target_os = "macos")]
         KeyBinding::new(
-            "cmd-enter",
-            Enter {
-                secondary: true,
-                shift: false,
-            },
-            Some(CONTEXT),
-        ),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new(
-            "ctrl-enter",
+            shortcuts::SUBMIT.chord(),
             Enter {
                 secondary: true,
                 shift: false,
@@ -214,6 +211,16 @@ fn selection_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-cmd-left", SelectToStartOfLine, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("shift-cmd-right", SelectToEndOfLine, Some(CONTEXT)),
+        KeyBinding::new(
+            shortcuts::SELECT_DOC_START.chord(),
+            SelectToStart,
+            Some(CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcuts::SELECT_DOC_END.chord(),
+            SelectToEnd,
+            Some(CONTEXT),
+        ),
         #[cfg(target_os = "macos")]
         KeyBinding::new("alt-shift-left", SelectToPreviousWordStart, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
@@ -230,22 +237,10 @@ fn clipboard_bindings() -> Vec<KeyBinding> {
     vec![
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-a", SelectAll, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-x", Cut, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
+        KeyBinding::new(shortcuts::SELECT_ALL.chord(), SelectAll, Some(CONTEXT)),
+        KeyBinding::new(shortcuts::COPY.chord(), Copy, Some(CONTEXT)),
+        KeyBinding::new(shortcuts::CUT.chord(), Cut, Some(CONTEXT)),
+        KeyBinding::new(shortcuts::PASTE.chord(), Paste, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-a", MoveHome, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -254,14 +249,14 @@ fn clipboard_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-e", MoveEnd, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-right", MoveEnd, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-up", MoveToStart, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-down", MoveToEnd, Some(CONTEXT)),
+        KeyBinding::new(shortcuts::UNDO.chord(), Undo, Some(CONTEXT)),
+        KeyBinding::new(shortcuts::REDO.chord(), Redo, Some(CONTEXT)),
+        KeyBinding::new(
+            shortcuts::MOVE_DOC_START.chord(),
+            MoveToStart,
+            Some(CONTEXT),
+        ),
+        KeyBinding::new(shortcuts::MOVE_DOC_END.chord(), MoveToEnd, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("alt-left", MoveToPreviousWord, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -270,12 +265,6 @@ fn clipboard_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-left", MoveToPreviousWord, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-right", MoveToNextWord, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-up", SelectToStart, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-down", SelectToEnd, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
     ]

@@ -8,6 +8,7 @@ mod app;
 mod features;
 mod infrastructure;
 
+use crossh_shortcuts::global as shortcuts;
 use gpui::{App, actions};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -113,10 +114,17 @@ fn run_gui() {
         crossh_terminal_view::init(cx);
         features::workspace::shell::init(cx);
         cx.bind_keys([
-            gpui::KeyBinding::new("cmd-`", ToggleScratchTerminal, Some("AppShell")),
-            gpui::KeyBinding::new("ctrl-`", ToggleScratchTerminal, Some("AppShell")),
-            // cmd-j 不配 ctrl-j：Ctrl+J 在终端里等价 LF（回车），绑此会吞 Enter。
-            gpui::KeyBinding::new("cmd-j", ToggleScratchTerminal, Some("AppShell")),
+            gpui::KeyBinding::new(
+                shortcuts::TOGGLE_SCRATCH.chord(),
+                ToggleScratchTerminal,
+                Some("AppShell"),
+            ),
+            // Cmd+J 仅 mac 额外形态；非 mac 用 Ctrl+Alt+J，避开终端 Ctrl+J(LF)。
+            gpui::KeyBinding::new(
+                shortcuts::TOGGLE_SCRATCH_ALT.chord(),
+                ToggleScratchTerminal,
+                Some("AppShell"),
+            ),
         ]);
         infrastructure::app_menu::install(cx);
         // 托盘（macOS 菜单栏 / Windows、Linux 通知区域）：主线程任务驱动，失败只记日志。

@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 crossh-core = { path = "../crossh-core" }
+crossh-shortcuts = { path = "../crossh-shortcuts" }
 crossh-note = { path = "../crossh-note" }
 crossh-editor = { path = "../crossh-editor" }
 crossh-ui = { path = "../crossh-ui" }

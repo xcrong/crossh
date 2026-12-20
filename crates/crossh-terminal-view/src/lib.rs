@@ -27,6 +27,9 @@ use crate::view::{SendKeystroke, SendText};
 /// The full Zed keymap belongs to the editor application and is intentionally
 /// not a Crossh dependency. These bindings cover actions implemented by the
 /// local terminal-view host and are scoped to the `Terminal` key context.
+/// Terminal chords intentionally stay outside `crossh-shortcuts`: Ctrl+C/V/A
+/// are terminal control characters, so copy/paste/select-all use the platform's
+/// Ctrl+Shift variants instead of a generic cmd→ctrl mapping.
 pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.bind_keys(macos_key_bindings());

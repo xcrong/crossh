@@ -16,6 +16,7 @@ use crate::{
     ToggleScratchTerminal, ToggleTimestamps, ZoomWindow,
 };
 use crossh_core::i18n;
+use crossh_shortcuts::global as shortcuts;
 
 #[cfg(target_os = "macos")]
 use crate::{Hide, HideOthers, ShowAll};
@@ -23,26 +24,37 @@ use crate::{Hide, HideOthers, ShowAll};
 /// 注册应用级快捷键与处理器，并发布原生菜单。
 pub(crate) fn install(cx: &mut App) {
     // 菜单项无单独的键位等价声明（gpui MenuItem::action 只带 action），快捷键
-    // 全部来自这里的 KeyBinding，故每个 cmd 绑定都要配 ctrl：非 mac 平台
-    // cmd 即 Super 且常被系统拦截。例外：ctrl-m 不绑——Ctrl+M 在终端里等价
-    // 回车，绑最小化会吞掉终端的 Enter 语义。
+    // 全部来自这里的 KeyBinding；chord 与平台标签统一由 crossh-shortcuts 提供。
     cx.bind_keys([
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("ctrl-,", OpenSettings, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("ctrl-q", Quit, None),
-        KeyBinding::new("shift-cmd-w", CloseWindow, None),
-        KeyBinding::new("ctrl-shift-w", CloseWindow, None),
-        KeyBinding::new("cmd-m", MinimizeWindow, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-        KeyBinding::new("cmd-o", OpenProject, Some("AppShell")),
-        KeyBinding::new("ctrl-o", OpenProject, Some("AppShell")),
-        KeyBinding::new("cmd-t", NewTerminal, Some("AppShell")),
-        KeyBinding::new("ctrl-t", NewTerminal, Some("AppShell")),
-        KeyBinding::new("cmd-w", CloseActiveTab, Some("AppShell")),
-        KeyBinding::new("ctrl-w", CloseActiveTab, Some("AppShell")),
-        KeyBinding::new("cmd-k", ToggleCommandPalette, None),
-        KeyBinding::new("ctrl-k", ToggleCommandPalette, None),
+        KeyBinding::new(shortcuts::OPEN_SETTINGS.chord(), OpenSettings, None),
+        KeyBinding::new(shortcuts::QUIT.chord(), Quit, None),
+        KeyBinding::new(shortcuts::CLOSE_WINDOW.chord(), CloseWindow, None),
+        KeyBinding::new(shortcuts::MINIMIZE_WINDOW.chord(), MinimizeWindow, None),
+        KeyBinding::new(
+            shortcuts::TOGGLE_FULL_SCREEN.chord(),
+            ToggleFullScreen,
+            None,
+        ),
+        KeyBinding::new(
+            shortcuts::OPEN_PROJECT.chord(),
+            OpenProject,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::NEW_TERMINAL.chord(),
+            NewTerminal,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::CLOSE_TAB.chord(),
+            CloseActiveTab,
+            Some("AppShell"),
+        ),
+        KeyBinding::new(
+            shortcuts::COMMAND_PALETTE.chord(),
+            ToggleCommandPalette,
+            None,
+        ),
     ]);
 
     #[cfg(target_os = "macos")]
