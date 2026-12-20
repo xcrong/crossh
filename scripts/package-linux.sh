@@ -184,12 +184,8 @@ Categories=Development;
 StartupWMClass=$APP_ID
 Keywords=terminal;workspace;project;git;notes;
 EOF
-ln -s "$APP_ID.desktop" "$DEB_STAGE/usr/share/applications/crossh.desktop"
-ln -s "$APP_ID.desktop" "$DEB_STAGE/usr/share/applications/io.crossh.app.desktop"
 rsvg-convert -w 512 -h 512 assets/appicon/icon-master.svg \
     -o "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/$APP_ID.png"
-ln -s "$APP_ID.png" "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/crossh.png"
-ln -s "$APP_ID.png" "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/io.crossh.app.png"
 cat > "$DEB_STAGE/DEBIAN/control" <<EOF
 Package: $APP_NAME
 Version: $VERSION
@@ -266,11 +262,7 @@ cp -a $RPM_TOPDIR/root/usr %{buildroot}/
 /usr/share/$APP_NAME/
 /usr/share/doc/$APP_NAME/
 /usr/share/applications/$APP_ID.desktop
-/usr/share/applications/crossh.desktop
-/usr/share/applications/io.crossh.app.desktop
 /usr/share/icons/hicolor/512x512/apps/$APP_ID.png
-/usr/share/icons/hicolor/512x512/apps/crossh.png
-/usr/share/icons/hicolor/512x512/apps/io.crossh.app.png
 
 %post
 if command -v update-desktop-database >/dev/null 2>&1; then
