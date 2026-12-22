@@ -416,18 +416,6 @@ impl SettingsWindow {
                 compact_layout,
             ))
             .child(responsive_settings_row(
-                i18n::text("settings.timestamps"),
-                i18n::text("settings.timestamps_description"),
-                self.settings_toggle(
-                    "settings-terminal-timestamps-toggle",
-                    "settings-terminal-timestamps-toggle-hit",
-                    settings.terminal.show_timestamps,
-                    cx,
-                    AppShell::set_timestamps,
-                ),
-                compact_layout,
-            ))
-            .child(responsive_settings_row(
                 i18n::text("settings.restore_terminal_defaults"),
                 i18n::text("settings.restore_terminal_defaults_description"),
                 restore_defaults_button(

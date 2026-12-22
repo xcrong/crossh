@@ -29,7 +29,6 @@ use crossh_session::workspace::{
 };
 use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::ConnectionState;
-use crossh_terminal_view::TerminalItem as _;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Button, ButtonSize, ButtonVariant, ModalDialog, ModalField, SharedTextState, StatusBar,
@@ -37,7 +36,7 @@ use crossh_ui_component::{
 };
 
 /// 状态栏紧凑断点（按主区可用宽）：右簇不可缩（5×24+连接位）+ 左侧开关簇与
-/// path/git 最小需求约 720px；低于此隐藏次级项（commit/行摘要/时间戳），保分支与同步。
+/// path/git 最小需求约 720px；低于此隐藏次级项（commit/行摘要），保分支与同步。
 const STATUS_BAR_COMPACT_WIDTH: f32 = 720.;
 
 fn uses_compact_status_bar(available_width: Pixels) -> bool {
@@ -651,7 +650,7 @@ fn render_status_left_basic(shell: &AppShell, cx: &mut Context<AppShell>) -> gpu
         ))
 }
 
-/// 在左侧容器上追加 pane 区：时间戳/分屏/焦点开关、compose 按钮与编辑器/path/git 状态。
+/// 在左侧容器上追加 pane 区：分屏/焦点开关、compose 按钮与编辑器/path/git 状态。
 fn render_status_left_pane(
     mut left: gpui::Div,
     shell: &AppShell,
@@ -665,21 +664,6 @@ fn render_status_left_pane(
     left = left.child(status_divider());
     let mut pane_group = div().flex().items_center().gap_1();
     if pane.is_some() {
-        let show_timestamps = pane
-            .and_then(|pane| shell.workspace.pane_view(pane.id))
-            .map(|view| view.show_timestamps(cx))
-            .unwrap_or(shell.terminal_settings.show_timestamps);
-        // 紧凑档隐藏时间戳开关（次级项），分屏/焦点/分支/同步保留。
-        if !compact {
-            pane_group = pane_group.child(render_status_bar_toggle(
-                "status-timestamps",
-                icons::IconName::Clock,
-                "tooltip.timestamps",
-                show_timestamps,
-                AppShell::toggle_timestamps,
-                cx,
-            ));
-        }
         pane_group = pane_group
             .child(render_workspace_split_actions(
                 shell,

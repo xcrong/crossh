@@ -31,7 +31,6 @@ actions!(
         ToggleFullScreen,
         ToggleHostSidebar,
         ToggleScratchTerminal,
-        ToggleTimestamps,
         ToggleCommandPalette,
         ZoomWindow
     ]

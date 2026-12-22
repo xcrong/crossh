@@ -30,25 +30,6 @@ impl AppShell {
         cx.notify();
     }
 
-    pub(crate) fn toggle_timestamps(&mut self, cx: &mut Context<Self>) {
-        // 按终端独立：仅切换当前焦点终端（分屏时为聚焦侧），非全局广播。
-        // 新建终端的默认值仍跟随全局 `terminal_settings.show_timestamps`，此处同步更新
-        // 该默认值并落盘，但不广播到其他已存在终端。
-        let Some(pane_id) = self.workspace.focused_pane() else {
-            return;
-        };
-        let Some(terminal) = self.workspace.pane_view(pane_id).cloned() else {
-            return;
-        };
-        let next = !terminal.show_timestamps(cx);
-        terminal.set_show_timestamps(next, cx);
-        if self.terminal_settings.show_timestamps != next {
-            self.terminal_settings.show_timestamps = next;
-            self.persist_settings(cx);
-        }
-        cx.notify();
-    }
-
     pub(crate) fn toggle_host_sidebar(&mut self, cx: &mut Context<Self>) {
         self.set_host_sidebar(!self.workspace_settings.show_host_sidebar, cx);
     }
@@ -96,14 +77,6 @@ impl AppShell {
         self.apply_terminal_settings(terminal, cx);
     }
 
-    /// 设置页时间戳开关语义：改全局默认并广播到全部已存在终端（经 `apply_terminal_settings`），
-    /// 与状态栏单终端 `toggle_timestamps` 不同——后者只动焦点终端。
-    pub(crate) fn set_timestamps(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let mut terminal = self.terminal_settings.clone();
-        terminal.show_timestamps = enabled;
-        self.apply_terminal_settings(terminal, cx);
-    }
-
     /// 恢复「通用」节默认值：只重置该节字段，更新设置不在范围内。
     pub(crate) fn reset_general_settings(&mut self, cx: &mut Context<Self>) {
         let defaults = WorkspaceSettings::default();
@@ -114,7 +87,7 @@ impl AppShell {
         self.set_editor_command(None, cx);
     }
 
-    /// 恢复「终端」节默认值：整份默认经广播一次应用（字体/缓冲/时间戳/通知）。
+    /// 恢复「终端」节默认值：整份默认经广播一次应用（字体/缓冲/通知）。
     pub(crate) fn reset_terminal_settings(&mut self, cx: &mut Context<Self>) {
         self.apply_terminal_settings(TerminalSettings::default(), cx);
     }

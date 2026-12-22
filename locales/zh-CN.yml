@@ -25,7 +25,6 @@ app_menu:
   clear_terminal: 清空终端
   view: 显示
   toggle_host_sidebar: 显示或隐藏主机栏
-  toggle_timestamps: 显示或隐藏时间戳
   command_palette: 命令面板
   window: 窗口
   minimize: 最小化
@@ -78,9 +77,7 @@ settings:
   restore_general_defaults: 恢复通用默认设置
   restore_general_defaults_description: 将语言、侧栏、焦点、动态效果与默认编辑器恢复为默认。
   restore_terminal_defaults: 恢复终端默认设置
-  restore_terminal_defaults_description: 将通知、时间戳、字体大小与滚动缓冲恢复为默认。
-  timestamps: 时间戳
-  timestamps_description: 在所有终端中显示每行时间戳。
+  restore_terminal_defaults_description: 将通知、字体大小与滚动缓冲恢复为默认。
   notifications: 终端通知
   notifications_description: 终端未获得焦点时，显示终端应用发出的系统通知。
   font_size: 字体大小
@@ -142,7 +139,6 @@ tooltip:
   open_target: 打开项目
   close_tab: 关闭标签
   host_sidebar: 显示或隐藏项目侧栏
-  timestamps: 显示或隐藏行时间戳
   focus_follows_mouse: 自动聚焦
   split_right: 向右拆分终端
   split_down: 向下拆分终端

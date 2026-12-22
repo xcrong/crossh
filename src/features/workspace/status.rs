@@ -364,8 +364,6 @@ mod tests {
         "settings.restore_general_defaults_description",
         "settings.restore_terminal_defaults",
         "settings.restore_terminal_defaults_description",
-        "settings.timestamps",
-        "settings.timestamps_description",
     ];
 
     #[test]

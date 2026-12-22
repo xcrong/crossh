@@ -120,9 +120,6 @@ fn configure_shell_root(
                 this.toggle_scratch_terminal(window, cx)
             }),
         )
-        .on_action(
-            cx.listener(|this, _: &crate::ToggleTimestamps, _, cx| this.toggle_timestamps(cx)),
-        )
         .on_action(cx.listener(AppShell::handle_quit))
         .on_key_down(cx.listener(AppShell::handle_shell_key_down))
 }

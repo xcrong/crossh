@@ -11,7 +11,7 @@
 //! - `terminal_element_layout.rs` - `layout_grid`, `cell_style`, block-element
 //!   and cell helpers, color conversion.
 //! - `terminal_element_paint.rs` - the `Element` impl, `HighlightedRange`,
-//!   `cursor_position`, timestamp gutter.
+//!   `cursor_position`.
 //! - `terminal_element_input.rs` - mouse listeners and the IME input handler.
 //!
 //! Child modules reach the private items declared here through Rust's
@@ -121,7 +121,6 @@ pub struct LayoutState {
     display_offset: usize,
     hovered_link: bool,
     base_text_style: TextStyle,
-    timestamp_rows: Vec<Option<String>>,
 }
 
 /// Helper struct for converting terminal cursor points to displayed cursor points.

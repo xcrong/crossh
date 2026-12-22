@@ -30,7 +30,6 @@ use crossh_core::terminal::{
     ShellCommandMarker, ShellPromptMarker, command_marker_from_title, local_terminal_tab_title,
     local_terminal_title, prompt_marker_from_title, strip_shell_host_prefix,
 };
-use crossh_terminal::timestamps::{TerminalRow, TerminalTimestampState, timestamp_now};
 use crossh_terminal::{
     ConnectionState, ProgramState, ProgramStatus, TerminalEvent, TerminalSettings,
 };
@@ -203,13 +202,10 @@ pub struct TerminalView {
     last_bell_ring: Option<Instant>,
     /// Whether the current right-button press was forwarded to the PTY.
     right_mouse_down: bool,
-    show_timestamps: bool,
     notifications_enabled: bool,
     /// Last time a bell notification card was posted; cards within
     /// `BELL_NOTIFICATION_MIN_INTERVAL` are dropped.
     last_bell_notification: Option<Instant>,
-    timestamp_state: TerminalTimestampState,
-    pending_timestamp: Option<String>,
     /// daemon 接入链路（`None` = 未建立/已结束）。
     daemon_link: Option<DaemonLink>,
     /// 是否持有输入权（`false` 显示只读标记；尺寸不上报）。
@@ -333,11 +329,8 @@ impl TerminalView {
                 bell_pending: false,
                 last_bell_ring: None,
                 right_mouse_down: false,
-                show_timestamps: settings.show_timestamps,
                 notifications_enabled: settings.notifications_enabled,
                 last_bell_notification: None,
-                timestamp_state: TerminalTimestampState::default(),
-                pending_timestamp: None,
                 daemon_link: None,
                 has_input_rights: true,
                 last_reported_size: None,
@@ -565,9 +558,7 @@ impl TerminalView {
                         this.cursor_blink_on = true;
                     }
                 }
-                zed_terminal::Event::Wakeup => {
-                    this.pending_timestamp = Some(timestamp_now());
-                }
+                zed_terminal::Event::Wakeup => {}
                 zed_terminal::Event::Open(target, kind) => {
                     open_navigation_target(target, *kind, cx)
                 }
@@ -582,7 +573,6 @@ impl TerminalView {
         self.terminal_subscription = Some(subscription);
         self.focused_once = false;
         self.state = ConnectionState::Connected;
-        self.pending_timestamp = Some(timestamp_now());
     }
 
     fn process_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
@@ -934,39 +924,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub(crate) fn update_timestamp_state(
-        &mut self,
-        rows: &[TerminalRow],
-        display_offset: usize,
-        cursor_row: Option<usize>,
-        alternate_screen: bool,
-    ) -> (bool, Vec<Option<String>>) {
-        let timestamp = self.pending_timestamp.take();
-        let timestamps = self.timestamp_state.observe(
-            rows,
-            display_offset,
-            cursor_row,
-            timestamp,
-            alternate_screen,
-        );
-        (self.show_timestamps, timestamps)
-    }
-
-    pub fn show_timestamps(&self) -> bool {
-        self.show_timestamps
-    }
-
-    pub fn set_show_timestamps(&mut self, show: bool, cx: &mut Context<Self>) {
-        if self.show_timestamps != show {
-            self.show_timestamps = show;
-            cx.notify();
-        }
-    }
-
     pub fn apply_settings(&mut self, settings: TerminalSettings, cx: &mut Context<Self>) {
-        // `show_timestamps` is per-terminal (per `TerminalView`) since split panes must be
-        // independently toggleable. Global `TerminalSettings` only provides the default for
-        // new terminals and for font/scrollback propagated via Zed's global settings.
         self.notifications_enabled = settings.notifications_enabled;
         // The workspace updates Zed's global font/scrollback settings before
         // calling this method. Host-only settings are applied above.

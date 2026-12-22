@@ -3,7 +3,6 @@
 //! see that file's header for the split map.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crossh_terminal::timestamps::TerminalRow;
 use gpui::{
     App, Bounds, ContentMask, Corners, DispatchPhase, Edges, Element, ElementId, Entity,
     FontFeatures, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hsla, LayoutId, Length,
@@ -93,125 +92,6 @@ fn selection_highlight_color() -> Hsla {
     crossh_ui::theme::selection()
 }
 
-const TIMESTAMP_GUTTER_WIDTH: f32 = 104.0;
-const TIMESTAMP_GUTTER_GAP: f32 = 8.0;
-const TIMESTAMP_GUTTER_PADDING: f32 = 8.0;
-/// 窄于此宽度的窗格直接隐藏时间戳栏；更宽时封顶为窗格宽度的四分之一，
-/// 防止固定栏宽挤占窄分屏（200px 窗格里 112px 栏会把终端压到不足两列）。
-const TIMESTAMP_GUTTER_MIN_PANE_WIDTH: f32 = 360.0;
-const TIMESTAMP_GUTTER_MAX_FRACTION: f32 = 0.25;
-
-fn timestamp_gutter_width(pane_width: f32, show_timestamps: bool) -> Pixels {
-    if !show_timestamps || pane_width < TIMESTAMP_GUTTER_MIN_PANE_WIDTH {
-        return px(0.);
-    }
-    px((TIMESTAMP_GUTTER_WIDTH + TIMESTAMP_GUTTER_GAP)
-        .min(pane_width * TIMESTAMP_GUTTER_MAX_FRACTION))
-}
-
-fn timestamp_rows(cells: &[IndexedCell], row_count: usize, columns: usize) -> Vec<TerminalRow> {
-    let mut rows = Vec::with_capacity(row_count);
-    let mut current_line = None;
-    let mut text = String::with_capacity(columns);
-
-    for indexed_cell in cells {
-        if current_line != Some(indexed_cell.point.line) {
-            if current_line.is_some() {
-                rows.push(TerminalRow::new(std::mem::take(&mut text)));
-            }
-            current_line = Some(indexed_cell.point.line);
-        }
-
-        if indexed_cell.cell.is_wide_char_spacer() {
-            continue;
-        }
-
-        let character = indexed_cell.cell.character();
-        text.push(if character == '\0' { ' ' } else { character });
-        if let Some(zero_width) = indexed_cell.cell.zerowidth() {
-            text.extend(zero_width.iter().copied());
-        }
-    }
-
-    if current_line.is_some() {
-        rows.push(TerminalRow::new(text));
-    }
-
-    rows.resize_with(row_count, TerminalRow::default);
-    rows.truncate(row_count);
-    rows
-}
-
-fn paint_timestamp_gutter(
-    timestamps: &[Option<String>],
-    canvas_bounds: Bounds<Pixels>,
-    terminal_bounds: &TerminalBounds,
-    line_height: Pixels,
-    text_style: &TextStyle,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let reserved_width = terminal_bounds.bounds.origin.x - canvas_bounds.origin.x;
-    let gap = px(TIMESTAMP_GUTTER_GAP);
-    let padding = px(TIMESTAMP_GUTTER_PADDING);
-    let gutter_width = reserved_width - gap;
-    if gutter_width <= px(1.) {
-        return;
-    }
-
-    let divider_bounds = Bounds {
-        origin: point(
-            terminal_bounds.bounds.origin.x - gap - px(1.),
-            canvas_bounds.origin.y,
-        ),
-        size: size(px(1.), canvas_bounds.size.height),
-    };
-    window.paint_quad(fill(divider_bounds, Hsla::from(crossh_ui::theme::border())));
-
-    let text_width = gutter_width - padding;
-    if text_width <= px(1.) {
-        return;
-    }
-
-    let timestamp_color = Hsla {
-        a: text_style.color.a * 0.48,
-        ..text_style.color
-    };
-    let font = text_style.font();
-    let font_size = (text_style.font_size.to_pixels(window.rem_size()) - px(2.)).max(px(1.));
-
-    for (row, timestamp) in timestamps.iter().enumerate() {
-        let Some(timestamp) = timestamp else {
-            continue;
-        };
-
-        let shaped = window.text_system().shape_line(
-            timestamp.clone().into(),
-            font_size,
-            &[TextRun {
-                len: timestamp.len(),
-                font: font.clone(),
-                color: timestamp_color,
-                ..Default::default()
-            }],
-            None,
-        );
-        shaped
-            .paint(
-                point(
-                    canvas_bounds.origin.x + padding / 2.,
-                    terminal_bounds.bounds.origin.y + row as f32 * line_height,
-                ),
-                line_height,
-                gpui::TextAlign::Right,
-                Some(text_width),
-                window,
-                cx,
-            )
-            .log_err();
-    }
-}
-
 impl TerminalElement {
     /// Computes the cursor position based on the cursor point and terminal dimensions.
     fn cursor_position(
@@ -237,11 +117,9 @@ struct TerminalPaintStyle {
     theme: CrosshTheme,
     minimum_contrast: f32,
     line_height: f32,
-    show_timestamps: bool,
 }
 
-fn terminal_paint_style(terminal_view: &Entity<TerminalView>, cx: &App) -> TerminalPaintStyle {
-    let show_timestamps = terminal_view.read(cx).show_timestamps;
+fn terminal_paint_style(cx: &App) -> TerminalPaintStyle {
     let terminal_settings = terminal::terminal_settings::TerminalSettings::get_global(cx).clone();
     let minimum_contrast = terminal_settings.minimum_contrast;
     // Crossh single source of truth — copied from Zed's buffer_font chain but now owned.
@@ -294,7 +172,6 @@ fn terminal_paint_style(terminal_view: &Entity<TerminalView>, cx: &App) -> Termi
         theme,
         minimum_contrast,
         line_height,
-        show_timestamps,
     }
 }
 
@@ -308,7 +185,6 @@ fn terminal_dimensions(
 ) -> (TerminalBounds, f32) {
     let text_style = &style.text_style;
     let line_height = style.line_height;
-    let show_timestamps = style.show_timestamps;
     let text_system = cx.text_system();
     let rem_size = window.rem_size();
     let font_pixels = text_style.font_size.to_pixels(rem_size);
@@ -323,10 +199,7 @@ fn terminal_dimensions(
             font_pixels
         });
 
-    let gutter = timestamp_gutter_width(f32::from(bounds.size.width), show_timestamps);
-
     let mut size = bounds.size;
-    size.width -= gutter;
     let available_height = size.height;
 
     // https://github.com/zed-industries/zed/issues/2750
@@ -337,7 +210,6 @@ fn terminal_dimensions(
     }
 
     let mut origin = bounds.origin;
-    origin.x += gutter;
 
     let should_anchor_to_bottom = {
         let content = terminal.read(cx).last_content();
@@ -594,58 +466,23 @@ fn sync_terminal_frame(
     last_hovered_word
 }
 
-/// Terminal content sampled after the size sync, plus the timestamp gutter rows.
+/// Terminal content sampled after the size sync.
 struct TerminalFrameSnapshot {
     mode: Modes,
     display_offset: usize,
     cursor_char: char,
     selection: Option<terminal::SelectionRange>,
     cursor: Cursor,
-    show_timestamps: bool,
-    timestamp_rows: Vec<Option<String>>,
 }
 
-fn terminal_frame_snapshot(
-    terminal: &Entity<Terminal>,
-    terminal_view: &Entity<TerminalView>,
-    dimensions: TerminalBounds,
-    cx: &mut App,
-) -> TerminalFrameSnapshot {
-    let (mode, display_offset, cursor_char, selection, cursor, row_snapshots) = {
-        let content = &terminal.read(cx).last_content;
-        (
-            content.mode,
-            content.display_offset,
-            content.cursor_char,
-            content.selection,
-            content.cursor,
-            timestamp_rows(
-                &content.cells,
-                dimensions.num_lines(),
-                dimensions.num_columns(),
-            ),
-        )
-    };
-    let (show_timestamps, timestamp_rows) = terminal_view.update(cx, |view, _| {
-        view.update_timestamp_state(
-            &row_snapshots,
-            display_offset,
-            DisplayCursor::from(cursor.point, display_offset)
-                .line()
-                .try_into()
-                .ok(),
-            mode.contains(Modes::ALT_SCREEN),
-        )
-    });
-
+fn terminal_frame_snapshot(terminal: &Entity<Terminal>, cx: &mut App) -> TerminalFrameSnapshot {
+    let content = &terminal.read(cx).last_content;
     TerminalFrameSnapshot {
-        mode,
-        display_offset,
-        cursor_char,
-        selection,
-        cursor,
-        show_timestamps,
-        timestamp_rows,
+        mode: content.mode,
+        display_offset: content.display_offset,
+        cursor_char: content.cursor_char,
+        selection: content.selection,
+        cursor: content.cursor,
     }
 }
 
@@ -703,7 +540,7 @@ impl Element for TerminalElement {
             cx,
             |_, _, hitbox, window, cx| {
                 let hitbox = hitbox?;
-                let style = terminal_paint_style(&self.terminal_view, cx);
+                let style = terminal_paint_style(cx);
 
                 let (dimensions, line_height_px) =
                     terminal_dimensions(bounds, &style, &self.terminal, window, cx);
@@ -722,9 +559,7 @@ impl Element for TerminalElement {
                     cursor_char,
                     selection,
                     cursor,
-                    show_timestamps,
-                    timestamp_rows,
-                } = terminal_frame_snapshot(&self.terminal, &self.terminal_view, dimensions, cx);
+                } = terminal_frame_snapshot(&self.terminal, cx);
                 let cells = &self.terminal.read(cx).last_content.cells;
 
                 let relative_highlighted_ranges = selection_highlight_ranges(selection);
@@ -778,11 +613,6 @@ impl Element for TerminalElement {
                     display_offset,
                     hovered_link: last_hovered_word.is_some(),
                     base_text_style: style.text_style,
-                    timestamp_rows: if show_timestamps {
-                        timestamp_rows
-                    } else {
-                        Vec::new()
-                    },
                 })
             },
         )
@@ -810,16 +640,6 @@ impl Element for TerminalElement {
                 Pixels::from((f32::from(value) * scale_factor).floor() / scale_factor)
             };
             let origin = point(snap_px(origin.x), snap_px(origin.y));
-
-            paint_timestamp_gutter(
-                &layout.timestamp_rows,
-                bounds,
-                &layout.dimensions,
-                layout.dimensions.line_height,
-                &layout.base_text_style,
-                window,
-                cx,
-            );
 
             let marked_text_cloned = {
                 let marked_text = &self.terminal_view.read(cx).ime_marked_text;
@@ -1045,20 +865,4 @@ fn to_highlighted_range_lines(
     }
 
     Some((start_y, highlighted_range_lines))
-}
-
-#[cfg(test)]
-mod timestamp_gutter_tests {
-    use super::timestamp_gutter_width;
-    use gpui::px;
-
-    #[test]
-    fn gutter_hidden_on_narrow_panes_and_capped_on_wide() {
-        assert_eq!(timestamp_gutter_width(200.0, true), px(0.));
-        assert_eq!(timestamp_gutter_width(359.0, true), px(0.));
-        assert_eq!(timestamp_gutter_width(360.0, true), px(90.0));
-        assert_eq!(timestamp_gutter_width(448.0, true), px(112.0));
-        assert_eq!(timestamp_gutter_width(1000.0, true), px(112.0));
-        assert_eq!(timestamp_gutter_width(1000.0, false), px(0.));
-    }
 }

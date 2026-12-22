@@ -64,7 +64,6 @@ pub(crate) enum PaletteCommandKind {
     CloseActiveTab,
     CloseFocusedPane,
     ToggleHostSidebar,
-    ToggleTimestamps,
     ToggleScratchTerminal,
     OpenSettings,
     SplitRight,
@@ -285,15 +284,6 @@ fn workspace_commands() -> Vec<PaletteCommand> {
             keywords: &["sidebar"],
         },
         PaletteCommand {
-            id: "toggle_timestamps",
-            label: i18n::text("app_menu.toggle_timestamps"),
-            icon: icons::IconName::Clock,
-            kind: PaletteCommandKind::ToggleTimestamps,
-            group: PaletteGroup::View,
-            shortcut: None,
-            keywords: &[],
-        },
-        PaletteCommand {
             id: "toggle_scratch_terminal",
             label: i18n::text("tooltip.scratch_terminal"),
             icon: icons::IconName::Terminal,
@@ -459,9 +449,6 @@ impl AppShell {
             }
             PaletteCommandKind::ToggleHostSidebar => {
                 self.toggle_host_sidebar(cx);
-            }
-            PaletteCommandKind::ToggleTimestamps => {
-                self.toggle_timestamps(cx);
             }
             PaletteCommandKind::ToggleScratchTerminal => {
                 self.toggle_scratch_terminal(window, cx);

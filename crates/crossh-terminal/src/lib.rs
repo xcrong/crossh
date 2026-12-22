@@ -3,8 +3,6 @@
 //! Rendering and GPUI entity ownership stay in the application crate. This
 //! crate only exposes terminal state that can cross the UI boundary.
 
-pub mod timestamps;
-
 pub use crossh_core::terminal::program_status::{
     FEATURE_DETECTION_REPLY, Osc7501Scanner, ProgramKind, ProgramSource, ProgramState,
     ProgramStatus, RecordStore, StatusUpdate, parse_program_status,
@@ -23,8 +21,6 @@ pub const MAX_SCROLLBACK: usize = 100_000;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct TerminalSettings {
-    #[serde(default = "default_show_timestamps")]
-    pub show_timestamps: bool,
     #[serde(
         default = "default_notifications_enabled",
         rename = "terminal_notifications"
@@ -39,7 +35,6 @@ pub struct TerminalSettings {
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
-            show_timestamps: default_show_timestamps(),
             notifications_enabled: default_notifications_enabled(),
             font_size: default_font_size(),
             scrollback: default_scrollback(),
@@ -57,10 +52,6 @@ impl TerminalSettings {
         self.scrollback = self.scrollback.clamp(MIN_SCROLLBACK, MAX_SCROLLBACK);
         self
     }
-}
-
-fn default_show_timestamps() -> bool {
-    true
 }
 
 fn default_notifications_enabled() -> bool {

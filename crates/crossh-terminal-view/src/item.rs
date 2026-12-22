@@ -4,9 +4,8 @@
 //! terminal through this trait instead of reaching into `TerminalView`'s
 //! inherent API, so a workspace container never has to match on the concrete
 //! view type. Only the operations the workspace actually calls are exposed;
-//! terminal-internal helpers (`update_timestamp_state`,
-//! `set_right_mouse_forwarded`, `take_right_mouse_down`, `handle_right_click`)
-//! deliberately stay off the trait.
+//! terminal-internal helpers (`set_right_mouse_forwarded`, `take_right_mouse_down`,
+//! `handle_right_click`) deliberately stay off the trait.
 //!
 //! The blanket impl targets `Entity<TerminalView>` because the workspace stores
 //! handles, and GPUI's typed render/subscribe need the concrete entity.
@@ -29,8 +28,6 @@ pub trait TerminalItem {
     fn program_status(&self, cx: &App) -> Option<ProgramStatus>;
     /// 用户回到该终端时停止展示 done/error 状态（展示时机由终端决定）。
     fn acknowledge_program_status(&self, cx: &mut App);
-    fn show_timestamps(&self, cx: &App) -> bool;
-    fn set_show_timestamps(&self, show: bool, cx: &mut App);
     fn apply_settings(&self, settings: TerminalSettings, cx: &mut App);
     fn request_focus(&self, cx: &mut App);
     fn run_command(&self, command: &str, cx: &mut App);
@@ -74,14 +71,6 @@ impl TerminalItem for Entity<TerminalView> {
 
     fn acknowledge_program_status(&self, cx: &mut App) {
         self.update(cx, |terminal, cx| terminal.acknowledge_program_status(cx));
-    }
-
-    fn show_timestamps(&self, cx: &App) -> bool {
-        self.read(cx).show_timestamps()
-    }
-
-    fn set_show_timestamps(&self, show: bool, cx: &mut App) {
-        self.update(cx, |terminal, cx| terminal.set_show_timestamps(show, cx));
     }
 
     fn apply_settings(&self, settings: TerminalSettings, cx: &mut App) {

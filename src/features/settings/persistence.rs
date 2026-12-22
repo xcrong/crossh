@@ -127,7 +127,6 @@ fn load_per_section(contents: &str) -> SettingsSnapshot {
     };
     let terminal_default = TerminalSettings::default();
     let terminal = TerminalSettings {
-        show_timestamps: bool_field(&table, "show_timestamps", terminal_default.show_timestamps),
         notifications_enabled: bool_field(
             &table,
             "terminal_notifications",
@@ -258,7 +257,6 @@ mod tests {
         let snapshot = SettingsSnapshot {
             language: LanguagePreference::SimplifiedChinese,
             terminal: TerminalSettings {
-                show_timestamps: false,
                 font_size: 18.0,
                 scrollback: 5000,
                 ..TerminalSettings::default()
@@ -352,11 +350,11 @@ mod tests {
 
     #[test]
     fn corrupt_terminal_field_preserves_other_terminal_fields() {
-        // 错字段只影响本字段：show_timestamps=false 保留，仅 scrollback 回默认。
+        // 错字段只影响本字段：terminal_notifications=false 保留，仅 scrollback 回默认。
         let snapshot = super::load_per_section(
-            "show_timestamps = false\nterminal_scrollback = \"huge\"\nterminal_font_size = 18.0\n",
+            "terminal_notifications = false\nterminal_scrollback = \"huge\"\nterminal_font_size = 18.0\n",
         );
-        assert!(!snapshot.terminal.show_timestamps);
+        assert!(!snapshot.terminal.notifications_enabled);
         assert_eq!(snapshot.terminal.font_size, 18.0);
         assert_eq!(
             snapshot.terminal.scrollback,

@@ -13,7 +13,7 @@ use crate::features::workspace::{AppShell, open_main_window, open_main_window_wi
 use crate::{
     About, CheckForUpdates, CloseActiveTab, CloseWindow, MinimizeWindow, NewTerminal, OpenProject,
     OpenSettings, Quit, ToggleCommandPalette, ToggleFullScreen, ToggleHostSidebar,
-    ToggleScratchTerminal, ToggleTimestamps, ZoomWindow,
+    ToggleScratchTerminal, ZoomWindow,
 };
 use crossh_core::i18n;
 use crossh_shortcuts::global as shortcuts;
@@ -164,7 +164,6 @@ pub(crate) fn refresh(cx: &App) {
                 i18n::text("app_menu.toggle_host_sidebar"),
                 ToggleHostSidebar,
             ),
-            MenuItem::action(i18n::text("app_menu.toggle_timestamps"), ToggleTimestamps),
             MenuItem::action(
                 i18n::text("tooltip.scratch_terminal"),
                 ToggleScratchTerminal,

@@ -25,7 +25,6 @@ app_menu:
   clear_terminal: Clear Terminal
   view: View
   toggle_host_sidebar: Toggle Host Sidebar
-  toggle_timestamps: Toggle Timestamps
   command_palette: Command Palette
   window: Window
   minimize: Minimize
@@ -78,9 +77,7 @@ settings:
   restore_general_defaults: Restore General defaults
   restore_general_defaults_description: Reset language, sidebar, focus, motion, and the default editor to their defaults.
   restore_terminal_defaults: Restore Terminal defaults
-  restore_terminal_defaults_description: Reset notifications, timestamps, font size, and scrollback to their defaults.
-  timestamps: Timestamps
-  timestamps_description: Show line timestamps in all terminals.
+  restore_terminal_defaults_description: Reset notifications, font size, and scrollback to their defaults.
   notifications: Terminal notifications
   notifications_description: Show desktop notifications from terminal apps when this terminal is unfocused.
   font_size: Font size
@@ -142,7 +139,6 @@ tooltip:
   open_target: Open project
   close_tab: Close tab
   host_sidebar: Show or hide the project sidebar
-  timestamps: Show or hide line timestamps
   focus_follows_mouse: Switch panes on hover in split view
   split_right: Split the terminal to the right
   split_down: Split the terminal downward
