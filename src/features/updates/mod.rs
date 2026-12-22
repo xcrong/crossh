@@ -108,6 +108,47 @@ pub(crate) struct UpdateController {
     status: UpdateStatus,
     task: Option<Task<()>>,
     startup_check_pending: bool,
+    /// 下载完成时与 daemon 沟通的结果：安装确认框据此说明会话去向。
+    daemon_impact: DaemonUpdateImpact,
+}
+
+/// 更新对运行中会话的影响（安装前与 daemon 沟通得出）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DaemonUpdateImpact {
+    /// 拿不准（当前 daemon 与本版本兼容，但新版协议可能 +1；或探不通）：
+    /// 按保守文案提示，不做任何承诺。
+    Unknown,
+    /// 没有 daemon 在跑：没有会话可丢。
+    NoDaemon,
+    /// daemon 协议已与本版本不兼容：新版只会更严，必定停掉旧 daemon。
+    SessionsEnd,
+}
+
+/// 探测结果 → 更新影响（纯逻辑，便于单测）。
+///
+/// **不得**用当前客户端的 `PROTOCOL_VERSION` 断言"新版会保留会话"：协议只增不减，
+/// 本次更新可能把协议 +1，那时新版启动会停掉旧 daemon、会话全灭。探测拿不到
+/// 新版的协议版本，所以 `Ready` 只能落 `Unknown`。
+fn impact_of(state: &crossh_session::DaemonState) -> DaemonUpdateImpact {
+    match state {
+        crossh_session::DaemonState::Incompatible { .. } => DaemonUpdateImpact::SessionsEnd,
+        // `Absent` 含"无端口文件"与"探不通"两种，前者由调用方先判掉；
+        // 走到这里的 `Absent` 一律按拿不准处理。
+        crossh_session::DaemonState::Ready(_) | crossh_session::DaemonState::Absent { .. } => {
+            DaemonUpdateImpact::Unknown
+        }
+    }
+}
+
+/// 安装前探测 daemon：新版启动时 `ensure_daemon` 会停掉协议不兼容的旧 daemon，
+/// 这一步必须提前告诉用户，而不是等重启后才发现会话没了。
+async fn probe_daemon_impact() -> DaemonUpdateImpact {
+    // 无端口文件 = 没有 daemon 在跑（`probe_daemon` 的 `Absent` 把它和"探不通"
+    // 合并了，所以先自己判一次）。
+    if crossh_session::instance::read_daemon_addr().is_none() {
+        return DaemonUpdateImpact::NoDaemon;
+    }
+    impact_of(&crossh_session::probe_daemon().await)
 }
 
 impl UpdateController {
@@ -131,11 +172,17 @@ impl UpdateController {
             status,
             task: None,
             startup_check_pending,
+            daemon_impact: DaemonUpdateImpact::Unknown,
         }
     }
 
     pub(crate) fn status(&self) -> &UpdateStatus {
         &self.status
+    }
+
+    /// 安装前与 daemon 沟通的结果（供确认框措辞）。
+    pub(crate) fn daemon_impact(&self) -> DaemonUpdateImpact {
+        self.daemon_impact
     }
 
     pub(crate) fn set_settings(&mut self, settings: UpdateSettings) {
@@ -271,8 +318,14 @@ impl UpdateController {
                 Ok(Err(error)) => Err(UpdateFailure::Detail(error.describe())),
                 Err(error) => Err(UpdateFailure::Task(error.to_string())),
             };
+            // 包已就绪：顺手跟 daemon 对一下协议，确认框才能说清会话去向。
+            let daemon_impact = runtime()
+                .spawn(probe_daemon_impact())
+                .await
+                .unwrap_or(DaemonUpdateImpact::Unknown);
             let _ = weak.update(cx, |this, cx| {
                 this.task = None;
+                this.daemon_impact = daemon_impact;
                 this.status = match result {
                     Ok(package) => UpdateStatus::Ready { candidate, package },
                     Err(error) => UpdateStatus::Failed(error),
@@ -303,13 +356,22 @@ impl UpdateController {
 }
 
 /// 安装更新确认框：安装即退出应用，与标签关闭确认共用同一个原生 prompt。
-pub(crate) fn prompt_install_update(window: &mut Window, cx: &mut App) -> Task<Result<usize, ()>> {
+/// 文案按 `impact` 分流：会话是保留还是全灭，取决于 daemon 协议是否兼容。
+pub(crate) fn prompt_install_update(
+    window: &mut Window,
+    cx: &mut App,
+    impact: DaemonUpdateImpact,
+) -> Task<Result<usize, ()>> {
     let answers = [
         PromptButton::ok(crossh_core::i18n::text("update_install.confirm")),
         PromptButton::cancel(crossh_core::i18n::text("update_install.cancel")),
     ];
     let title = crossh_core::i18n::text("update_install.title");
-    let message = crossh_core::i18n::text("update_install.message");
+    let message = crossh_core::i18n::text(match impact {
+        DaemonUpdateImpact::NoDaemon => "update_install.message_no_daemon",
+        DaemonUpdateImpact::SessionsEnd => "update_install.message_incompatible",
+        DaemonUpdateImpact::Unknown => "update_install.message",
+    });
     let answer = window.prompt(PromptLevel::Warning, &title, Some(&message), &answers, cx);
     // prompt 的 receiver 类型属 futures、gpui 未再导出：包一层 Task 让调用方只 await 结果。
     cx.spawn(async move |_cx| match answer.await {
@@ -368,9 +430,35 @@ mod tests {
     use semver::Version;
 
     use super::{
-        UpdateCandidate, UpdateFailure, UpdateNotice, UpdateNoticeKind, UpdateStatus, UpdateTarget,
+        DaemonUpdateImpact, UpdateCandidate, UpdateFailure, UpdateNotice, UpdateNoticeKind,
+        UpdateStatus, UpdateTarget, impact_of,
     };
+    use crossh_session::{DaemonState, instance::DaemonAddr};
     use crossh_update::{ArtifactFormat, UpdateArtifact};
+
+    /// 信任边界：探测用的是**当前**客户端的协议版本，绝不能由此断言
+    /// “新版会保留会话”——本次更新可能把协议 +1，那时新版会停掉旧 daemon。
+    #[test]
+    fn ready_daemon_never_promises_surviving_sessions() {
+        let ready = DaemonState::Ready(DaemonAddr {
+            port: 4242,
+            token: "t".to_string(),
+        });
+        assert_eq!(impact_of(&ready), DaemonUpdateImpact::Unknown);
+        assert_ne!(impact_of(&ready), DaemonUpdateImpact::NoDaemon);
+        // 探不通（端口文件在但没应答）同样不能承诺。
+        assert_eq!(
+            impact_of(&DaemonState::Absent { stale: false }),
+            DaemonUpdateImpact::Unknown
+        );
+        // 已经不兼容：新版只会更严，必定停旧 daemon。
+        assert_eq!(
+            impact_of(&DaemonState::Incompatible {
+                message: "protocol version mismatch".to_string()
+            }),
+            DaemonUpdateImpact::SessionsEnd
+        );
+    }
 
     fn candidate() -> UpdateCandidate {
         UpdateCandidate {

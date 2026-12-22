@@ -367,6 +367,7 @@ git:
 tray:
   running: "%{count} sessions"
   stopped: Daemon stopped
+  unreachable: Daemon unreachable
   open_window: Open terminal window
   stop_daemon: Stop daemon and quit
   quit: Quit Crossh
@@ -406,6 +407,8 @@ tab_close:
 update_install:
   title: Install update and restart?
   message: Running sessions will be stopped and Crossh will quit to install the update.
+  message_no_daemon: Crossh will quit to install the update. No daemon is running, so no sessions are affected.
+  message_incompatible: The running daemon speaks an older protocol, so the new version will stop it and end all sessions.
   confirm: Install and Restart
   cancel: Cancel
 

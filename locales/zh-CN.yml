@@ -367,6 +367,7 @@ git:
 tray:
   running: "%{count} 个会话"
   stopped: Daemon 未运行
+  unreachable: Daemon 不可达
   open_window: 打开终端窗口
   stop_daemon: 停止 Daemon 并退出
   quit: 退出 Crossh
@@ -406,6 +407,8 @@ tab_close:
 update_install:
   title: 安装更新并重启？
   message: 正在运行的会话将被停止，Crossh 将退出以安装更新。
+  message_no_daemon: Crossh 将退出以安装更新；当前没有 daemon 在运行，不会有会话被结束。
+  message_incompatible: 当前 daemon 协议与新版不兼容：新版启动后会停掉旧 daemon，全部会话将结束。
   confirm: 安装并重启
   cancel: 取消
 

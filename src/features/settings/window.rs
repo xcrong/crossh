@@ -560,7 +560,10 @@ impl SettingsWindow {
             return;
         }
         self.update_install_confirmation_open = true;
-        let answer = prompt_install_update(window, cx);
+        let impact = self
+            .updates
+            .read_with(cx, |updates, _app| updates.daemon_impact());
+        let answer = prompt_install_update(window, cx, impact);
         cx.spawn(async move |this, cx| {
             let confirmed = answer.await == Ok(0);
             let _ = this.update(cx, |this, cx| {

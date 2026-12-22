@@ -1,23 +1,29 @@
-//! 单实例与令牌载体：原子占位 + 专用子目录 + 权限收敛。
+//! 单实例与令牌载体：身份锁 + 端口文件。
 //!
+//! - 身份锁（`daemon.lock`）：OS 排他锁，进程退出即释放。它是"同一时刻只有
+//!   一个 daemon"的唯一保证——端口文件会被误删/覆盖，锁不会。
+//! - 端口文件（`daemon.port`）只承担"发现"职责：客户端读它拿到 port+token。
 //! - `daemon.port` 与 `instance.port` / `git.port` / `note.port` 互不影响：
 //!   新文件名 + 新解析函数，不动既有三份文件的读取路径（D4，任务 5.3）。
-//! - 原子占位：`OpenOptions::create_new` 独占创建，成功者即属主；
-//!   失败者读文件连上去；属主正常退出删除文件；启动时连接失败视为陈旧文件，
-//!   删除后重试一次（D7，竞态假解见 review F6）。
-//! - 令牌与端口同文件；Unix 下目录 `0700`、文件 `0600`；
-//!   Windows 依赖每用户目录默认 ACL（`#[cfg(unix)]` 分支）。
+//! - 端口文件用 `create_new` 独占创建；令牌与端口同文件；Unix 下目录 `0700`、
+//!   文件 `0600`；Windows 依赖每用户目录默认 ACL（`#[cfg(unix)]` 分支）。
+//! - 只有"拒绝连接"才证明端口上没有监听者（见 [`port_is_dead`]）：超时等未知
+//!   错误 MUST NOT 删端口文件、MUST NOT 另起 daemon——误判死亡会拉起第二个
+//!   daemon，两个实例各自持有会话并互踩同一份 `workspace.json`。
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// daemon 端口文件名（与 `instance.port` 区分，避免旧版残留被误读）。
 pub const DAEMON_PORT_FILE: &str = "daemon.port";
+
+/// daemon 身份锁文件名：同一时刻只允许一个 daemon 持有。
+pub const DAEMON_LOCK_FILE: &str = "daemon.lock";
 
 fn cache_root() -> PathBuf {
     // 测试钩子：集成测试用临时目录隔离，不碰用户真实缓存。
@@ -48,7 +54,11 @@ pub struct DaemonAddr {
 }
 
 pub fn read_daemon_addr() -> Option<DaemonAddr> {
-    let text = std::fs::read_to_string(daemon_port_file_path()).ok()?;
+    read_addr_in(&daemon_dir())
+}
+
+fn read_addr_in(dir: &Path) -> Option<DaemonAddr> {
+    let text = std::fs::read_to_string(dir.join(DAEMON_PORT_FILE)).ok()?;
     parse_daemon_addr(&text)
 }
 
@@ -62,15 +72,20 @@ fn parse_daemon_addr(text: &str) -> Option<DaemonAddr> {
     Some(DaemonAddr { port, token })
 }
 
-fn write_daemon_addr(port: u16, token: &str) -> std::io::Result<()> {
-    let dir = daemon_dir();
-    std::fs::create_dir_all(&dir)?;
+/// 独占创建端口文件（`create_new`）：文件已存在即 `AlreadyExists`。
+/// daemon 自检发现文件被误删时也用它重新登记。
+pub(crate) fn write_daemon_addr(port: u16, token: &str) -> std::io::Result<()> {
+    write_addr_in(&daemon_dir(), port, token)
+}
+
+fn write_addr_in(dir: &Path, port: u16, token: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let path = daemon_port_file_path();
+    let path = dir.join(DAEMON_PORT_FILE);
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut opts = OpenOptions::new();
@@ -87,82 +102,126 @@ fn write_daemon_addr(port: u16, token: &str) -> std::io::Result<()> {
 /// 原子占位结果。
 #[derive(Debug)]
 pub enum Claim {
-    /// 本进程成为属主：已绑定 `listener` 并落盘。后到者将读到它。
-    Owner { listener: TcpListener },
+    /// 本进程成为属主：已绑定 `listener` 并落盘。
+    /// `lock` 必须随进程存活：它就是"我是唯一 daemon"的凭证。
+    Owner { listener: TcpListener, lock: File },
     /// 已有属主在运行：返回其地址，调用方应接入而不是再占位。
     Existing(DaemonAddr),
 }
 
-/// 尝试成为会话属主。`token` 为本进程生成的随机令牌。
-/// 陈旧文件（连不上）只删自己探活过的旧地址后重试一次；仍失败则返回 IO 错误。
-pub fn claim_instance(token: &str) -> std::io::Result<Claim> {
-    let (claim, stale) = try_claim_once(token)?;
-    if let Some(claim) = claim {
-        return Ok(claim);
-    }
-    // 只删自己探活过的旧地址：期间新主人若已重写文件则不动，
-    // 重试一次后仍抢不到就报“已有属主”，不误删。
-    if let Some(addr) = stale {
-        remove_port_file_if_matches(&addr);
-    }
-    let (claim, _) = try_claim_once(token)?;
-    claim
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrInUse, "daemon already running"))
+/// 端口探活三态：只有 `Dead` 允许删端口文件。
+enum PortProbe {
+    /// 有人监听：既有属主，接入即可。
+    Alive,
+    /// 确认无监听者（拒绝连接）：端口文件是陈旧残留。
+    Dead,
+    /// 结果未知（超时等）：对端可能还活着，不删文件、不抢身份。
+    Unknown(std::io::Error),
 }
 
-fn try_claim_once(token: &str) -> std::io::Result<(Option<Claim>, Option<DaemonAddr>)> {
-    let dir = daemon_dir();
-    std::fs::create_dir_all(&dir)?;
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    // tokio `from_std` 要求非阻塞（daemon run 在 tokio 内转换）。
-    listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
-    match write_daemon_addr(port, token) {
-        Ok(()) => Ok((Some(Claim::Owner { listener }), None)),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // 已有文件：读地址并探活。赢家可能正在 `write_all`（半截文件）
-            // 或刚落盘监听尚未就绪：给一次 50ms 重读机会再判陈旧，
-            // 否则并发占位会误删属主文件造出多个 Owner。
-            // 只做 TCP 连接探活，不做握手：daemon 慢启动时握手可能超时，
-            // 在这里判陈旧会扩大误删窗口（握手区分只在客户端探活做）。
-            let mut stale = None;
-            for _ in 0..2 {
-                if let Some(addr) = read_daemon_addr() {
-                    let probe = format!("127.0.0.1:{}", addr.port);
-                    let parsed: std::net::SocketAddr = match probe.parse() {
-                        Ok(addr) => addr,
-                        Err(_) => {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "bad port",
-                            ));
-                        }
-                    };
-                    if TcpStream::connect_timeout(&parsed, CONNECT_TIMEOUT).is_ok() {
-                        return Ok((Some(Claim::Existing(addr)), None));
-                    }
-                    // 连不上：记下这个旧地址，调用方比对一致后才删。
-                    stale = Some(addr);
+/// 只有"拒绝连接"证明端口上没有监听者。超时/路由不可达/权限等一律按未知处理：
+/// 把未知当死亡会删掉活 daemon 的端口文件并拉起第二个 daemon。
+pub(crate) fn port_is_dead(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::ConnectionRefused
+}
+
+fn probe_port(addr: &DaemonAddr) -> PortProbe {
+    let parsed: SocketAddr = match format!("127.0.0.1:{}", addr.port).parse() {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return PortProbe::Unknown(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "bad port",
+            ));
+        }
+    };
+    match TcpStream::connect_timeout(&parsed, CONNECT_TIMEOUT) {
+        Ok(_) => PortProbe::Alive,
+        Err(error) if port_is_dead(&error) => PortProbe::Dead,
+        Err(error) => PortProbe::Unknown(error),
+    }
+}
+
+/// 抢身份锁：拿不到（`WouldBlock`）说明已有活 daemon，直接失败。
+fn acquire_lock(dir: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join(DAEMON_LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            "another crossh-daemon already holds the daemon lock",
+        )),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// 尝试成为会话属主。`token` 为本进程生成的随机令牌。
+///
+/// 顺序即信任边界：先按端口文件认人（能连上就接入），再抢身份锁（拿不到就
+/// 退出），最后才落自己的端口文件。端口文件被误删时锁仍然拦得住第二个 daemon。
+pub fn claim_instance(token: &str) -> std::io::Result<Claim> {
+    claim_in(&daemon_dir(), token)
+}
+
+fn claim_in(dir: &Path, token: &str) -> std::io::Result<Claim> {
+    std::fs::create_dir_all(dir)?;
+    let mut lock_error = None;
+    for _ in 0..4 {
+        if let Some(addr) = read_addr_in(dir) {
+            match probe_port(&addr) {
+                PortProbe::Alive => return Ok(Claim::Existing(addr)),
+                // 只删自己探活过、且确认无监听者的地址：期间新主人若已重写
+                // 文件则不动（条件删除比对 port+token）。
+                PortProbe::Dead => {
+                    remove_addr_if_matches_in(dir, &addr);
                 }
+                PortProbe::Unknown(error) => return Err(error),
+            }
+        }
+        let lock = match acquire_lock(dir) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                // 锁被“正在退出的 daemon”短暂占用（它先删端口文件再退出）：
+                // 等它退出再试；属主一直活着时最终仍以锁错误失败。
+                lock_error = Some(error);
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        // tokio `from_std` 要求非阻塞（daemon run 在 tokio 内转换）。
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        match write_addr_in(dir, port, token) {
+            Ok(()) => return Ok(Claim::Owner { listener, lock }),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // 别的进程刚写好端口文件（半截/刚落盘）：让出锁，下一轮重新探测。
+                drop(lock);
                 std::thread::sleep(Duration::from_millis(50));
             }
-            // 两次都连不上 → 陈旧文件，返回探活过的旧地址让上层条件删除后重试。
-            Ok((None, stale))
+            Err(error) => return Err(error),
         }
-        Err(e) => Err(e),
     }
-}
-
-pub fn remove_port_file() {
-    let _ = std::fs::remove_file(daemon_port_file_path());
+    Err(lock_error.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::AddrInUse, "daemon already running")
+    }))
 }
 
 /// 条件删除：只有文件内容仍等于 `expected`（端口+令牌都相等）才删。
 /// 收窄 ABA 窗口：值比对一致才删；读比对→unlink 非原子，仍有极小竞态。
 pub fn remove_port_file_if_matches(expected: &DaemonAddr) -> bool {
-    match read_daemon_addr() {
+    remove_addr_if_matches_in(&daemon_dir(), expected)
+}
+
+fn remove_addr_if_matches_in(dir: &Path, expected: &DaemonAddr) -> bool {
+    match read_addr_in(dir) {
         Some(current) if current == *expected => {
-            let _ = std::fs::remove_file(daemon_port_file_path());
+            let _ = std::fs::remove_file(dir.join(DAEMON_PORT_FILE));
             true
         }
         _ => false,
@@ -172,9 +231,23 @@ pub fn remove_port_file_if_matches(expected: &DaemonAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{LazyLock, Mutex};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static FILE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+
+    /// 每个用例独占一个临时 daemon 目录：不碰用户真实缓存，也不会被本机
+    /// 正在运行的 daemon 的身份锁干扰。
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "crossh-daemon-{label}-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn parse_roundtrip() {
         // 端口文件解析合一：合法往返 + 空令牌/坏端口拒绝（同一信任边界）。
@@ -196,61 +269,112 @@ mod tests {
     }
 
     #[test]
+    fn only_connection_refused_counts_as_dead() {
+        // 误判死亡的代价是双 daemon：只有"拒绝连接"能证明端口上没有监听者。
+        assert!(port_is_dead(&std::io::Error::from(
+            std::io::ErrorKind::ConnectionRefused
+        )));
+        for kind in [
+            std::io::ErrorKind::TimedOut,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::Other,
+        ] {
+            assert!(!port_is_dead(&std::io::Error::from(kind)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn probe_port_classifies_real_sockets() {
+        // 真正的信任边界：真实 socket 上的分类，而不是合成 io::Error。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = DaemonAddr {
+            port: listener.local_addr().unwrap().port(),
+            token: "t".to_string(),
+        };
+        assert!(matches!(probe_port(&addr), PortProbe::Alive));
+        drop(listener);
+        // 监听者退出 → 拒绝连接 → 只有这一种才算“端口已死”。
+        assert!(matches!(probe_port(&addr), PortProbe::Dead));
+    }
+
+    #[test]
     fn concurrent_claim_exactly_one_owner() {
-        let _guard = FILE_LOCK.lock().unwrap();
-        // 可确定复现：并发 N 次占位，恰好一次胜出。
-        let dir = daemon_dir();
-        let _ = std::fs::remove_file(daemon_port_file_path());
-        let _ = std::fs::create_dir_all(&dir);
+        // 可确定复现：并发 N 次占位，恰好一次胜出，其余要么接入、要么被锁拒绝。
+        let dir = temp_dir("concurrent");
         let n = 8;
         let handles: Vec<_> = (0..n)
             .map(|i| {
-                std::thread::spawn(move || {
-                    // 每个线程用独立 token；只有一个能 create_new 成功。
-                    claim_instance(&format!("tok-{i}-{}", std::process::id()))
-                })
+                let dir = dir.clone();
+                std::thread::spawn(move || claim_in(&dir, &format!("tok-{i}")))
             })
             .collect();
-        // 属主 listener 持有到全部 join 结束：真实 daemon 会持续监听，
-        // 败者探活成功才判 Existing；提前 drop 会让端口变“陈旧”导致误删重夺。
         let mut owners = 0;
-        let mut existing = 0;
-        let claims: Vec<_> = handles
-            .into_iter()
-            .map(|h| h.join().expect("claim thread"))
-            .collect();
-        for c in &claims {
-            match c {
-                Ok(Claim::Owner { .. }) => owners += 1,
-                _ => existing += 1,
+        let mut others = 0;
+        // 属主必须活到全部 join 结束：提前释放锁/监听会让后面的线程重新认领。
+        let mut held = Vec::new();
+        for handle in handles {
+            match handle.join().expect("claim thread") {
+                Ok(Claim::Owner { listener, lock }) => {
+                    owners += 1;
+                    held.push((listener, lock));
+                }
+                Ok(Claim::Existing(_)) | Err(_) => others += 1,
             }
         }
-        assert_eq!(owners, 1, "owners={owners} existing={existing}");
-        assert_eq!(owners + existing, n);
-        drop(claims);
-        // 清理：属主退出删除文件（此处测试进程即“属主环境”，直接删）。
-        remove_port_file();
+        assert_eq!(owners, 1, "owners={owners} others={others}");
+        assert_eq!(owners + others, n);
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_daemon_is_reused_instead_of_claimed() {
+        let dir = temp_dir("existing");
+        let Claim::Owner { listener, lock } = claim_in(&dir, "tok-owner").expect("owner") else {
+            panic!("first claim must own");
+        };
+        // 第二个进程读到端口文件且能连上 → 接入既有实例，不抢身份锁。
+        let second = claim_in(&dir, "tok-second").expect("second claim");
+        assert!(matches!(second, Claim::Existing(_)), "got {second:?}");
+        drop((listener, lock));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn second_daemon_is_refused_after_port_file_is_deleted() {
+        // 回归：客户端误判死亡会删掉活 daemon 的端口文件；旧实现随后拉起第二个
+        // daemon，两个实例各自持有会话并互踩 workspace.json。身份锁必须拦住。
+        let dir = temp_dir("orphan");
+        let owner = claim_in(&dir, "tok-owner").expect("owner");
+        let _ = std::fs::remove_file(dir.join(DAEMON_PORT_FILE));
+
+        let second = claim_in(&dir, "tok-second");
+        // 必须是被身份锁拦下（AddrInUse），而不是别的错误路径。
+        assert!(
+            matches!(&second, Err(error) if error.kind() == std::io::ErrorKind::AddrInUse),
+            "持有身份锁时不得出现第二个 daemon: {second:?}"
+        );
+
+        // 属主退出 → 锁释放 → 可以重新认领。
+        drop(owner);
+        let third = claim_in(&dir, "tok-third").expect("lock released");
+        assert!(matches!(third, Claim::Owner { .. }), "got {third:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(unix)]
     fn port_file_is_0600_when_created_here() {
-        let _guard = FILE_LOCK.lock().unwrap();
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::remove_file(daemon_port_file_path());
-        let _ = std::fs::create_dir_all(daemon_dir());
-        // 直接走写入路径（单线程独占）。
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        // 若文件已存在先清理，保证 create_new 成功。
-        let _ = std::fs::remove_file(daemon_port_file_path());
-        write_daemon_addr(port, "perm-check-token").unwrap();
-        let mode = std::fs::metadata(daemon_port_file_path())
+        let dir = temp_dir("perm");
+        write_addr_in(&dir, 1234, "perm-check-token").unwrap();
+        let mode = std::fs::metadata(dir.join(DAEMON_PORT_FILE))
             .unwrap()
             .permissions()
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
-        let _ = std::fs::remove_file(daemon_port_file_path());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

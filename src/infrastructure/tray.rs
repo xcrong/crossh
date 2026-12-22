@@ -1,6 +1,7 @@
 //! 托盘（macOS 菜单栏 / Windows、Linux 通知区域）：daemon 可见性。
 //!
-//! - 图标常驻托盘：绿 = daemon 可达，灰 = 未运行；首项显示存活会话数。
+//! - 图标常驻托盘：绿 = daemon 可达，灰 = 未运行/不可达；首项显示存活会话数
+//!   或“Daemon 不可达”（有端口文件但探不通，失败落 `warn` 不再静默）。
 //! - 菜单：状态行（禁用）、打开终端窗口、停止 daemon（停完连 GUI 一起退）、
 //!   退出 Crossh（只退 GUI，daemon 与会话照旧）。
 //! - 纯观察 + 停止：tray 永不自动拉起 daemon（`connect_to` 只连不建，
@@ -168,8 +169,37 @@ fn status_stopped() -> String {
     rust_i18n::t!("tray.stopped").to_string()
 }
 
+fn status_unreachable() -> String {
+    rust_i18n::t!("tray.unreachable").to_string()
+}
+
 fn status_running(alive: usize) -> String {
     rust_i18n::t!("tray.running", count = alive).to_string()
+}
+
+/// 托盘快照：区分“没有 daemon”与“daemon 在但探不通”。
+/// 以前两者完全同形（图标与文案都一样）且失败只落 `debug`，故障因此静默；
+/// 现在靠文案 + `warn` 区分（图标仍同为灰色）。
+#[derive(Clone)]
+enum Snapshot {
+    /// daemon 可达，附存活会话数。
+    Sessions(usize),
+    /// 无端口文件：daemon 确实没在跑。
+    Stopped,
+    /// 有端口文件但连不上/列举失败：daemon 可能活着，只是探不通。
+    Unreachable(String),
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Sessions(a), Self::Sessions(b)) => a == b,
+            (Self::Stopped, Self::Stopped) => true,
+            // 只比变体：失败文案抖动（refused ↔ timeout）不该每 2s 重绘图标、刷 warn。
+            (Self::Unreachable(_), Self::Unreachable(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 /// 品牌 glyph（`assets/appicon/icon-master.svg` 的准星本体，透明底）：
@@ -239,53 +269,51 @@ struct State {
     open: MenuItem,
     stop: MenuItem,
     quit: MenuItem,
-    last: Option<usize>,
+    last: Option<Snapshot>,
 }
 
 impl State {
-    /// 只连不建：无端口文件 / 连不上 = 未运行，不触发拉起。
+    /// 只连不建：无端口文件 = 未运行，不触发拉起；探不通单独归类。
     /// 跑在 background 线程，可阻塞。
-    fn snapshot() -> Option<usize> {
+    fn snapshot() -> Snapshot {
         let Some(addr) = read_daemon_addr() else {
-            log::debug!("tray: snapshot no daemon addr");
-            return None;
+            return Snapshot::Stopped;
         };
         crate::app::bootstrap::runtime().block_on(async {
             let mut client = match Client::connect_to(&addr).await {
                 Ok(client) => client,
-                Err(error) => {
-                    log::debug!("tray: snapshot connect failed: {error}");
-                    return None;
-                }
+                Err(error) => return Snapshot::Unreachable(error.to_string()),
             };
             match client.list().await {
-                Ok(sessions) => Some(sessions.iter().filter(|s| s.alive).count()),
-                Err(error) => {
-                    log::debug!("tray: snapshot list failed: {error}");
-                    None
-                }
+                Ok(sessions) => Snapshot::Sessions(sessions.iter().filter(|s| s.alive).count()),
+                Err(error) => Snapshot::Unreachable(error.to_string()),
             }
         })
     }
 
-    fn refresh(&mut self, current: Option<usize>) {
+    fn refresh(&mut self, current: Snapshot) {
         // 文本每轮按当前语言刷新（语言切换后菜单项不需重建即可跟随）；
-        // 图标与使能状态只在存活数变化时更新，避免每 2s 重绘图标。
-        let status_text = match current {
-            Some(alive) => status_running(alive),
-            None => status_stopped(),
+        // 图标与使能状态只在状态变化时更新，避免每 2s 重绘图标。
+        let status_text = match &current {
+            Snapshot::Sessions(alive) => status_running(*alive),
+            Snapshot::Stopped => status_stopped(),
+            Snapshot::Unreachable(_) => status_unreachable(),
         };
         self.status.set_text(status_text.clone());
         let _ = self.icon.set_tooltip(Some(status_text));
         self.open.set_text(&rust_i18n::t!("tray.open_window"));
         self.stop.set_text(&rust_i18n::t!("tray.stop_daemon"));
         self.quit.set_text(&rust_i18n::t!("tray.quit"));
-        if current == self.last {
+        if Some(&current) == self.last.as_ref() {
             return;
         }
-        self.last = current;
+        // 只在状态变化时落日志：探不通是用户必须看得见的故障，不能停在 debug。
+        if let Snapshot::Unreachable(reason) = &current {
+            log::warn!("tray: daemon unreachable: {reason}");
+        }
+        self.last = Some(current.clone());
         match current {
-            Some(_) => {
+            Snapshot::Sessions(_) => {
                 // 图标刷新失败只记日志，保留旧图标，不影响轮询。
                 if let Some(icon) = status_icon(true) {
                     let _ = self.icon.set_icon(Some(icon));
@@ -294,7 +322,7 @@ impl State {
                 }
                 self.stop.set_enabled(true);
             }
-            None => {
+            Snapshot::Stopped => {
                 // 图标刷新失败只记日志，保留旧图标，不影响轮询。
                 if let Some(icon) = status_icon(false) {
                     let _ = self.icon.set_icon(Some(icon));
@@ -302,6 +330,15 @@ impl State {
                     log::warn!("tray: stopped icon refresh failed");
                 }
                 self.stop.set_enabled(false);
+            }
+            Snapshot::Unreachable(_) => {
+                // 灰色图标，但“停止 daemon”保持可用：这正是最需要手动恢复的故障态。
+                if let Some(icon) = status_icon(false) {
+                    let _ = self.icon.set_icon(Some(icon));
+                } else {
+                    log::warn!("tray: unreachable icon refresh failed");
+                }
+                self.stop.set_enabled(true);
             }
         }
     }

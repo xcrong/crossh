@@ -45,8 +45,23 @@ async fn run() -> std::io::Result<()> {
             return Err(std::io::Error::other(reason));
         }
     };
-    match claim_instance(&token)? {
-        Claim::Owner { listener } => {
+    // 认领失败必须留痕：`spawn_detached` 把 stdout/stderr 接了 null，只靠返回值
+    // 的话，“已有 daemon 持锁”这种现场会彻底静默。
+    let claim = match claim_instance(&token) {
+        Ok(claim) => claim,
+        Err(error) => {
+            let reason = format!("daemon claim failed: {error}");
+            crossh_session::workspace_store::write_daemon_error(&reason);
+            log::error!("{reason}");
+            return Err(std::io::Error::other(reason));
+        }
+    };
+    match claim {
+        // `lock` 必须随进程存活：它是"我是唯一 daemon"的凭证，drop 即释放。
+        Claim::Owner {
+            listener,
+            lock: _lock,
+        } => {
             log::info!("crossh-daemon owner on {}", listener.local_addr()?);
             crossh_session::workspace_store::clear_daemon_error();
             crossh_session::serve::run(

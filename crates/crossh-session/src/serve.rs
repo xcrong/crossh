@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,7 +26,10 @@ use crate::feed::program_state_name;
 use crate::handshake::{
     ErrorPayload, HandshakeRequest, PROTOCOL_VERSION, capabilities, verify_handshake,
 };
-use crate::instance::{DaemonAddr, remove_port_file_if_matches};
+use crate::instance::{
+    DaemonAddr, daemon_port_file_path, read_daemon_addr, remove_port_file_if_matches,
+    write_daemon_addr,
+};
 use crate::protocol::{
     AttachRequest, AttachedReply, CloseRequest, CreateRequest, CreatedReply, ExitedNotice,
     ListReply, MAX_FRAME, MessageKind, ReplayEndMarker, ResizeRequest, SessionInfo,
@@ -73,6 +76,9 @@ type Sessions = Arc<Mutex<HashMap<String, Handle>>>;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+
+/// 显式 `Shutdown` 已受理：自检不再重新登记端口文件（否则会和关闭流程抢文件）。
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 fn new_session_id() -> String {
     format!("s{}", NEXT_ID.fetch_add(1, Ordering::Relaxed))
@@ -202,6 +208,7 @@ pub async fn run(
         port: listener.local_addr().expect("daemon listener addr").port(),
         token: token.clone(),
     };
+    spawn_ownership_watchdog(own_addr.clone());
     loop {
         let Ok((sock, _)) = listener.accept().await else {
             continue;
@@ -217,6 +224,56 @@ pub async fn run(
             }
         });
     }
+}
+
+/// 身份自检：端口文件不再是自己的 → 已被取代，立即退出（不 flush 工作区、
+/// 不删别人的端口文件）；端口文件被误删 → 重新登记（本进程仍持有身份锁，
+/// 无需退出，更不能由客户端另起一个 daemon）。
+///
+/// 取代与误删都不该发生（身份锁 + `port_is_dead` 已经拦在前面），这里是
+/// 纵深防御：一旦出现，不允许两个 daemon 长期并存、互踩 `workspace.json`。
+fn spawn_ownership_watchdog(own: DaemonAddr) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+        let mut warned_unparsable = false;
+        loop {
+            ticker.tick().await;
+            if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            match read_daemon_addr() {
+                Some(current) if current == own => {}
+                Some(other) => {
+                    log::warn!(
+                        "daemon superseded by port {} (own port {}); exiting",
+                        other.port,
+                        own.port
+                    );
+                    std::process::exit(0);
+                }
+                None if daemon_port_file_path().exists() => {
+                    // 文件在但解析不了：不能当“被误删”去重新登记（`create_new`
+                    // 必失败，只会每 2s 刷一条 warn），只报一次留给人工处理。
+                    if !warned_unparsable {
+                        warned_unparsable = true;
+                        log::error!(
+                            "daemon port file {} exists but is unparsable; not re-registering",
+                            daemon_port_file_path().display()
+                        );
+                    }
+                }
+                None => match write_daemon_addr(own.port, &own.token) {
+                    Ok(()) => log::warn!(
+                        "daemon port file was removed; re-registered on port {}",
+                        own.port
+                    ),
+                    Err(error) => {
+                        log::warn!("daemon port file missing and re-register failed: {error}")
+                    }
+                },
+            }
+        }
+    });
 }
 
 /// 运行时副作用：actor 不碰 PTY，spawn/close/resize 都在这里执行。
@@ -717,6 +774,7 @@ async fn handle_shutdown(runtime: &WorkspaceRuntime, own: &DaemonAddr) {
     // 显式停止：flush 工作区、投递关闭效果；只删仍属于自己的端口文件
     // （flush 窗口内新 daemon 若已认领，文件已是新主人的，直接退出）。
     log::info!("shutdown requested, exiting");
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
     let (reply, wait) = oneshot::channel();
     let _ = runtime.commands.send(WorkspaceCommand::Shutdown { reply });
     let _ = tokio::time::timeout(std::time::Duration::from_secs(6), wait).await;
