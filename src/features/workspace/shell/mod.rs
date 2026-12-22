@@ -328,6 +328,8 @@ pub struct AppShell {
     _activation_subscription: Option<Subscription>,
     /// 聚焦刷新的上次发送时刻：2s 内重复聚焦合并，消除 `is_dir` stat 风暴。
     last_availability_refresh: Option<std::time::Instant>,
+    /// 聚焦触发 git status 刷新的上次时刻：复用 2s 合并窗口，避免来回切换 fork 风暴。
+    last_git_status_activation_refresh: Option<std::time::Instant>,
     /// 空状态「显示全部」展开位；只影响最近项目列表的渲染上限。
     pub(crate) empty_state_show_all: bool,
     /// 连接重试即时唤醒位：重连等待轮询此位，置位即跳出 2s 等待立刻再连。
@@ -422,6 +424,7 @@ impl AppShell {
                 workspace_ready: false,
                 _activation_subscription: None,
                 last_availability_refresh: None,
+                last_git_status_activation_refresh: None,
                 empty_state_show_all: false,
                 workspace_retry_requested: Rc::new(Cell::new(false)),
                 remote_mode: crossh_session::configured_is_remote(),
@@ -1175,6 +1178,17 @@ impl AppShell {
         self.send_workspace_op(WorkspaceOp::RefreshAvailability, cx);
     }
 
+    /// 聚焦触发 git status 刷新：复用 `should_refresh_availability` 的 2s 合并窗口，
+    /// 避免来回切换窗口频繁 fork `git status`；刷新走 `refresh_all_panes` 的 cwd 去重与在途合并。
+    fn maybe_refresh_git_status_on_activation(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        if !should_refresh_availability(self.last_git_status_activation_refresh, now) {
+            return;
+        }
+        self.last_git_status_activation_refresh = Some(now);
+        self.refresh_all_panes(false, cx);
+    }
+
     pub(crate) fn send_workspace_op(&mut self, op: WorkspaceOp, cx: &mut Context<Self>) {
         if !self.workspace.is_connected() {
             self.show_toast(
@@ -1295,6 +1309,7 @@ pub fn open_main_window_with(
             let activation = shell.update(cx, |_shell, cx| {
                 cx.observe_window_activation(window, move |shell, _window, cx| {
                     shell.maybe_refresh_availability(cx);
+                    shell.maybe_refresh_git_status_on_activation(cx);
                 })
             });
             shell.update(cx, |shell, _| {
