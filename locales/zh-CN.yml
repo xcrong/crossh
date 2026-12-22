@@ -56,7 +56,28 @@ settings:
   title: 设置
   general: 通用
   terminal: 终端
+  remote: 远端
   about: 关于
+  remote_host_title: 本机 daemon 的局域网监听
+  remote_host_hint: "开启后局域网设备可用配对串接入本机 daemon，配对即授予本机命令执行权限。"
+  remote_lan_enable: 允许局域网连接
+  remote_lan_on: 监听中 — 可复制配对串给其他设备
+  remote_lan_off: 未开启 — 仅本机回环可连接
+  remote_lan_pending: 正在应用…
+  remote_lan_timeout: daemon 未响应，请稍后重试
+  remote_copy_pairing: 复制配对串
+  remote_pairing_copied: 配对串已复制到剪贴板
+  remote_client_title: 连接其他设备的 daemon
+  remote_hint: "在 daemon 所在设备的「设置 → 远端」开启局域网并复制配对串，再在本设备从剪贴板导入（等价 CLI：`crossh daemon remote on`）。配对即授予该设备的命令执行权限。"
+  remote_paste: 从剪贴板导入配对串
+  remote_use_local: 使用本机 daemon
+  remote_use: 使用
+  remote_remove: 移除
+  remote_active: 当前
+  remote_imported: 已导入远端配对
+  remote_clipboard_empty: 剪贴板中没有配对串
+  remote_invalid_pairing: 配对串无效
+  remote_saved: 已更新远端绑定
   about_description: 本地优先的终端工作环境，以项目组织多会话本地终端，Git 与笔记为可插拔面板。
   about_version: 版本
   about_version_description: 当前设备上安装的应用版本。
@@ -528,6 +549,7 @@ workspace:
   connecting: 正在连接工作区…
   connection_failed: "工作区连接失败：%{error}"
   connection_connected: 工作区已连接
+  remote_connected: 已连接远端 daemon
   connection_closed: 工作区连接已关闭
   retry_now: 立即重试
   reconnecting: 工作区连接已断开，正在重连…

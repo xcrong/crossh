@@ -341,7 +341,8 @@ impl AppShell {
     }
 
     pub(crate) fn open_project_root(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
-        let Some(root) = super::normalize_local_cwd(root) else {
+        // 远端模式：路径存在性由远端 daemon 判定，当前设备可能根本没有该目录。
+        let Some(root) = workspace_root_for_open(root, self.remote_mode) else {
             self.show_toast(
                 ToastNotice::new(
                     crossh_core::i18n::text("workspace.path_missing"),
@@ -352,6 +353,35 @@ impl AppShell {
             return;
         };
         self.send_workspace_op(WorkspaceOp::OpenProject { root }, cx);
+    }
+
+    /// 切换本地/远端目标后重建连接与 pane 视图（旧 DaemonLink 不能跨 daemon 复用）。
+    pub(crate) fn switch_remote_target(&mut self, cx: &mut Context<Self>) {
+        self.remote_mode = crossh_session::configured_is_remote();
+        // Scratch 终端持常驻 DaemonLink：必须关闭实体而不是仅隐藏，否则会留在新旧 daemon 间串连。
+        self.close_scratch_for_shutdown(cx);
+        self.system_monitor.visible = false;
+        self.hide_link_preview(cx);
+        self.workspace_connection = None;
+        self.workspace.pane_views.clear();
+        self.workspace.pane_sessions.clear();
+        self.workspace.pane_subscriptions.clear();
+        self.workspace.compose.clear();
+        self.workspace.git_status.clear();
+        self.workspace.git_refresh.clear();
+        self.workspace.default_command_runs.clear();
+        self.workspace.program_last.clear();
+        self.workspace.program_throttle.clear();
+        self.workspace.snapshot = crossh_session::workspace::WorkspaceSnapshot {
+            revision: 0,
+            active_project: None,
+            projects: Vec::new(),
+            storage_error: None,
+        };
+        self.workspace_ready = false;
+        self._workspace_connection_task.take();
+        self.start_workspace_connection(cx);
+        cx.notify();
     }
 
     pub(crate) fn focus_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
@@ -455,5 +485,37 @@ impl AppShell {
         if empty {
             self.create_tab(Some(project_id), cx);
         }
+    }
+}
+
+/// 远端模式跳过本机 `is_dir` 检查，直接把路径交给远端 daemon 判定。
+fn workspace_root_for_open(
+    root: std::path::PathBuf,
+    remote_mode: bool,
+) -> Option<std::path::PathBuf> {
+    if remote_mode {
+        return Some(root);
+    }
+    super::normalize_local_cwd(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_root_skips_local_dir_check_but_local_rejects_missing() {
+        let missing =
+            std::env::temp_dir().join(format!("crossh-remote-root-absent-{}", std::process::id()));
+        assert_eq!(
+            workspace_root_for_open(missing.clone(), true),
+            Some(missing.clone())
+        );
+        assert_eq!(workspace_root_for_open(missing, false), None);
+        let existing = std::env::temp_dir();
+        assert_eq!(
+            workspace_root_for_open(existing.clone(), false),
+            Some(dunce::canonicalize(existing).unwrap())
+        );
     }
 }

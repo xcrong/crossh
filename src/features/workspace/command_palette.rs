@@ -83,23 +83,37 @@ pub(crate) struct CommandPaletteState {
     /// 输入框横向滚动（ModalField）。列表纵向滚动独立，避免两者互相抢位。
     pub scroll: ScrollHandle,
     pub list_scroll: ScrollHandle,
+    /// 远端模式下过滤本机专用工具命令。
+    pub remote_mode: bool,
 }
 
 impl CommandPaletteState {
-    pub(crate) fn new(focus: FocusHandle) -> Self {
+    pub(crate) fn new(focus: FocusHandle, remote_mode: bool) -> Self {
         Self {
             query: TextEditingState::new(String::new()),
             focus,
             selected: 0,
             scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
+            remote_mode,
         }
     }
 
     /// 当前过滤后的命令列表：空查询保持声明顺序；非空按匹配得分降序稳定排序。
     pub(crate) fn filtered(&self) -> Vec<PaletteCommand> {
         let query = self.query.value.trim().to_lowercase();
-        let all = palette_commands();
+        let all: Vec<PaletteCommand> = palette_commands()
+            .into_iter()
+            .filter(|cmd| {
+                !self.remote_mode
+                    || !matches!(
+                        cmd.kind,
+                        PaletteCommandKind::OpenInEditor
+                            | PaletteCommandKind::OpenGitViewer
+                            | PaletteCommandKind::OpenNotes
+                    )
+            })
+            .collect();
         if query.is_empty() {
             return all;
         }
@@ -404,7 +418,7 @@ impl AppShell {
             self.cancel_default_command(cx);
         }
         let focus = cx.focus_handle();
-        let state = CommandPaletteState::new(focus.clone());
+        let state = CommandPaletteState::new(focus.clone(), self.remote_mode);
         self.command_palette = Some(state);
         window.focus(&focus, cx);
         cx.notify();
@@ -472,6 +486,9 @@ impl AppShell {
                 self.open_focused_project_git_viewer();
             }
             PaletteCommandKind::OpenNotes => {
+                if self.remote_mode {
+                    return;
+                }
                 if let Err(error) = crossh_core::note_launcher::spawn_note_process() {
                     log::warn!("spawn note failed: {error}");
                 }
@@ -497,10 +514,16 @@ impl AppShell {
         .map(|project| project.root.clone()) else {
             return;
         };
+        if self.remote_mode {
+            return;
+        }
         self.open_project_in_editor(&directory, cx);
     }
     /// 在聚焦 pane 的 cwd 打开 Git Viewer；无聚焦 pane 时空操作（复用状态栏 Git 按钮逻辑）。
     fn open_focused_project_git_viewer(&mut self) {
+        if self.remote_mode {
+            return;
+        }
         let Some(pane_id) = self.workspace.focused_pane() else {
             return;
         };

@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Mutex, oneshot, watch};
+
+use crate::remote::{self, DaemonStream};
 
 use crate::handshake::{
     ErrorPayload, HandshakeOk, HandshakeRequest, PROTOCOL_VERSION, capabilities,
@@ -34,7 +34,11 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// 拉起后等端口文件出现的最长等待。
 const SPAWN_WAIT: Duration = Duration::from_secs(10);
 
-async fn read_frame(reader: &mut OwnedReadHalf) -> io::Result<(MessageKind, Vec<u8>)> {
+/// 统一传输的读写半端：明文回环与 TLS 远端共用同一套帧协议。
+pub type DaemonReader = tokio::io::ReadHalf<DaemonStream>;
+pub type DaemonWriter = tokio::io::WriteHalf<DaemonStream>;
+
+async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<(MessageKind, Vec<u8>)> {
     // 未知帧循环跳过：新 daemon 的 `Size=22` 等旧端不认得，老读路径不断连。
     loop {
         let mut head = [0u8; 5];
@@ -60,8 +64,8 @@ async fn read_frame(reader: &mut OwnedReadHalf) -> io::Result<(MessageKind, Vec<
     }
 }
 
-async fn send_frame(
-    writer: &mut OwnedWriteHalf,
+async fn send_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     kind: MessageKind,
     payload: &[u8],
 ) -> io::Result<()> {
@@ -177,13 +181,13 @@ async fn probe_version(
     version: u32,
     capabilities: Vec<String>,
 ) -> Result<HandshakeOk, ProbeError> {
-    let sock = match tokio::time::timeout(
+    let stream = match tokio::time::timeout(
         Duration::from_millis(500),
-        TcpStream::connect(("127.0.0.1", addr.port)),
+        remote::connect_stream(addr),
     )
     .await
     {
-        Ok(Ok(sock)) => sock,
+        Ok(Ok(stream)) => stream,
         Ok(Err(error)) if port_is_dead(&error) => return Err(ProbeError::Refused(error)),
         Ok(Err(error)) => return Err(ProbeError::Unreachable(error)),
         Err(_) => {
@@ -193,7 +197,7 @@ async fn probe_version(
             )));
         }
     };
-    let (mut r, mut w) = sock.into_split();
+    let (mut r, mut w) = tokio::io::split(stream);
     let hello = HandshakeRequest {
         version,
         capabilities,
@@ -354,10 +358,23 @@ pub async fn ensure_daemon() -> io::Result<DaemonAddr> {
     }
 }
 
+/// 当前配置的连接目标：选定远端时直连（不碰本机 daemon），否则按需拉起本机 daemon。
+pub async fn connect_configured() -> io::Result<DaemonAddr> {
+    if let Some(addr) = remote::configured_addr() {
+        return Ok(addr);
+    }
+    ensure_daemon().await
+}
+
+/// 当前是否处于远端模式（GUI 用它隔离本地路径与本地附属能力）。
+pub fn configured_is_remote() -> bool {
+    remote::is_remote_mode()
+}
+
 /// 已握手的连接（GUI/CLI 共用）。
 pub struct Client {
-    reader: OwnedReadHalf,
-    writer: OwnedWriteHalf,
+    reader: DaemonReader,
+    writer: DaemonWriter,
     pub client_id: u64,
     /// 握手协商出的生效能力交集（`reattach-nudge-v1` 有无决定回放形态）。
     capabilities: Vec<String>,
@@ -371,13 +388,13 @@ impl Client {
             .any(|c| c == capabilities::REATTACH_NUDGE_V1)
     }
     pub async fn connect() -> io::Result<Self> {
-        let addr = ensure_daemon().await?;
+        let addr = connect_configured().await?;
         Self::connect_to(&addr).await
     }
 
     pub async fn connect_to(addr: &DaemonAddr) -> io::Result<Self> {
-        let sock = TcpStream::connect(("127.0.0.1", addr.port)).await?;
-        let (mut reader, mut writer) = sock.into_split();
+        let stream = remote::connect_stream(addr).await?;
+        let (mut reader, mut writer) = tokio::io::split(stream);
         let hello = HandshakeRequest {
             version: PROTOCOL_VERSION,
             capabilities: client_capabilities(),
@@ -626,7 +643,7 @@ pub enum ServerEvent {
     Exited(ExitedNotice),
 }
 
-async fn read_timeout(reader: &mut OwnedReadHalf) -> io::Result<(MessageKind, Vec<u8>)> {
+async fn read_timeout<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<(MessageKind, Vec<u8>)> {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(reader))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "daemon response timeout"))?
@@ -777,8 +794,8 @@ fn stop_io_error(error: io::Error) -> io::Error {
 
 /// 用指定协议版本握手并发送 `Shutdown`，等到端口不可连接。
 async fn shutdown_daemon(addr: &DaemonAddr, version: u32) -> io::Result<()> {
-    let sock = TcpStream::connect(("127.0.0.1", addr.port)).await?;
-    let (mut r, mut w) = sock.into_split();
+    let stream = remote::connect_stream(addr).await?;
+    let (mut r, mut w) = tokio::io::split(stream);
     let hello = HandshakeRequest {
         version,
         capabilities: if version == PROTOCOL_VERSION {
@@ -797,7 +814,10 @@ async fn shutdown_daemon(addr: &DaemonAddr, version: u32) -> io::Result<()> {
     // 等端口消失或连不上（服务端删文件后退出）。
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        if TcpStream::connect(("127.0.0.1", addr.port)).await.is_err() {
+        if tokio::net::TcpStream::connect(addr.socket_addr()?)
+            .await
+            .is_err()
+        {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -812,7 +832,7 @@ async fn shutdown_daemon(addr: &DaemonAddr, version: u32) -> io::Result<()> {
 ///
 /// GUI 用它做主连接；每个终端的 `DaemonLink` 仍是独立连接。
 pub struct WorkspaceConnection {
-    writer: Arc<Mutex<OwnedWriteHalf>>,
+    writer: Arc<Mutex<DaemonWriter>>,
     pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<WorkspaceMutateReply>>>>,
     snapshots: watch::Receiver<Arc<WorkspaceSnapshot>>,
     next_id: AtomicU64,
@@ -820,13 +840,13 @@ pub struct WorkspaceConnection {
 
 impl WorkspaceConnection {
     pub async fn connect() -> io::Result<Self> {
-        let addr = ensure_daemon().await?;
+        let addr = connect_configured().await?;
         Self::connect_to(addr).await
     }
 
     pub async fn connect_to(addr: DaemonAddr) -> io::Result<Self> {
-        let sock = TcpStream::connect(("127.0.0.1", addr.port)).await?;
-        let (mut reader, mut writer) = sock.into_split();
+        let stream = remote::connect_stream(&addr).await?;
+        let (mut reader, mut writer) = tokio::io::split(stream);
         let hello = HandshakeRequest {
             version: PROTOCOL_VERSION,
             capabilities: client_capabilities(),
@@ -919,7 +939,7 @@ impl WorkspaceConnection {
         }
         let send = async {
             let mut writer = self.writer.lock().await;
-            send_frame(&mut writer, MessageKind::WorkspaceMutate, &json(&request)).await
+            send_frame(&mut *writer, MessageKind::WorkspaceMutate, &json(&request)).await
         };
         if let Err(error) = send.await {
             if let Ok(mut pending) = self.pending.lock() {
@@ -1014,10 +1034,7 @@ mod tests {
             }
         });
 
-        let addr = DaemonAddr {
-            port,
-            token: "tok".to_string(),
-        };
+        let addr = DaemonAddr::local(port, "tok");
         let error = stop_incompatible_daemon(&addr, Some(PROTOCOL_VERSION.saturating_sub(1)))
             .await
             .unwrap_err();
@@ -1090,12 +1107,9 @@ mod tests {
             encode_frame(MessageKind::ReplayEnd, &json(&end)).unwrap(),
         ];
         let server = tokio::spawn(fake_attach_once(listener, frames));
-        let mut client = Client::connect_to(&DaemonAddr {
-            port,
-            token: "tok".to_string(),
-        })
-        .await
-        .unwrap();
+        let mut client = Client::connect_to(&DaemonAddr::local(port, "tok"))
+            .await
+            .unwrap();
         let attached = client.attach("s1").await.unwrap();
         assert_eq!(attached.replay, b"hello");
         server.await.unwrap();
@@ -1114,12 +1128,9 @@ mod tests {
             encode_frame(MessageKind::ReplayEnd, &json(&end)).unwrap(),
         ];
         let server = tokio::spawn(fake_attach_once(listener, frames));
-        let mut client = Client::connect_to(&DaemonAddr {
-            port,
-            token: "tok".to_string(),
-        })
-        .await
-        .unwrap();
+        let mut client = Client::connect_to(&DaemonAddr::local(port, "tok"))
+            .await
+            .unwrap();
         let attached = client.attach("s1").await.unwrap();
         assert_eq!(attached.replay, b"hello");
         server.await.unwrap();

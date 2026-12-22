@@ -3,8 +3,9 @@
 //! 所有 daemon 会话调用共用一个 current-thread 运行时（一次性短进程），
 //! 各分支经 [`block_on`] 收敛，不再各自重复 `session_runtime` 样板。
 
-use super::cli::DaemonAction;
+use super::cli::{DaemonAction, RemoteAction};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// 会话类 CLI 的 tokio 执行器（一次性短进程，current-thread 即可）。
 static SESSION_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -120,7 +121,7 @@ fn run_open_command(root: std::path::PathBuf) -> Result<(), String> {
     use crossh_session::workspace::{MutateOutcome, WorkspaceOp};
 
     block_on(async move {
-        let addr = crossh_session::ensure_daemon()
+        let addr = crossh_session::connect_configured()
             .await
             .map_err(|error| error.to_string())?;
         let mut client = crossh_session::Client::connect_to(&addr)
@@ -150,6 +151,202 @@ pub(crate) fn run_daemon_command(action: DaemonAction) -> i32 {
         DaemonAction::Status => block_on(daemon_status()),
         DaemonAction::Start => block_on(daemon_start()),
         DaemonAction::Stop => block_on(daemon_stop_cmd()),
+        DaemonAction::RemoteOn { port, host } => block_on(remote_on(port, host)),
+        DaemonAction::RemoteOff => block_on(remote_off()),
+        DaemonAction::RemotePair { host } => remote_pair(host),
+    }
+}
+
+/// 开启局域网监听：凭证落盘后等 daemon 控制器实际绑定端口，再打印配对串。
+async fn remote_on(port: Option<u16>, host: Option<String>) -> i32 {
+    use crossh_session::remote as r;
+    let port = port.unwrap_or(r::DEFAULT_LAN_PORT);
+    if port == 0 {
+        eprintln!("crossh daemon remote on: port must be non-zero");
+        return 2;
+    }
+    if let Err(error) = crossh_session::ensure_daemon().await {
+        eprintln!("crossh daemon remote on: {error}");
+        return 1;
+    }
+    let cred = match r::generate_credentials(port) {
+        Ok(cred) => cred,
+        Err(error) => {
+            eprintln!("crossh daemon remote on: {error}");
+            return 1;
+        }
+    };
+    let fingerprint = match cred.fingerprint() {
+        Ok(f) => f,
+        Err(error) => {
+            eprintln!("crossh daemon remote on: {error}");
+            return 1;
+        }
+    };
+    r::clear_remote_error();
+    if let Err(error) = r::save_daemon_credentials(&cred) {
+        eprintln!("crossh daemon remote on: {error}");
+        return 1;
+    }
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        if let Some(root) = crossh_core::config::config_root() {
+            if let Some(err) = r::load_remote_error_in(&root) {
+                eprintln!("crossh daemon remote on: {err}");
+                return 1;
+            }
+            if r::load_active_lan_in(&root)
+                .is_some_and(|active| active.port == port && active.fingerprint == fingerprint)
+            {
+                let host = host.unwrap_or_else(r::detect_lan_host);
+                match cred.pairing(&host) {
+                    Ok(pair) => println!("{}", pair.format()),
+                    Err(error) => {
+                        eprintln!("crossh daemon remote on: {error}");
+                        return 1;
+                    }
+                }
+                return 0;
+            }
+        }
+        if Instant::now() >= deadline {
+            eprintln!("crossh daemon remote on: daemon did not enable LAN listener");
+            return 1;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+async fn remote_off() -> i32 {
+    use crossh_session::remote as r;
+    if let Err(error) = r::clear_daemon_credentials() {
+        eprintln!("crossh daemon remote off: {error}");
+        return 1;
+    }
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let gone = crossh_core::config::config_root()
+            .map(|root| r::load_active_lan_in(&root).is_none())
+            .unwrap_or(true);
+        if gone {
+            println!("remote disabled");
+            return 0;
+        }
+        if Instant::now() >= deadline {
+            eprintln!("crossh daemon remote off: daemon did not close LAN listener");
+            return 1;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn remote_pair(host: Option<String>) -> i32 {
+    use crossh_session::remote as r;
+    let root = match crossh_core::config::config_root() {
+        Some(root) => root,
+        None => {
+            eprintln!("crossh daemon remote pair: no config root");
+            return 1;
+        }
+    };
+    let Some(cred) = r::load_daemon_credentials_in(&root).filter(|c| c.enabled) else {
+        eprintln!(
+            "crossh daemon remote pair: LAN listening is off (run `crossh daemon remote on`)"
+        );
+        return 1;
+    };
+    let Some(active) = r::load_active_lan_in(&root) else {
+        eprintln!("crossh daemon remote pair: daemon is not listening on LAN");
+        return 1;
+    };
+    let host = host.unwrap_or_else(r::detect_lan_host);
+    match cred.pairing(&host) {
+        Ok(pair) if pair.fingerprint == active.fingerprint => {
+            println!("{}", pair.format());
+            0
+        }
+        Ok(_) => {
+            eprintln!("crossh daemon remote pair: credentials differ from active listener");
+            1
+        }
+        Err(error) => {
+            eprintln!("crossh daemon remote pair: {error}");
+            1
+        }
+    }
+}
+
+pub(crate) fn run_remote_command(action: RemoteAction) -> i32 {
+    use crossh_session::remote::{self, Pairing, RemoteBinding};
+    match action {
+        RemoteAction::Add { name, uri } => {
+            let pairing = match Pairing::parse(&uri) {
+                Ok(pairing) => pairing,
+                Err(error) => {
+                    eprintln!("crossh remote add: {error}");
+                    return 2;
+                }
+            };
+            if name.is_empty() || name.contains(char::is_whitespace) {
+                eprintln!("crossh remote add: name must be non-empty without whitespace");
+                return 2;
+            }
+            let mut cfg = remote::load_config().unwrap_or_default();
+            cfg.add(RemoteBinding::from_pairing(name.clone(), &pairing));
+            if let Err(error) = remote::save_config(&cfg) {
+                eprintln!("crossh remote add: {error}");
+                return 1;
+            }
+            println!("added {name}");
+            0
+        }
+        RemoteAction::List => {
+            let cfg = remote::load_config().unwrap_or_default();
+            for binding in &cfg.remotes {
+                let mark = if cfg.active.as_deref() == Some(binding.name.as_str()) {
+                    "*"
+                } else {
+                    " "
+                };
+                println!(
+                    "{mark} {:<16} {}:{} {}",
+                    binding.name, binding.host, binding.port, binding.fingerprint
+                );
+            }
+            0
+        }
+        RemoteAction::Remove(name) => {
+            let mut cfg = remote::load_config().unwrap_or_default();
+            if !cfg.remove(&name) {
+                eprintln!("crossh remote remove: unknown remote {name}");
+                return 1;
+            }
+            if let Err(error) = remote::save_config(&cfg) {
+                eprintln!("crossh remote remove: {error}");
+                return 1;
+            }
+            println!("removed {name}");
+            0
+        }
+        RemoteAction::Use(name) => {
+            let mut cfg = remote::load_config().unwrap_or_default();
+            cfg.active = match name.as_deref() {
+                None | Some("local") => None,
+                Some(name) => {
+                    if !cfg.remotes.iter().any(|r| r.name == name) {
+                        eprintln!("crossh remote use: unknown remote {name}");
+                        return 1;
+                    }
+                    Some(name.to_string())
+                }
+            };
+            if let Err(error) = remote::save_config(&cfg) {
+                eprintln!("crossh remote use: {error}");
+                return 1;
+            }
+            println!("using {}", cfg.active.as_deref().unwrap_or("local daemon"));
+            0
+        }
     }
 }
 
@@ -263,7 +460,14 @@ async fn daemon_stop_cmd() -> i32 {
 pub(crate) fn run_ls_command() -> i32 {
     // ponytail: 连接与列表收敛在单次 block_on 内，原先占两次。
     block_on(async {
-        let mut client = match crossh_session::Client::connect().await {
+        let addr = match crossh_session::connect_configured().await {
+            Ok(addr) => addr,
+            Err(error) => {
+                eprintln!("crossh ls: {error}");
+                return 1;
+            }
+        };
+        let mut client = match crossh_session::Client::connect_to(&addr).await {
             Ok(client) => client,
             Err(error) => {
                 eprintln!("crossh ls: {error}");

@@ -103,7 +103,7 @@ pub fn verify_handshake(
             got: req.version,
         });
     }
-    if req.token != expected_token {
+    if !crate::remote::constant_time_eq(req.token.as_bytes(), expected_token.as_bytes()) {
         return Err(HandshakeError::Unauthorized);
     }
     let server = normalize_capabilities(server_capabilities);

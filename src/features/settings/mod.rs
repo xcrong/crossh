@@ -1,6 +1,7 @@
 //! User settings feature.
 
 pub(crate) mod persistence;
+pub(crate) mod remote;
 pub(crate) mod window;
 
 pub(crate) use persistence::{SettingsSnapshot, load, save};

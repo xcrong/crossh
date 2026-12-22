@@ -56,7 +56,28 @@ settings:
   title: Settings
   general: General
   terminal: Terminal
+  remote: Remote
   about: About
+  remote_host_title: LAN listener on this device
+  remote_host_hint: "Allow LAN peers to pair with this device's daemon. Pairing grants shell access to this machine."
+  remote_lan_enable: Allow LAN connections
+  remote_lan_on: Listening — copy the pairing URI to another device
+  remote_lan_off: Off — loopback only
+  remote_lan_pending: Applying…
+  remote_lan_timeout: Daemon did not respond; retry
+  remote_copy_pairing: Copy pairing URI
+  remote_pairing_copied: Pairing URI copied to clipboard
+  remote_client_title: Connect to another device's daemon
+  remote_hint: "On the daemon device enable LAN in Settings → Remote and copy the pairing URI, then import it here from your clipboard (CLI equivalent: `crossh daemon remote on`). Pairing grants shell access to that device."
+  remote_paste: Import pairing from clipboard
+  remote_use_local: Use local daemon
+  remote_use: Use
+  remote_remove: Remove
+  remote_active: Active
+  remote_imported: Remote pairing imported
+  remote_clipboard_empty: Clipboard has no pairing URI
+  remote_invalid_pairing: Invalid pairing URI
+  remote_saved: Remote bindings updated
   about_description: Local-first terminal workspace — project-oriented local sessions; Git and Notes as pluggable panes.
   about_version: Version
   about_version_description: The version currently installed on this device.
@@ -528,6 +549,7 @@ workspace:
   connecting: Connecting to workspace…
   connection_failed: "Workspace connection failed: %{error}"
   connection_connected: Workspace connected
+  remote_connected: Connected to remote daemon
   connection_closed: Workspace connection closed
   retry_now: Retry now
   reconnecting: Workspace disconnected; reconnecting…

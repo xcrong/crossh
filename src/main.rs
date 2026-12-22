@@ -60,6 +60,9 @@ fn main() {
         app::cli::CliCommand::Daemon(action) => {
             std::process::exit(app::session::run_daemon_command(action))
         }
+        app::cli::CliCommand::Remote(action) => {
+            std::process::exit(app::session::run_remote_command(action))
+        }
         app::cli::CliCommand::Ls => std::process::exit(app::session::run_ls_command()),
         app::cli::CliCommand::Run(argv) => {
             if argv.is_empty() {

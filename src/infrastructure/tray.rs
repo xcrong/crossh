@@ -276,7 +276,8 @@ impl State {
     /// 只连不建：无端口文件 = 未运行，不触发拉起；探不通单独归类。
     /// 跑在 background 线程，可阻塞。
     fn snapshot() -> Snapshot {
-        let Some(addr) = read_daemon_addr() else {
+        let addr = crossh_session::remote::configured_addr().or_else(read_daemon_addr);
+        let Some(addr) = addr else {
             return Snapshot::Stopped;
         };
         crate::app::bootstrap::runtime().block_on(async {
@@ -341,6 +342,10 @@ impl State {
                 self.stop.set_enabled(true);
             }
         }
+        // 远端模式下只能停本机 daemon，不能停对端；禁用该项避免误导。
+        if crossh_session::remote::configured_addr().is_some() {
+            self.stop.set_enabled(false);
+        }
     }
 
     fn on_event(&mut self, event: TrayEvent, cx: &gpui::AsyncApp) {
@@ -359,7 +364,8 @@ impl State {
                 // `daemon stop` 含 10s 等待确认：阻塞段扔 background主线程不卡；
                 // quit 挂前台任务（AsyncApp 非 Send进不了 background）。
                 let stopping = cx.background_executor().spawn(async move {
-                    if read_daemon_addr().is_some()
+                    if crossh_session::remote::configured_addr().is_none()
+                        && read_daemon_addr().is_some()
                         && let Err(error) =
                             crate::app::bootstrap::runtime().block_on(crossh_session::daemon_stop())
                     {

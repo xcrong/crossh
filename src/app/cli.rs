@@ -16,6 +16,23 @@ pub(crate) enum DaemonAction {
     Status,
     Start,
     Stop,
+    RemoteOn {
+        port: Option<u16>,
+        host: Option<String>,
+    },
+    RemoteOff,
+    RemotePair {
+        host: Option<String>,
+    },
+}
+
+/// 客户端远端绑定管理动作。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RemoteAction {
+    Add { name: String, uri: String },
+    List,
+    Remove(String),
+    Use(Option<String>),
 }
 
 /// 顶层 CLI 分发结果，由 `main` 负责副作用（打印、退出、启动窗口）。
@@ -26,8 +43,10 @@ pub(crate) enum CliCommand {
     Git(Result<GitCliCommand, String>),
     Note(Result<NoteCliCommand, String>),
     Unknown(String),
-    /// 会话属主管理：`daemon [status|start|stop]`（缺省 `status`）。
+    /// 会话属主管理：`daemon [status|start|stop|remote ...]`（缺省 `status`）。
     Daemon(DaemonAction),
+    /// 客户端远端绑定管理：`remote [add|list|remove|use]`。
+    Remote(RemoteAction),
     /// 列出 daemon 上的会话（含输入权角色）。
     Ls,
     /// 在新会话中运行一次性命令，转发输出并原样返回退出码。
@@ -64,8 +83,10 @@ pub(crate) fn parse_cli(
             None | Some("status") => CliCommand::Daemon(DaemonAction::Status),
             Some("start") => CliCommand::Daemon(DaemonAction::Start),
             Some("stop") => CliCommand::Daemon(DaemonAction::Stop),
+            Some("remote") => parse_daemon_remote(args),
             Some(other) => CliCommand::Unknown(other.to_string()),
         },
+        Some("remote") => parse_remote(args),
         Some("ls") => match args.next() {
             None => CliCommand::Ls,
             Some(extra) => CliCommand::Unknown(extra),
@@ -94,10 +115,72 @@ pub(crate) fn parse_cli(
     }
 }
 
+fn parse_daemon_remote(mut args: impl Iterator<Item = String>) -> CliCommand {
+    match args.next().as_deref() {
+        Some("on") => {
+            let mut port = None;
+            let mut host = None;
+            let rest: Vec<String> = args.collect();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--port" if i + 1 < rest.len() => match rest[i + 1].parse() {
+                        Ok(value) => {
+                            port = Some(value);
+                            i += 2;
+                        }
+                        Err(_) => return CliCommand::Unknown(rest[i + 1].clone()),
+                    },
+                    "--host" if i + 1 < rest.len() => {
+                        host = Some(rest[i + 1].clone());
+                        i += 2;
+                    }
+                    _ => return CliCommand::Unknown(rest[i].clone()),
+                }
+            }
+            CliCommand::Daemon(DaemonAction::RemoteOn { port, host })
+        }
+        Some("off") if args.next().is_none() => CliCommand::Daemon(DaemonAction::RemoteOff),
+        Some("pair") => {
+            let rest: Vec<String> = args.collect();
+            let host = match rest.as_slice() {
+                [] => None,
+                [flag, value] if flag == "--host" => Some(value.clone()),
+                [other] => return CliCommand::Unknown(other.clone()),
+                _ => return CliCommand::Unknown("pair".to_string()),
+            };
+            CliCommand::Daemon(DaemonAction::RemotePair { host })
+        }
+        Some(other) => CliCommand::Unknown(other.to_string()),
+        None => CliCommand::Unknown("remote".to_string()),
+    }
+}
+
+fn parse_remote(mut args: impl Iterator<Item = String>) -> CliCommand {
+    match args.next().as_deref() {
+        Some("add") => match (args.next(), args.next(), args.next()) {
+            (Some(name), Some(uri), None) => CliCommand::Remote(RemoteAction::Add { name, uri }),
+            _ => CliCommand::Unknown("add".to_string()),
+        },
+        Some("list") if args.next().is_none() => CliCommand::Remote(RemoteAction::List),
+        Some("remove") => match (args.next(), args.next()) {
+            (Some(name), None) => CliCommand::Remote(RemoteAction::Remove(name)),
+            _ => CliCommand::Unknown("remove".to_string()),
+        },
+        Some("use") => match (args.next(), args.next()) {
+            (Some(name), None) => CliCommand::Remote(RemoteAction::Use(Some(name))),
+            (None, None) => CliCommand::Remote(RemoteAction::Use(None)),
+            _ => CliCommand::Unknown("use".to_string()),
+        },
+        Some(other) => CliCommand::Unknown(other.to_string()),
+        None => CliCommand::Unknown("remote".to_string()),
+    }
+}
+
 /// 返回与 `print_help` 打印内容一致的帮助文本，便于测试与复用。
 pub(crate) fn help_text() -> String {
     format!(
-        "Crossh {} — Local-first terminal workspace (GPUI)\n\nUsage: crossh [COMMAND]\n       crossh open <path>\n\nLocal-first terminal workspace — manage projects, terminals and notes locally.\n\nCommands:\n  open        Open a project through the daemon, then focus or start the GUI.\n              Directories named like subcommands need no escaping: crossh open git\n  git         Open the Git Viewer for a directory\n  note        Open the Note Viewer\n  daemon      Manage the session daemon (status|start|stop; stop keeps the layout)\n  ls          List daemon sessions (columns: ID ROLE ALIVE PROGRAM PROJECT TAB PANE CWD)\n  run         Run a command in a new session, stream output, return its exit code\n  capture     Print a session's replay buffer (capture <id>)\n  help        Print help\n\nOptions:\n  -h, --help     Print help\n  -V, --version  Print version",
+        "Crossh {} — Local-first terminal workspace (GPUI)\n\nUsage: crossh [COMMAND]\n       crossh open <path>\n\nLocal-first terminal workspace — manage projects, terminals and notes locally.\n\nCommands:\n  open        Open a project through the daemon, then focus or start the GUI.\n              Directories named like subcommands need no escaping: crossh open git\n  git         Open the Git Viewer for a directory\n  note        Open the Note Viewer\n  daemon      Manage the session daemon (status|start|stop|remote on|off|pair; stop keeps the layout)\n  remote      Manage paired remote daemons (add <name> <pairing-uri>|list|remove <name>|use <name|local>)\n  ls          List daemon sessions (columns: ID ROLE ALIVE PROGRAM PROJECT TAB PANE CWD)\n  run         Run a command in a new session, stream output, return its exit code\n  capture     Print a session's replay buffer (capture <id>)\n  help        Print help\n\nOptions:\n  -h, --help     Print help\n  -V, --version  Print version",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -323,6 +406,70 @@ mod tests {
             cwd_ok("/repo"),
         );
         assert_eq!(command, CliCommand::Unknown("--unknown".to_string()));
+    }
+
+    #[test]
+    fn remote_and_daemon_remote_commands_parse() {
+        use super::{DaemonAction, RemoteAction};
+        let cases: Vec<(Vec<&str>, CliCommand)> = vec![
+            (
+                vec!["daemon", "remote", "on"],
+                CliCommand::Daemon(DaemonAction::RemoteOn {
+                    port: None,
+                    host: None,
+                }),
+            ),
+            (
+                vec![
+                    "daemon",
+                    "remote",
+                    "on",
+                    "--port",
+                    "42731",
+                    "--host",
+                    "192.168.0.101",
+                ],
+                CliCommand::Daemon(DaemonAction::RemoteOn {
+                    port: Some(42731),
+                    host: Some("192.168.0.101".into()),
+                }),
+            ),
+            (
+                vec!["daemon", "remote", "off"],
+                CliCommand::Daemon(DaemonAction::RemoteOff),
+            ),
+            (
+                vec!["daemon", "remote", "pair"],
+                CliCommand::Daemon(DaemonAction::RemotePair { host: None }),
+            ),
+            (
+                vec!["remote", "add", "mac", "crossh-remote://1.2.3.4:42731#f@t"],
+                CliCommand::Remote(RemoteAction::Add {
+                    name: "mac".into(),
+                    uri: "crossh-remote://1.2.3.4:42731#f@t".into(),
+                }),
+            ),
+            (
+                vec!["remote", "list"],
+                CliCommand::Remote(RemoteAction::List),
+            ),
+            (
+                vec!["remote", "remove", "mac"],
+                CliCommand::Remote(RemoteAction::Remove("mac".into())),
+            ),
+            (
+                vec!["remote", "use"],
+                CliCommand::Remote(RemoteAction::Use(None)),
+            ),
+            (
+                vec!["remote", "use", "mac"],
+                CliCommand::Remote(RemoteAction::Use(Some("mac".into()))),
+            ),
+        ];
+        for (args, want) in cases {
+            let got = parse_cli(args.iter().map(|s| s.to_string()), cwd_ok("/repo"));
+            assert_eq!(got, want, "args: {args:?}");
+        }
     }
 
     #[test]

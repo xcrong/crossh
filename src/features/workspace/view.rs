@@ -533,6 +533,9 @@ fn render_open_in_editor_button(
     shell: &AppShell,
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
+    if shell.remote_mode {
+        return div().into_any_element();
+    }
     let directory = cwd;
     let tooltip = match tooltip_editor_name(shell) {
         Some(name) => {
@@ -731,7 +734,13 @@ fn render_connection_indicator(shell: &AppShell, cx: &mut Context<AppShell>) -> 
     let is_error = matches!(state, ConnectionState::Error(_));
     let tooltip = match state {
         ConnectionState::Connecting => i18n::text("workspace.connecting"),
-        ConnectionState::Connected => i18n::text("workspace.connection_connected"),
+        ConnectionState::Connected => {
+            if shell.remote_mode {
+                i18n::text("workspace.remote_connected")
+            } else {
+                i18n::text("workspace.connection_connected")
+            }
+        }
         ConnectionState::Error(error) => {
             rust_i18n::t!("workspace.connection_failed", error = error.as_str()).to_string()
         }
@@ -752,7 +761,7 @@ fn render_connection_indicator(shell: &AppShell, cx: &mut Context<AppShell>) -> 
 
 /// 右侧开关：连接、scratch、链接预览、系统监控、笔记与更新指示器。
 fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Div {
-    div()
+    let mut right = div()
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -775,41 +784,49 @@ fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Di
                     this.toggle_scratch_terminal(window, cx);
                 }))
                 .into_any_element(),
-        )
-        .children(crate::features::workspace::shell::link_preview::render_status_toggle(shell, cx))
-        .child(status_divider())
-        .child(
-            Button::new("status-system-monitor")
-                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                .variant(ButtonVariant::Ghost)
-                .selected(shell.system_monitor.visible)
-                .icon(icons::icon(icons::IconName::Activity, 14.).text_color(
-                    if shell.system_monitor.visible {
-                        theme::accent()
-                    } else {
-                        theme::muted_text()
-                    },
-                ))
-                .tooltip(i18n::text("tooltip.system_monitor"))
-                .on_click(cx.listener(|this, _ev, _window, cx| {
-                    this.toggle_system_monitor(cx);
-                }))
-                .into_any_element(),
-        )
-        .child(
-            Button::new("status-note")
-                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                .variant(ButtonVariant::Ghost)
-                .icon(icons::icon(icons::IconName::FileText, 14.).text_color(theme::muted_text()))
-                .tooltip(i18n::text("tooltip.note"))
-                .on_click(cx.listener(|_, _ev, _window, _cx| {
-                    if let Err(error) = crossh_core::note_launcher::spawn_note_process() {
-                        log::warn!("spawn note failed: {error}");
-                    }
-                }))
-                .into_any_element(),
-        )
-        .child(render_update_indicator(shell, cx))
+        );
+    if !shell.remote_mode
+        && let Some(toggle) =
+            crate::features::workspace::shell::link_preview::render_status_toggle(shell, cx)
+    {
+        right = right.child(toggle);
+    }
+    right = right.child(status_divider());
+    if !shell.remote_mode {
+        right = right
+            .child(
+                Button::new("status-system-monitor")
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+                    .variant(ButtonVariant::Ghost)
+                    .selected(shell.system_monitor.visible)
+                    .icon(icons::icon(icons::IconName::Activity, 14.).text_color(
+                        if shell.system_monitor.visible {
+                            theme::accent()
+                        } else {
+                            theme::muted_text()
+                        },
+                    ))
+                    .tooltip(i18n::text("tooltip.system_monitor"))
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.toggle_system_monitor(cx);
+                    })),
+            )
+            .child(
+                Button::new("status-note")
+                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+                    .variant(ButtonVariant::Ghost)
+                    .icon(
+                        icons::icon(icons::IconName::FileText, 14.).text_color(theme::muted_text()),
+                    )
+                    .tooltip(i18n::text("tooltip.note"))
+                    .on_click(cx.listener(|_, _ev, _window, _cx| {
+                        if let Err(error) = crossh_core::note_launcher::spawn_note_process() {
+                            log::warn!("spawn note failed: {error}");
+                        }
+                    })),
+            );
+    }
+    right.child(render_update_indicator(shell, cx))
 }
 
 fn render_workspace_split_actions(
@@ -1079,7 +1096,10 @@ fn render_git_status(
                 .text_color(theme::text())
                 .child(SharedString::from(status.branch.clone())),
         )
-        .on_click(cx.listener(move |_this, _ev, _window, _cx| {
+        .on_click(cx.listener(move |this, _ev, _window, _cx| {
+            if this.remote_mode {
+                return;
+            }
             if let Err(error) = crossh_core::git_launcher::spawn_git_process(&click_cwd) {
                 log::error!(
                     "failed to start crossh-git for {}: {error}",

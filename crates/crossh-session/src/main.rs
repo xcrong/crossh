@@ -32,7 +32,7 @@ fn set_locale() {
 }
 
 async fn run() -> std::io::Result<()> {
-    let token = new_token();
+    let token = crossh_session::remote::new_token();
     let store = crossh_session::workspace_store::WorkspaceStore::default_store()
         .ok_or_else(|| std::io::Error::other("no config root"))?;
     // 格式保护必须发生在任何写入与端口发布之前。
@@ -66,6 +66,7 @@ async fn run() -> std::io::Result<()> {
             crossh_session::workspace_store::clear_daemon_error();
             crossh_session::serve::run(
                 tokio::net::TcpListener::from_std(listener).expect("tokio listener"),
+                crossh_session::remote::spawn_lan_controller(),
                 token,
                 workspace,
                 std::sync::Arc::new(store),
@@ -78,35 +79,4 @@ async fn run() -> std::io::Result<()> {
             Ok(())
         }
     }
-}
-
-fn new_token() -> String {
-    // ponytail: 令牌只需同机不可猜；时间+pid+随机数拼 32 hex，不引新依赖。
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let mut h = DefaultHasher::new();
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-        .hash(&mut h);
-    std::process::id().hash(&mut h);
-    // 读一点系统随机性（失败则退化为哈希链）。
-    // `extra` 仅在 unix 上被写入；Windows 下保持不可变，`cfg_attr` 避免 `-D warnings` 误报。
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut extra = [0u8; 8];
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let _ = f.read_exact(&mut extra);
-        }
-    }
-    extra.hash(&mut h);
-    format!(
-        "{:016x}{:016x}",
-        h.finish(),
-        extra.iter().fold(0u64, |a, b| a * 31 + *b as u64)
-    )
 }

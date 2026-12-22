@@ -28,6 +28,7 @@ use crossh_update::UpdateCandidate;
 pub enum SettingsSection {
     General,
     Terminal,
+    Remote,
     Updates,
     About,
 }
@@ -72,11 +73,21 @@ pub struct SettingsWindow {
     compact_layout: bool,
     /// 安装更新确认框是否已打开（防重复弹）。
     update_install_confirmation_open: bool,
+    /// Remote Crossh 面板的绑定列表与操作提示。
+    pub(crate) remote_config: crossh_session::remote::RemoteConfig,
+    pub(crate) remote_notice: Option<String>,
+    /// 本机 daemon 的 LAN 监听图形化控制状态。
+    pub(crate) lan_enabled: bool,
+    pub(crate) lan_port: u16,
+    pub(crate) lan_pairing: Option<String>,
+    pub(crate) lan_error: Option<String>,
+    pub(crate) lan_busy: bool,
 }
 
 impl SettingsWindow {
     fn new(shell: WeakEntity<AppShell>, cx: &mut Context<Self>) -> Self {
         let loaded = settings::load();
+        let lan = crossh_session::remote::lan_ui_state();
         let updates = shell
             .upgrade()
             .map(|shell| shell.read(cx).updates.clone())
@@ -91,6 +102,13 @@ impl SettingsWindow {
             editor_select_open: false,
             compact_layout: false,
             update_install_confirmation_open: false,
+            remote_config: crossh_session::remote::load_config().unwrap_or_default(),
+            remote_notice: None,
+            lan_enabled: lan.enabled,
+            lan_port: lan.port,
+            lan_pairing: lan.pairing,
+            lan_error: lan.error,
+            lan_busy: false,
         }
     }
 
@@ -109,7 +127,7 @@ impl SettingsWindow {
         }
     }
 
-    fn write_to_shell(
+    pub(crate) fn write_to_shell(
         &self,
         cx: &mut Context<Self>,
         update: impl FnOnce(&mut AppShell, &mut Context<AppShell>),
@@ -146,6 +164,14 @@ impl SettingsWindow {
     }
 
     fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        if section == SettingsSection::Remote {
+            self.remote_config = crossh_session::remote::load_config().unwrap_or_default();
+            let lan = crossh_session::remote::lan_ui_state();
+            self.lan_enabled = lan.enabled;
+            self.lan_port = lan.port;
+            self.lan_pairing = lan.pairing;
+            self.lan_error = lan.error;
+        }
         self.section = section;
         self.scroll.set_offset(gpui::Point::new(px(0.), px(0.)));
         cx.notify();
@@ -729,7 +755,7 @@ fn restore_defaults_button(
         .into_any_element()
 }
 
-fn settings_heading(key: &str) -> AnyElement {
+pub(crate) fn settings_heading(key: &str) -> AnyElement {
     div()
         .pb_3()
         .text_lg()

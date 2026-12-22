@@ -440,10 +440,7 @@ mod tests {
     /// “新版会保留会话”——本次更新可能把协议 +1，那时新版会停掉旧 daemon。
     #[test]
     fn ready_daemon_never_promises_surviving_sessions() {
-        let ready = DaemonState::Ready(DaemonAddr {
-            port: 4242,
-            token: "t".to_string(),
-        });
+        let ready = DaemonState::Ready(DaemonAddr::local(4242, "t"));
         assert_eq!(impact_of(&ready), DaemonUpdateImpact::Unknown);
         assert_ne!(impact_of(&ready), DaemonUpdateImpact::NoDaemon);
         // 探不通（端口文件在但没应答）同样不能承诺。

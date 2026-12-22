@@ -15,11 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{
-    TcpListener, TcpStream,
-    tcp::{OwnedReadHalf, OwnedWriteHalf},
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 
 use crate::feed::program_state_name;
@@ -35,6 +32,7 @@ use crate::protocol::{
     ListReply, MAX_FRAME, MessageKind, ReplayEndMarker, ResizeRequest, SessionInfo,
     WorkspaceMutateRequest, decode_frame, encode_frame, encode_output,
 };
+use crate::remote::{self, ServerStream};
 use crate::session::{
     ControllerId, Ownership, OwnershipEvent, REDRAW_NUDGE_SETTLE, RingSegment, SessionMeta,
     run_redraw_nudge,
@@ -140,7 +138,11 @@ fn refresh_meta(entry: &mut SessionEntry) {
         .map(|p| program_state_name(p.state).to_string());
 }
 
-async fn read_frame(r: &mut OwnedReadHalf) -> io::Result<(MessageKind, Vec<u8>)> {
+/// 连接读写半端：回环明文与 LAN TLS 共用同一套帧路由。
+type ConnReader = tokio::io::ReadHalf<ServerStream>;
+type ConnWriter = tokio::io::WriteHalf<ServerStream>;
+
+async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<(MessageKind, Vec<u8>)> {
     // 新客户端的未来帧旧 daemon 跳过（与客户端侧对称容错）。
     loop {
         let mut head = [0u8; 5];
@@ -166,8 +168,8 @@ async fn read_frame(r: &mut OwnedReadHalf) -> io::Result<(MessageKind, Vec<u8>)>
     }
 }
 
-async fn send_frame(
-    w: &Arc<Mutex<OwnedWriteHalf>>,
+async fn send_frame<W: AsyncWrite + Unpin>(
+    w: &Arc<Mutex<W>>,
     kind: MessageKind,
     payload: &[u8],
 ) -> io::Result<()> {
@@ -184,8 +186,20 @@ fn err_payload(code: &'static str, message: impl Into<String>) -> Vec<u8> {
     .unwrap_or_default()
 }
 
+/// 局域网监听句柄：由凭证控制器在开启时送入，关闭时中断 accept 与活跃 LAN 连接。
+pub struct LanListener {
+    pub listener: TcpListener,
+    pub tls: Arc<rustls::ServerConfig>,
+    /// LAN 独立令牌，与回环令牌不同（配对串携带此令牌）。
+    pub token: String,
+    pub shutdown: watch::Receiver<bool>,
+    /// 保持发送端存活：`changed()` 只在发送端被 drop 时立即返回 Err。
+    pub shutdown_tx: watch::Sender<bool>,
+}
+
 pub async fn run(
     listener: TcpListener,
+    mut lan_rx: mpsc::UnboundedReceiver<Option<LanListener>>,
     token: String,
     workspace: Workspace,
     store: Arc<dyn WorkspaceSaver>,
@@ -204,11 +218,64 @@ pub async fn run(
     };
     // 自己的认领地址：退出时只删“仍是自己”的端口文件，
     // 避免 6s flush 窗口内新 daemon 已认领时误删新主人的文件。
-    let own_addr = DaemonAddr {
-        port: listener.local_addr().expect("daemon listener addr").port(),
-        token: token.clone(),
-    };
+    let own_addr = DaemonAddr::local(
+        listener.local_addr().expect("daemon listener addr").port(),
+        token.clone(),
+    );
     spawn_ownership_watchdog(own_addr.clone());
+    let lan_sessions = sessions.clone();
+    let lan_runtime = runtime.clone();
+    let lan_own = own_addr.clone();
+    tokio::spawn(async move {
+        let mut accept_task: Option<tokio::task::JoinHandle<()>> = None;
+        while let Some(update) = lan_rx.recv().await {
+            if let Some(task) = accept_task.take() {
+                task.abort();
+                // 等旧监听释放端口后再绑同一端口，避免同端口轮换误报 EADDRINUSE。
+                let _ = task.await;
+            }
+            if let Some(lan) = update {
+                let sessions = lan_sessions.clone();
+                let runtime = lan_runtime.clone();
+                let own_addr = lan_own.clone();
+                accept_task = Some(tokio::spawn(async move {
+                    let LanListener {
+                        listener,
+                        tls,
+                        token: lan_token,
+                        mut shutdown,
+                        shutdown_tx: _shutdown_tx,
+                    } = lan;
+                    loop {
+                        let accepted = tokio::select! {
+                            _ = shutdown.changed() => break,
+                            accepted = listener.accept() => accepted,
+                        };
+                        let Ok((sock, _)) = accepted else { continue };
+                        let sessions = sessions.clone();
+                        let token = lan_token.clone();
+                        let runtime = runtime.clone();
+                        let own_addr = own_addr.clone();
+                        let tls = tls.clone();
+                        let mut conn_shutdown = shutdown.clone();
+                        tokio::spawn(async move {
+                            let result = async {
+                                let stream = remote::accept_server_stream(sock, &tls).await?;
+                                handle_conn(stream, sessions, token, runtime, own_addr, true).await
+                            };
+                            let result = tokio::select! {
+                                result = result => result,
+                                _ = conn_shutdown.changed() => Ok(()),
+                            };
+                            if let Err(e) = result {
+                                log::debug!("lan conn ended: {e}");
+                            }
+                        });
+                    }
+                }));
+            }
+        }
+    });
     loop {
         let Ok((sock, _)) = listener.accept().await else {
             continue;
@@ -219,7 +286,8 @@ pub async fn run(
         let runtime = runtime.clone();
         let own_addr = own_addr.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_conn(sock, sessions, token, runtime, own_addr).await {
+            let stream = ServerStream::Plain(sock);
+            if let Err(e) = handle_conn(stream, sessions, token, runtime, own_addr, false).await {
                 log::debug!("conn ended: {e}");
             }
         });
@@ -451,14 +519,15 @@ impl DaemonConn {
 }
 
 async fn handle_conn(
-    sock: TcpStream,
+    stream: ServerStream,
     sessions: Sessions,
     token: String,
     runtime: WorkspaceRuntime,
     own_addr: DaemonAddr,
+    remote: bool,
 ) -> io::Result<()> {
     let client_id: ControllerId = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
-    let (mut reader, writer) = sock.into_split();
+    let (mut reader, writer) = tokio::io::split(stream);
     let writer = Arc::new(Mutex::new(writer));
 
     // 握手必须是第一帧。
@@ -491,7 +560,21 @@ async fn handle_conn(
             MessageKind::Input => handle_input(&state, &writer, &payload).await?,
             MessageKind::Resize => handle_resize(&state, &runtime, &payload).await?,
             MessageKind::Close => handle_close(&sessions, &runtime, &payload).await?,
-            MessageKind::Shutdown => handle_shutdown(&runtime, &own_addr).await,
+            MessageKind::Shutdown => {
+                if remote {
+                    send_frame(
+                        &writer,
+                        MessageKind::Error,
+                        &err_payload(
+                            "shutdown_local_only",
+                            "shutdown is only allowed from loopback",
+                        ),
+                    )
+                    .await?;
+                } else {
+                    handle_shutdown(&runtime, &own_addr).await;
+                }
+            }
             MessageKind::WorkspaceGet => handle_workspace_get(&writer, &runtime).await?,
             MessageKind::WorkspaceAttach => {
                 handle_workspace_attach(&mut state, &writer, &runtime).await?;
@@ -509,8 +592,8 @@ async fn handle_conn(
 
 /// 握手：校验首帧版本与令牌；失败回 `Error` 后拒绝连接。
 async fn handshake(
-    reader: &mut OwnedReadHalf,
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    reader: &mut ConnReader,
+    writer: &Arc<Mutex<ConnWriter>>,
     token: &str,
     client_id: ControllerId,
 ) -> io::Result<()> {
@@ -547,7 +630,7 @@ async fn handshake(
 }
 
 async fn handle_list(
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     sessions: &Sessions,
     runtime: &WorkspaceRuntime,
 ) -> io::Result<()> {
@@ -573,7 +656,7 @@ async fn handle_list(
 
 async fn handle_create(
     state: &mut DaemonConn,
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     sessions: &Sessions,
     runtime: &WorkspaceRuntime,
     payload: &[u8],
@@ -610,7 +693,7 @@ async fn handle_create(
 
 async fn handle_attach(
     state: &mut DaemonConn,
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     sessions: &Sessions,
     runtime: &WorkspaceRuntime,
     payload: &[u8],
@@ -645,7 +728,7 @@ async fn handle_attach(
 
 async fn handle_input(
     state: &DaemonConn,
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     payload: &[u8],
 ) -> io::Result<()> {
     let Some(h) = &state.bound else {
@@ -783,7 +866,7 @@ async fn handle_shutdown(runtime: &WorkspaceRuntime, own: &DaemonAddr) {
 }
 
 async fn handle_workspace_get(
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     runtime: &WorkspaceRuntime,
 ) -> io::Result<()> {
     let (reply, wait) = oneshot::channel();
@@ -809,7 +892,7 @@ async fn handle_workspace_get(
 
 async fn handle_workspace_attach(
     state: &mut DaemonConn,
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     runtime: &WorkspaceRuntime,
 ) -> io::Result<()> {
     // 先订阅再 attach：订阅与快照之间不会漏掉发布。
@@ -844,7 +927,7 @@ async fn handle_workspace_attach(
 }
 
 async fn handle_workspace_mutate(
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     runtime: &WorkspaceRuntime,
     payload: &[u8],
 ) -> io::Result<()> {
@@ -874,7 +957,7 @@ async fn handle_workspace_mutate(
 }
 
 async fn handle_program_records_get(
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     sessions: &Sessions,
     runtime: &WorkspaceRuntime,
     payload: &[u8],
@@ -911,7 +994,7 @@ async fn handle_program_records_get(
     send_frame(writer, MessageKind::ProgramRecords, &body).await
 }
 
-async fn handle_unknown(writer: &Arc<Mutex<OwnedWriteHalf>>) -> io::Result<()> {
+async fn handle_unknown(writer: &Arc<Mutex<ConnWriter>>) -> io::Result<()> {
     send_frame(
         writer,
         MessageKind::Error,
@@ -975,8 +1058,8 @@ async fn maybe_nudge_redraw(handle: &Handle, client: ControllerId) {
 /// 分段回放：`Prelude`（复用 `Output` 进当前模式）→ 每段 `Size + Output*`。
 /// `Size` 只做几何标记不占 `seq`；`Output` 的 `seq` 从 `start` 连续递增。
 /// 返回末端 `seq`（应等于 `Attached.end_seq`，调用方保证）。
-async fn send_replay(
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+async fn send_replay<W: AsyncWrite + Unpin>(
+    writer: &Arc<Mutex<W>>,
     start: u64,
     prelude: Option<&[u8]>,
     segments: &[RingSegment],
@@ -1003,7 +1086,7 @@ async fn send_replay(
 /// 起转发任务（只跟进 `seq > end_seq` 的块）。
 /// 回放按段发 `Size + Output*`，先发 `Prelude`（复用 `Output` 进当前模式）。
 async fn attach_and_stream(
-    writer: &Arc<Mutex<OwnedWriteHalf>>,
+    writer: &Arc<Mutex<ConnWriter>>,
     handle: Handle,
     client: ControllerId,
     mirror: &OwnershipMirror,
@@ -1092,7 +1175,7 @@ async fn attach_and_stream(
 
 /// 转发任务：实时块（`seq > end_seq` 才发）与退出通知。
 fn spawn_forwarder(
-    writer: Arc<Mutex<OwnedWriteHalf>>,
+    writer: Arc<Mutex<ConnWriter>>,
     mut rx: broadcast::Receiver<OutputChunk>,
     mut exit_rx: broadcast::Receiver<i32>,
     id: String,
@@ -1253,6 +1336,7 @@ mod tests {
     use crate::feed::FeedState;
     use crate::protocol::decode_output;
     use std::time::Duration;
+    use tokio::net::TcpStream;
 
     /// 首画已丢的 feed：全量在备用屏，环内已无切换（与 `feed.rs` 同构）。
     fn lost_feed() -> FeedState {

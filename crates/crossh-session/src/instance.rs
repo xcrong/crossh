@@ -47,10 +47,39 @@ pub fn daemon_port_file_path() -> PathBuf {
 }
 
 /// 端口文件内容：`{port}\n{token}\n`。令牌只从文件读取，不落日志。
+///
+/// `host` 与 `tls_fingerprint` 仅用于远端直连；本机发现恒为 `127.0.0.1` + `None`。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaemonAddr {
+    pub host: String,
     pub port: u16,
     pub token: String,
+    pub tls_fingerprint: Option<String>,
+}
+
+impl DaemonAddr {
+    pub fn local(port: u16, token: impl Into<String>) -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port,
+            token: token.into(),
+            tls_fingerprint: None,
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.tls_fingerprint.is_some()
+    }
+
+    pub fn socket_addr(&self) -> std::io::Result<SocketAddr> {
+        use std::net::ToSocketAddrs;
+        (self.host.as_str(), self.port)
+            .to_socket_addrs()?
+            .next()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "cannot resolve host")
+            })
+    }
 }
 
 pub fn read_daemon_addr() -> Option<DaemonAddr> {
@@ -69,7 +98,7 @@ fn parse_daemon_addr(text: &str) -> Option<DaemonAddr> {
     if token.is_empty() {
         return None;
     }
-    Some(DaemonAddr { port, token })
+    Some(DaemonAddr::local(port, token))
 }
 
 /// 独占创建端口文件（`create_new`）：文件已存在即 `AlreadyExists`。
@@ -126,14 +155,9 @@ pub(crate) fn port_is_dead(error: &std::io::Error) -> bool {
 }
 
 fn probe_port(addr: &DaemonAddr) -> PortProbe {
-    let parsed: SocketAddr = match format!("127.0.0.1:{}", addr.port).parse() {
+    let parsed = match addr.socket_addr() {
         Ok(parsed) => parsed,
-        Err(_) => {
-            return PortProbe::Unknown(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "bad port",
-            ));
-        }
+        Err(error) => return PortProbe::Unknown(error),
     };
     match TcpStream::connect_timeout(&parsed, CONNECT_TIMEOUT) {
         Ok(_) => PortProbe::Alive,
@@ -288,10 +312,7 @@ mod tests {
     fn probe_port_classifies_real_sockets() {
         // 真正的信任边界：真实 socket 上的分类，而不是合成 io::Error。
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = DaemonAddr {
-            port: listener.local_addr().unwrap().port(),
-            token: "t".to_string(),
-        };
+        let addr = DaemonAddr::local(listener.local_addr().unwrap().port(), "t");
         assert!(matches!(probe_port(&addr), PortProbe::Alive));
         drop(listener);
         // 监听者退出 → 拒绝连接 → 只有这一种才算“端口已死”。

@@ -1,0 +1,862 @@
+//! 局域网直连的配对、凭证与 TLS 传输。
+//!
+//! 协议帧与 `Hello` 令牌握手保持不变；本模块只负责「连到哪台 daemon」与
+//! 「TLS 之上承载既有帧流」。配置根统一走 `crossh_core::config::config_root()`，
+//! 因此 `CROSSH_CONFIG_DIR` 可隔离测试与真实用户数据。
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::instance::DaemonAddr;
+
+/// 局域网默认监听端口；不允许端口 0（配对串需要稳定端口）。
+pub const DEFAULT_LAN_PORT: u16 = 42731;
+
+/// TLS SNI 固定值：身份由证书指纹确定，不依赖 DNS 名称。
+const TLS_SERVER_NAME: &str = "crossh-remote";
+
+/// 生成 256-bit 密码学随机令牌（64 位小写十六进制）。
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("getrandom failed");
+    hex::encode(bytes)
+}
+
+/// 证书 DER 的 SHA-256 小写十六进制指纹。
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// 常量时间字节比较（用于指纹与令牌校验）。
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// 配对串：`crossh-remote://<host>:<port>#<64hex-fingerprint>@<64hex-token>`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pairing {
+    pub host: String,
+    pub port: u16,
+    /// 服务端 TLS 证书 DER 的 SHA-256。
+    pub fingerprint: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingError(pub String);
+
+impl fmt::Display for PairingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PairingError {}
+
+impl Pairing {
+    pub fn format(&self) -> String {
+        format!(
+            "crossh-remote://{}:{}#{}@{}",
+            self.host, self.port, self.fingerprint, self.token
+        )
+    }
+
+    pub fn parse(text: &str) -> Result<Self, PairingError> {
+        let err = |msg: &str| PairingError(format!("invalid pairing URI: {msg}"));
+        let rest = text
+            .strip_prefix("crossh-remote://")
+            .ok_or_else(|| err("expected crossh-remote:// prefix"))?;
+        let (authority, secret) = rest.split_once('#').ok_or_else(|| err("missing #"))?;
+        let (fingerprint, token) = secret.split_once('@').ok_or_else(|| err("missing @"))?;
+        let (host, port) = authority
+            .rsplit_once(':')
+            .ok_or_else(|| err("missing port"))?;
+        if host.is_empty()
+            || host.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '#' | '@' | ':'))
+        {
+            return Err(err("bad host"));
+        }
+        let port: u16 = port.parse().map_err(|_| err("bad port"))?;
+        if port == 0 {
+            return Err(err("port must be non-zero"));
+        }
+        if !is_sha256_hex(fingerprint) {
+            return Err(err("bad certificate fingerprint"));
+        }
+        if !is_sha256_hex(token) {
+            return Err(err("bad token"));
+        }
+        Ok(Self {
+            host: host.to_string(),
+            port,
+            fingerprint: fingerprint.to_string(),
+            token: token.to_string(),
+        })
+    }
+
+    pub fn addr(&self) -> DaemonAddr {
+        DaemonAddr {
+            host: self.host.clone(),
+            port: self.port,
+            token: self.token.clone(),
+            tls_fingerprint: Some(self.fingerprint.clone()),
+        }
+    }
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// 客户端保存的远端绑定。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteBinding {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: String,
+    pub token: String,
+}
+
+impl RemoteBinding {
+    pub fn from_pairing(name: String, pairing: &Pairing) -> Self {
+        Self {
+            name,
+            host: pairing.host.clone(),
+            port: pairing.port,
+            fingerprint: pairing.fingerprint.clone(),
+            token: pairing.token.clone(),
+        }
+    }
+
+    pub fn pairing(&self) -> Pairing {
+        Pairing {
+            host: self.host.clone(),
+            port: self.port,
+            fingerprint: self.fingerprint.clone(),
+            token: self.token.clone(),
+        }
+    }
+
+    pub fn addr(&self) -> DaemonAddr {
+        self.pairing().addr()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteConfig {
+    #[serde(default)]
+    pub remotes: Vec<RemoteBinding>,
+    /// 当前选中的远端名；`None` 表示本地模式。
+    #[serde(default)]
+    pub active: Option<String>,
+}
+
+impl RemoteConfig {
+    pub fn active_addr(&self) -> Option<DaemonAddr> {
+        let name = self.active.as_deref()?;
+        self.remotes
+            .iter()
+            .find(|r| r.name == name)
+            .map(RemoteBinding::addr)
+    }
+
+    pub fn add(&mut self, binding: RemoteBinding) {
+        if let Some(existing) = self.remotes.iter_mut().find(|r| r.name == binding.name) {
+            *existing = binding;
+        } else {
+            self.remotes.push(binding);
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.remotes.len();
+        self.remotes.retain(|r| r.name != name);
+        if self.active.as_deref() == Some(name) {
+            self.active = None;
+        }
+        before != self.remotes.len()
+    }
+}
+
+fn config_file(root: &Path) -> PathBuf {
+    root.join("remote.toml")
+}
+
+pub fn load_config_in(root: &Path) -> RemoteConfig {
+    std::fs::read_to_string(config_file(root))
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_config_in(root: &Path, cfg: &RemoteConfig) -> io::Result<()> {
+    let path = config_file(root);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+        crossh_core::config::restrict_dir(parent)?;
+    }
+    let text = toml::to_string_pretty(cfg)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    crossh_core::config::atomic_write(&path, text.as_bytes(), false)?;
+    crossh_core::config::restrict_file(&path)?;
+    crossh_core::config::sync_dir(path.parent().unwrap_or(root))
+}
+
+pub fn load_config() -> Option<RemoteConfig> {
+    crossh_core::config::config_root().map(|root| load_config_in(&root))
+}
+
+pub fn save_config(cfg: &RemoteConfig) -> io::Result<()> {
+    let root = crossh_core::config::config_root()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config root"))?;
+    save_config_in(&root, cfg)
+}
+
+/// 当前选定的远端地址；未选远端返回 `None`（本地模式）。
+pub fn configured_addr() -> Option<DaemonAddr> {
+    load_config().and_then(|cfg| cfg.active_addr())
+}
+
+pub fn is_remote_mode() -> bool {
+    configured_addr().is_some()
+}
+
+/// daemon 侧局域网凭证（由 `crossh daemon remote on` 生成、daemon 监听使用）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonCredentials {
+    pub enabled: bool,
+    pub port: u16,
+    pub token: String,
+    pub cert_der_hex: String,
+    pub key_der_hex: String,
+}
+
+pub fn daemon_remote_dir(root: &Path) -> PathBuf {
+    root.join("daemon").join("remote")
+}
+
+fn credentials_file(root: &Path) -> PathBuf {
+    daemon_remote_dir(root).join("state.toml")
+}
+
+pub fn load_daemon_credentials_in(root: &Path) -> Option<DaemonCredentials> {
+    let text = std::fs::read_to_string(credentials_file(root)).ok()?;
+    toml::from_str(&text).ok()
+}
+
+pub fn load_daemon_credentials() -> Option<DaemonCredentials> {
+    crossh_core::config::config_root().and_then(|root| load_daemon_credentials_in(&root))
+}
+
+pub fn save_daemon_credentials_in(root: &Path, cred: &DaemonCredentials) -> io::Result<()> {
+    let path = credentials_file(root);
+    let dir = path.parent().unwrap_or(root);
+    std::fs::create_dir_all(dir)?;
+    crossh_core::config::restrict_dir(dir)?;
+    let text = toml::to_string_pretty(cred)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    crossh_core::config::atomic_write(&path, text.as_bytes(), false)?;
+    crossh_core::config::restrict_file(&path)?;
+    crossh_core::config::sync_dir(dir)
+}
+
+pub fn save_daemon_credentials(cred: &DaemonCredentials) -> io::Result<()> {
+    let root = crossh_core::config::config_root()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config root"))?;
+    save_daemon_credentials_in(&root, cred)
+}
+
+/// 删除 daemon 侧凭证：控制器据此关闭 LAN 监听并撤销所有配对串。
+pub fn clear_daemon_credentials() -> io::Result<()> {
+    let root = crossh_core::config::config_root()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config root"))?;
+    clear_daemon_credentials_in(&root)
+}
+
+pub fn clear_daemon_credentials_in(root: &Path) -> io::Result<()> {
+    let path = credentials_file(root);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    // atomic_write 会把旧凭证留成 .bak/.tmp，撤销时一并清除其中的私钥与令牌。
+    if let Some(dir) = path.parent()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("state.toml.bak") || name.starts_with("state.toml.tmp") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 生成自签证书与 256-bit 令牌；`fingerprint()` 为配对串中的指纹。
+pub fn generate_credentials(port: u16) -> io::Result<DaemonCredentials> {
+    let cert = rcgen::generate_simple_self_signed(vec![TLS_SERVER_NAME.to_string()])
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(DaemonCredentials {
+        enabled: true,
+        port,
+        token: new_token(),
+        cert_der_hex: hex::encode(cert.cert.der()),
+        key_der_hex: hex::encode(cert.signing_key.serialize_der()),
+    })
+}
+
+impl DaemonCredentials {
+    pub fn cert_der(&self) -> io::Result<Vec<u8>> {
+        hex::decode(&self.cert_der_hex)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    pub fn fingerprint(&self) -> io::Result<String> {
+        Ok(sha256_hex(&self.cert_der()?))
+    }
+
+    pub fn pairing(&self, host: &str) -> io::Result<Pairing> {
+        Ok(Pairing {
+            host: host.to_string(),
+            port: self.port,
+            fingerprint: self.fingerprint()?,
+            token: self.token.clone(),
+        })
+    }
+}
+
+/// 证书指纹固定校验器：忽略有效期与主机名，只比对证书的 SHA-256。
+#[derive(Debug)]
+struct PinnedCertVerifier {
+    fingerprint: String,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let got = sha256_hex(end_entity.as_ref());
+        if constant_time_eq(got.as_bytes(), self.fingerprint.as_bytes()) {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General("remote_cert_mismatch".to_string()))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+pub fn server_tls_config(cred: &DaemonCredentials) -> io::Result<Arc<rustls::ServerConfig>> {
+    let key_bytes = hex::decode(&cred.key_der_hex)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        key_bytes,
+    ));
+    let cert = rustls::pki_types::CertificateDer::from(cred.cert_der()?);
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(|e| io::Error::other(e.to_string()))?
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    Ok(Arc::new(config))
+}
+
+pub fn client_tls_config(fingerprint: &str) -> Arc<rustls::ClientConfig> {
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .expect("ring supports TLS 1.3")
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(PinnedCertVerifier {
+        fingerprint: fingerprint.to_string(),
+    }))
+    .with_no_client_auth();
+    Arc::new(config)
+}
+
+/// 统一传输流：回环为明文 TCP，远端为 TLS 包裹的 TCP，帧编解码完全复用。
+pub enum DaemonStream {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for DaemonStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Tls(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for DaemonStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Tls(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_flush(cx),
+            Self::Tls(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Tls(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+/// 按地址建立明文或 TLS 流；指纹不匹配时返回 `remote_cert_mismatch`。
+pub async fn connect_stream(addr: &DaemonAddr) -> io::Result<DaemonStream> {
+    let sock = TcpStream::connect(addr.socket_addr()?).await?;
+    let _ = sock.set_nodelay(true);
+    let Some(fingerprint) = addr.tls_fingerprint.as_deref() else {
+        return Ok(DaemonStream::Plain(sock));
+    };
+    let name = rustls::pki_types::ServerName::try_from(TLS_SERVER_NAME)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+    let stream = tokio_rustls::TlsConnector::from(client_tls_config(fingerprint))
+        .connect(name, sock)
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            let kind = if msg.contains("remote_cert_mismatch") {
+                io::ErrorKind::PermissionDenied
+            } else {
+                io::ErrorKind::Other
+            };
+            io::Error::new(kind, msg)
+        })?;
+    Ok(DaemonStream::Tls(Box::new(stream)))
+}
+
+/// daemon 侧连接流：回环明文与 LAN TLS 共用同一套帧路由。
+pub enum ServerStream {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for ServerStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Tls(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for ServerStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Tls(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_flush(cx),
+            Self::Tls(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Tls(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+/// daemon 已实际监听的 LAN 地址与证书指纹；由控制器原子落盘，供 CLI 读取。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveLan {
+    pub port: u16,
+    pub fingerprint: String,
+}
+
+fn clear_remote_error_in(root: &Path) -> io::Result<()> {
+    match std::fs::remove_file(error_file(root)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn active_file(root: &Path) -> PathBuf {
+    daemon_remote_dir(root).join("active.json")
+}
+
+fn error_file(root: &Path) -> PathBuf {
+    daemon_remote_dir(root).join("remote.error")
+}
+
+pub fn load_active_lan_in(root: &Path) -> Option<ActiveLan> {
+    std::fs::read_to_string(active_file(root))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+}
+
+pub fn load_remote_error_in(root: &Path) -> Option<String> {
+    std::fs::read_to_string(error_file(root)).ok()
+}
+
+fn write_text_atomic(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+        crossh_core::config::restrict_dir(parent)?;
+    }
+    crossh_core::config::atomic_write(path, text.as_bytes(), false)?;
+    crossh_core::config::restrict_file(path)?;
+    crossh_core::config::sync_dir(path.parent().unwrap_or(path))
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    write_text_atomic(path, &text)
+}
+
+/// 清除上一次开启失败的旧错误：新的 `remote on` 保存凭证前必须调用，
+/// 避免旧的 `remote.error` 让本次本可成功的开启立刻失败。
+pub fn clear_remote_error() {
+    if let Some(root) = crossh_core::config::config_root() {
+        let _ = std::fs::remove_file(error_file(&root));
+    }
+}
+
+/// GUI 远端面板展示的 LAN 监听状态（纯逻辑，不含 IO 副作用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanUiState {
+    pub enabled: bool,
+    pub port: u16,
+    /// daemon 已实际监听且与当前凭证匹配时的配对串。
+    pub pairing: Option<String>,
+    pub error: Option<String>,
+}
+
+pub fn lan_ui_state() -> LanUiState {
+    lan_ui_state_in(crossh_core::config::config_root().as_deref())
+}
+
+fn lan_ui_state_in(root: Option<&Path>) -> LanUiState {
+    let cred = root.and_then(load_daemon_credentials_in);
+    let active = root.and_then(load_active_lan_in);
+    let enabled = cred.as_ref().is_some_and(|c| c.enabled);
+    let port = cred.as_ref().map(|c| c.port).unwrap_or(DEFAULT_LAN_PORT);
+    let pairing = cred
+        .filter(|c| c.enabled)
+        .zip(active)
+        .filter(|(c, a)| c.fingerprint().ok().as_deref() == Some(a.fingerprint.as_str()))
+        .and_then(|(c, _)| c.pairing(&detect_lan_host()).ok())
+        .map(|p| p.format());
+    LanUiState {
+        enabled,
+        port,
+        pairing,
+        error: root.and_then(load_remote_error_in),
+    }
+}
+
+/// 探测本机局域网 IPv4；不出包，失败回退 `127.0.0.1`。
+pub fn detect_lan_host() -> String {
+    use std::net::UdpSocket;
+    UdpSocket::bind("0.0.0.0:0")
+        .and_then(|sock| {
+            sock.connect("8.8.8.8:80")?;
+            sock.local_addr()
+        })
+        .map(|addr| addr.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string())
+}
+
+/// 监听控制器：轮询 daemon 凭证文件，将开启/关闭的 LAN 监听推给 `serve::run`。
+///
+/// CLI 与 daemon 通过受权限保护的状态文件通信，避免新增协议帧。
+pub fn spawn_lan_controller()
+-> tokio::sync::mpsc::UnboundedReceiver<Option<crate::serve::LanListener>> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut seen: Option<(bool, u16, String, String, String)> = None;
+        loop {
+            let root = crossh_core::config::config_root();
+            let cred = root.as_deref().and_then(load_daemon_credentials_in);
+            let key = cred.as_ref().map(|c| {
+                (
+                    c.enabled,
+                    c.port,
+                    c.token.clone(),
+                    c.cert_der_hex.clone(),
+                    c.key_der_hex.clone(),
+                )
+            });
+            if key != seen {
+                seen = key;
+                let enabled_cred = cred.filter(|c| c.enabled);
+                match enabled_cred {
+                    Some(cred) => {
+                        let result = (|| -> io::Result<crate::serve::LanListener> {
+                            let std_listener = std::net::TcpListener::bind(("0.0.0.0", cred.port))?;
+                            std_listener.set_nonblocking(true)?;
+                            let listener = TcpListener::from_std(std_listener)?;
+                            let tls = server_tls_config(&cred)?;
+                            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+                            Ok(crate::serve::LanListener {
+                                listener,
+                                tls,
+                                token: cred.token.clone(),
+                                shutdown: shutdown_rx,
+                                shutdown_tx,
+                            })
+                        })();
+                        match result {
+                            Ok(listener) => {
+                                if let Some(root) = &root {
+                                    if let Ok(fingerprint) = cred.fingerprint() {
+                                        let _ = write_json_atomic(
+                                            &active_file(root),
+                                            &ActiveLan {
+                                                port: cred.port,
+                                                fingerprint,
+                                            },
+                                        );
+                                    }
+                                    let _ = clear_remote_error_in(root);
+                                }
+                                let _ = tx.send(Some(listener));
+                            }
+                            Err(error) => {
+                                if let Some(root) = &root {
+                                    let _ = std::fs::remove_file(active_file(root));
+                                    let msg =
+                                        format!("cannot listen on LAN port {}: {error}", cred.port);
+                                    let _ = write_text_atomic(&error_file(root), &msg);
+                                }
+                                let _ = tx.send(None);
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(root) = &root {
+                            let _ = std::fs::remove_file(active_file(root));
+                            let _ = std::fs::remove_file(error_file(root));
+                        }
+                        let _ = tx.send(None);
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    });
+    rx
+}
+
+/// daemon 侧接受 LAN 连接并做 TLS 握手。
+pub async fn accept_server_stream(
+    sock: TcpStream,
+    tls: &Arc<rustls::ServerConfig>,
+) -> io::Result<ServerStream> {
+    let _ = sock.set_nodelay(true);
+    Ok(ServerStream::Tls(Box::new(
+        tokio_rustls::TlsAcceptor::from(tls.clone())
+            .accept(sock)
+            .await?,
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_roundtrip_and_rejects_malformed() {
+        let p = Pairing {
+            host: "192.168.0.101".into(),
+            port: 42731,
+            fingerprint: new_token(),
+            token: new_token(),
+        };
+        assert_eq!(Pairing::parse(&p.format()).unwrap(), p);
+        assert!(p.addr().is_remote());
+        assert!(!DaemonAddr::local(1234, "tok").is_remote());
+        for bad in [
+            "http://192.168.0.101:42731#",
+            &format!(
+                "crossh-remote://192.168.0.101:0#{}@{}",
+                p.fingerprint, p.token
+            ),
+            &format!(
+                "crossh-remote://192.168.0.101:42731#{}@short",
+                p.fingerprint
+            ),
+            &format!("crossh-remote://:42731#{}@{}", p.fingerprint, p.token),
+            &format!("crossh-remote://host:42731/{}@{}", p.fingerprint, p.token),
+            &format!(
+                "crossh-remote://{}:{}#{}@{}",
+                p.host,
+                p.port,
+                p.fingerprint.to_uppercase(),
+                p.token
+            ),
+            &format!(
+                "crossh-remote://{}:{}#{}@{}",
+                p.host,
+                p.port,
+                &p.fingerprint[..62],
+                p.token
+            ),
+        ] {
+            assert!(Pairing::parse(bad).is_err(), "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn token_is_256_bit_csprng_and_compare_is_constant_time() {
+        let a = new_token();
+        let b = new_token();
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+        assert!(constant_time_eq(a.as_bytes(), a.as_bytes()));
+        assert!(!constant_time_eq(a.as_bytes(), b.as_bytes()));
+        assert!(!constant_time_eq(b"abc", b"ab"));
+    }
+
+    #[test]
+    fn config_roundtrip_and_active_selection() {
+        let dir = std::env::temp_dir().join(format!("crossh-remote-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pairing = Pairing {
+            host: "192.168.0.101".into(),
+            port: 42731,
+            fingerprint: new_token(),
+            token: new_token(),
+        };
+        let mut cfg = RemoteConfig::default();
+        assert_eq!(cfg.active_addr(), None);
+        cfg.add(RemoteBinding::from_pairing("mac".into(), &pairing));
+        cfg.active = Some("mac".into());
+        assert_eq!(cfg.active_addr(), Some(pairing.addr()));
+        save_config_in(&dir, &cfg).unwrap();
+        assert_eq!(load_config_in(&dir), cfg);
+        assert!(cfg.remove("mac"));
+        assert_eq!(cfg.active, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lan_ui_state_only_pairs_when_active_fingerprint_matches() {
+        let dir = std::env::temp_dir().join(format!("crossh-lan-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let off = lan_ui_state_in(Some(&dir));
+        assert!(!off.enabled && off.pairing.is_none());
+
+        let cred = generate_credentials(DEFAULT_LAN_PORT).unwrap();
+        save_daemon_credentials_in(&dir, &cred).unwrap();
+        let pending = lan_ui_state_in(Some(&dir));
+        assert!(pending.enabled && pending.pairing.is_none());
+
+        let active = ActiveLan {
+            port: DEFAULT_LAN_PORT,
+            fingerprint: cred.fingerprint().unwrap(),
+        };
+        write_json_atomic(&active_file(&dir), &active).unwrap();
+        let ready = lan_ui_state_in(Some(&dir));
+        assert!(ready.enabled && ready.pairing.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn credentials_fingerprint_stable_and_tls_configs_build() {
+        let cred = generate_credentials(DEFAULT_LAN_PORT).unwrap();
+        assert_eq!(cred.token.len(), 64);
+        assert_eq!(cred.fingerprint().unwrap().len(), 64);
+        assert!(server_tls_config(&cred).is_ok());
+        let _ = client_tls_config(&cred.fingerprint().unwrap());
+    }
+}

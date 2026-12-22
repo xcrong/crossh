@@ -332,6 +332,8 @@ pub struct AppShell {
     pub(crate) empty_state_show_all: bool,
     /// 连接重试即时唤醒位：重连等待轮询此位，置位即跳出 2s 等待立刻再连。
     pub(crate) workspace_retry_requested: Rc<Cell<bool>>,
+    /// 当前是否接入远端 daemon：跳过本地路径校验并隐藏纯本地能力。
+    pub(crate) remote_mode: bool,
 }
 
 impl AppShell {
@@ -422,6 +424,7 @@ impl AppShell {
                 last_availability_refresh: None,
                 empty_state_show_all: false,
                 workspace_retry_requested: Rc::new(Cell::new(false)),
+                remote_mode: crossh_session::configured_is_remote(),
             }
         });
         updates.update(cx, |updates, cx| updates.start_startup_check(cx));
@@ -1267,6 +1270,9 @@ pub fn open_main_window_with(
                             .update(cx, |_, window, cx| {
                                 opener_shell
                                     .update(cx, |shell, cx| {
+                                        if shell.remote_mode {
+                                            return false;
+                                        }
                                         shell.open_link_preview(url, window, cx)
                                     })
                                     .unwrap_or(false)

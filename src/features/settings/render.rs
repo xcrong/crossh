@@ -75,6 +75,7 @@ impl SettingsWindow {
         match section {
             SettingsSection::General => self.render_general_settings(settings, cx),
             SettingsSection::Terminal => self.render_terminal_settings(settings, cx),
+            SettingsSection::Remote => self.render_remote_settings(cx),
             SettingsSection::Updates => self.render_updates_settings(settings, cx),
             SettingsSection::About => self.render_about_settings(),
         }
@@ -97,6 +98,15 @@ impl SettingsWindow {
             section == SettingsSection::Terminal,
             cx.listener(|this, _ev, _window, cx| {
                 this.select_section(SettingsSection::Terminal, cx);
+            }),
+        );
+        let remote = nav_button(
+            "settings-section-remote",
+            icons::IconName::Server,
+            i18n::text("settings.remote"),
+            section == SettingsSection::Remote,
+            cx.listener(|this, _ev, _window, cx| {
+                this.select_section(SettingsSection::Remote, cx);
             }),
         );
         let updates = nav_button(
@@ -132,6 +142,7 @@ impl SettingsWindow {
                 .border_color(theme::border())
                 .child(general)
                 .child(terminal)
+                .child(remote)
                 .child(updates)
                 .child(about)
         } else {
@@ -147,6 +158,7 @@ impl SettingsWindow {
                 .border_color(theme::border())
                 .child(general)
                 .child(terminal)
+                .child(remote)
                 .child(updates)
                 .child(div().flex_1())
                 .child(about)
