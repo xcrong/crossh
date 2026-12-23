@@ -61,7 +61,6 @@ impl ArtifactFormat {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum UpdateTarget {
     MacosAarch64,
-    MacosX86_64,
     LinuxAarch64,
     LinuxX86_64,
     LinuxAarch64Tarball,
@@ -74,8 +73,6 @@ impl UpdateTarget {
     pub fn current() -> Option<Self> {
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             Some(Self::MacosAarch64)
-        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-            Some(Self::MacosX86_64)
         } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
             // AppImage 启动方式使用单文件替换包；目录安装方式使用完整目录树压缩包。
             if std::env::var_os("APPIMAGE").is_some() {
@@ -102,7 +99,6 @@ impl UpdateTarget {
     pub const fn key(self) -> &'static str {
         match self {
             Self::MacosAarch64 => "macos-aarch64",
-            Self::MacosX86_64 => "macos-x86_64",
             Self::LinuxAarch64 => "linux-aarch64",
             Self::LinuxX86_64 => "linux-x86_64",
             Self::LinuxAarch64Tarball => "linux-aarch64-tarball",

@@ -2,7 +2,7 @@
 # 打包 crossh.app（macOS）：release 构建 → 组装未签名 .app bundle → zip。
 #
 # 用法:  scripts/package.sh [target] [version]
-#         target: aarch64-apple-darwin（默认，arm64 宿主机本机）| x86_64-apple-darwin
+#         target: aarch64-apple-darwin（默认，arm64 宿主机本机）
 # 输出:  dist/crossh.app 与 dist/crossh-<version>-<arch>-macos.zip
 set -euo pipefail
 

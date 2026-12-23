@@ -1,7 +1,7 @@
 name: Release
 
 # 打 tag（v*）时自动构建并发布三平台、多架构产物：
-#   macOS:  aarch64 / x86_64 未签名 .app zip（暂不需要 Developer ID）
+#   macOS:  aarch64 未签名 .app zip（暂不需要 Developer ID）
 #   Linux:  x86_64 / aarch64 tar.gz + AppImage + AppImage.tar.gz（AppImage+install.sh）
 #           + .deb + .rpm（dpkg-deb / rpmbuild 组装，FHS 布局）
 #   Windows: x86_64 zip + Inno Setup 安装程序 setup.exe（aarch64 实验性，编译失败不阻塞发布）
@@ -57,13 +57,6 @@ jobs:
             target: aarch64-apple-darwin
             package: bash scripts/package.sh aarch64-apple-darwin "$VERSION"
             artifact: crossh-macos-aarch64
-            glob: dist/*macos.zip
-
-          - name: macOS x86_64
-            os: macos-15
-            target: x86_64-apple-darwin
-            package: bash scripts/package.sh x86_64-apple-darwin "$VERSION"
-            artifact: crossh-macos-x86_64
             glob: dist/*macos.zip
 
           - name: Linux x86_64

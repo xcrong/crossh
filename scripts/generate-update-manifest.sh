@@ -57,7 +57,6 @@ emit_target() {
 
     first=1
     emit_target "macos-aarch64" "crossh-$VERSION-aarch64-macos.zip" "zip"
-    emit_target "macos-x86_64" "crossh-$VERSION-x86_64-macos.zip" "zip"
     emit_target "linux-aarch64" "crossh-$VERSION-linux-aarch64.AppImage" "appimage"
     emit_target "linux-x86_64" "crossh-$VERSION-linux-x86_64.AppImage" "appimage"
     emit_target "linux-aarch64-tarball" "crossh-$VERSION-linux-aarch64.tar.gz" "tar.gz"
