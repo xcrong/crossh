@@ -31,14 +31,18 @@ Dashboard → Workers & Pages → `crossh` → Settings → Builds & deployments
 
 推到 `main` 且改了 `website/**` 就会自动构建；牌子是 Pages 自己的 build，不是 Actions。
 
-`website/wrangler.jsonc` 只给手动兜底用（`wrangler pages deploy website/dist --project-name crossh`），平时不用管：
+`website/cloudflare.config.ts` 和 `npm run deploy` 只给手动兜底用（`vite build && cf deploy ./dist`），平时不用管：
 
-```jsonc
-{
-  "name": "crossh",
-  "compatibility_date": "2026-11-27",
-  "assets": { "directory": "./dist" }
-}
+```ts
+import { defineConfig } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    name: "crossh",
+    compatibilityDate: "2026-11-27",
+    domains: ["crossh.xcrong.me"],
+  },
+});
 ```
 
 ## 绑定 crossh.xcrong.me
