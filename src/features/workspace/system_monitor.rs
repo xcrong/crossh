@@ -33,7 +33,7 @@ pub(crate) fn render_system_monitor_card(
     window: &Window,
     cx: &mut Context<AppShell>,
 ) -> Option<AnyElement> {
-    if !shell.system_monitor.visible {
+    if !shell.system_monitor.visible || shell.remote_mode {
         return None;
     }
     let snapshot = shell.system_monitor.snapshot.clone();

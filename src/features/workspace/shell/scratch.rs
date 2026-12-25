@@ -14,6 +14,9 @@ pub(crate) const SCRATCH_MIN_HEIGHT: f32 = 200.0;
 
 impl AppShell {
     pub(crate) fn toggle_scratch_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_mode {
+            return;
+        }
         if self.scratch_visible {
             self.hide_scratch_terminal(cx);
         } else {
@@ -22,6 +25,9 @@ impl AppShell {
     }
 
     pub(crate) fn show_scratch_terminal(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_mode {
+            return;
+        }
         self.ensure_scratch_terminal(cx);
         self.scratch_visible = true;
         if let Some(terminal) = &self.scratch_terminal {

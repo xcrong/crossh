@@ -546,6 +546,12 @@ note:
     days_ago: "%{count} days ago"
 
 workspace:
+  local_workspace: Local
+  clients: "%{count} GUI"
+  switch_workspace: Switch workspace
+  manage_workspaces: Manage remote workspaces…
+  connecting_short: Connecting…
+  not_connected: Not connected
   connecting: Connecting to workspace…
   connection_failed: "Workspace connection failed: %{error}"
   connection_connected: Workspace connected

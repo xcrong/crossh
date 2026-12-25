@@ -111,6 +111,7 @@ impl CommandPaletteState {
                         PaletteCommandKind::OpenInEditor
                             | PaletteCommandKind::OpenGitViewer
                             | PaletteCommandKind::OpenNotes
+                            | PaletteCommandKind::ToggleScratchTerminal
                     )
             })
             .collect();

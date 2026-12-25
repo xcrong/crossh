@@ -7,7 +7,6 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -36,7 +35,6 @@ use crossh_core::git_status::inspect;
 use crossh_core::i18n::{self, LanguagePreference};
 use crossh_core::system_stats::{SystemMonitorState, SystemSampler};
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
-use crossh_session::WorkspaceConnection;
 use crossh_session::workspace::{OpErrorKind, PaneId, ProjectId, TabId, WorkspaceOp};
 use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::TerminalSettings;
@@ -66,6 +64,8 @@ mod split;
 mod tabs;
 mod update_indicator;
 mod workspace_connection;
+pub(crate) mod workspaces;
+pub(crate) use workspaces::WorkspaceKey;
 
 actions!(
     shell,
@@ -320,9 +320,9 @@ pub struct AppShell {
     settings_save_failed: bool,
     /// 本会话已提示过「有新版本」的版本号，按版本去重。
     update_available_notified: Option<String>,
-    /// 工作区订阅连接（attach + mutate）。
-    pub(crate) workspace_connection: Option<Arc<WorkspaceConnection>>,
-    _workspace_connection_task: Option<Task<()>>,
+    /// 多 daemon 工作区槽位：本机固定下标 0，其余为远端绑定。
+    pub(crate) workspaces: Vec<workspaces::WorkspaceSlot>,
+    pub(crate) active_workspace: usize,
     /// 首次 attach 成功后才允许写 settings（旧设置迁移由 daemon 负责）。
     workspace_ready: bool,
     _activation_subscription: Option<Subscription>,
@@ -332,8 +332,6 @@ pub struct AppShell {
     last_git_status_activation_refresh: Option<std::time::Instant>,
     /// 空状态「显示全部」展开位；只影响最近项目列表的渲染上限。
     pub(crate) empty_state_show_all: bool,
-    /// 连接重试即时唤醒位：重连等待轮询此位，置位即跳出 2s 等待立刻再连。
-    pub(crate) workspace_retry_requested: Rc<Cell<bool>>,
     /// 当前是否接入远端 daemon：跳过本地路径校验并隐藏纯本地能力。
     pub(crate) remote_mode: bool,
 }
@@ -374,6 +372,10 @@ impl AppShell {
                     this.sync_update_status(cx);
                 },
             );
+            let (workspaces, active_workspace) = workspaces::initial_workspace_slots();
+            let remote_mode = workspaces
+                .get(active_workspace)
+                .is_some_and(|slot| slot.binding.is_some());
             Self {
                 workspace: WorkspaceState::new(),
                 status: None,
@@ -419,20 +421,19 @@ impl AppShell {
                 update_install_confirmation_open: false,
                 settings_save_failed: false,
                 update_available_notified: None,
-                workspace_connection: None,
-                _workspace_connection_task: None,
+                workspaces,
+                active_workspace,
                 workspace_ready: false,
                 _activation_subscription: None,
                 last_availability_refresh: None,
                 last_git_status_activation_refresh: None,
                 empty_state_show_all: false,
-                workspace_retry_requested: Rc::new(Cell::new(false)),
-                remote_mode: crossh_session::configured_is_remote(),
+                remote_mode,
             }
         });
         updates.update(cx, |updates, cx| updates.start_startup_check(cx));
         shell.update(cx, |shell, cx| {
-            shell.start_workspace_connection(cx);
+            shell.start_all_workspace_connections(cx);
             shell.observe_git_cache(cx);
             shell.ensure_git_status_refresh_task(cx);
         });
@@ -521,6 +522,17 @@ impl AppShell {
                 self.send_workspace_op(WorkspaceOp::ActivateProject { project_id }, cx);
                 self.create_tab(Some(project_id), cx);
             }
+            ShellMenuAction::SwitchWorkspace(index) => {
+                self.switch_workspace(index, cx);
+            }
+            ShellMenuAction::ManageRemoteWorkspaces => {
+                let shell = cx.weak_entity();
+                crate::features::settings::open_settings_section(
+                    shell,
+                    crate::features::settings::SettingsSection::Remote,
+                    cx,
+                );
+            }
         }
         self.close_context_menu(cx);
     }
@@ -574,6 +586,7 @@ impl AppShell {
             return;
         }
         if matches!(query_lower.as_str(), "local" | "本地") {
+            self.switch_workspace_by_key(&WorkspaceKey::Local, cx);
             self.open_project_root(current_local_cwd(), cx);
             return;
         }
@@ -770,6 +783,9 @@ impl AppShell {
 
     /// 把共享缓存落到本窗同 cwd 的所有 pane；无变化不 `notify`。
     fn apply_git_cache(&mut self, cx: &mut Context<Self>) {
+        if self.remote_mode {
+            return;
+        }
         let mut changed = false;
         for pane_id in self.workspace.live_panes() {
             let Some(cwd) = self.pane_cwd(pane_id) else {
@@ -828,6 +844,9 @@ impl AppShell {
     }
 
     fn refresh_git_status(&mut self, pane_id: PaneId, clear_stale: bool, cx: &mut Context<Self>) {
+        if self.remote_mode {
+            return;
+        }
         let Some(cwd) = self.pane_cwd(pane_id) else {
             return;
         };
@@ -859,6 +878,7 @@ impl AppShell {
             return;
         }
 
+        let workspace_key = self.active_workspace_key();
         cx.spawn(async move |weak, cx| {
             let started = std::time::Instant::now();
             let cwd_for_log = cwd.clone();
@@ -875,9 +895,13 @@ impl AppShell {
                 );
             }
             let _ = weak.update(cx, |this, cx| {
+                // 全局缓存必须无条件完成，切走工作区时也不能遗留 in-flight。
+                GitStatusCache::complete(cx, &key, status.clone());
+                if this.active_workspace_key() != workspace_key {
+                    return;
+                }
                 let cwd_unchanged =
                     this.pane_cwd(pane_id).as_deref() == Some(cwd_for_log.as_path());
-                GitStatusCache::complete(cx, &key, status.clone());
                 let status_changed = this.apply_status_to_same_cwd(&key, status.as_ref());
                 let refresh_again = this
                     .workspace
@@ -902,6 +926,9 @@ impl AppShell {
         operation: GitSyncOperation,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_mode {
+            return;
+        }
         let Some(cwd) = self.pane_cwd(pane_id) else {
             return;
         };
@@ -922,12 +949,16 @@ impl AppShell {
         );
         cx.notify();
 
+        let workspace_key = self.active_workspace_key();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { run_git_sync_blocking(&cwd, operation) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if this.active_workspace_key() != workspace_key {
+                    return;
+                }
                 match result {
                     Ok(()) => {
                         this.git_sync.remove(&pane_id);
@@ -1003,12 +1034,16 @@ impl AppShell {
             return;
         };
         // ponytail: 按 distinct cwd 调度（见 refresh_all_panes），同仓一次 fetch 即可。
+        let workspace_key = self.active_workspace_key();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { fetch_all_remotes(&cwd) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if this.active_workspace_key() != workspace_key {
+                    return;
+                }
                 this.git_fetching.remove(&pane_id);
                 if let Err(error) = result {
                     log::debug!("background git fetch failed: {error}");
@@ -1022,6 +1057,9 @@ impl AppShell {
     /// 轮询本窗所有存活 pane：按 canonical cwd 去重，同仓多分屏只刷一次；
     /// 跨窗口靠共享缓存的在途合并收敛（tick 相位差可接受）。
     fn refresh_all_panes(&mut self, fetch: bool, cx: &mut Context<Self>) {
+        if self.remote_mode {
+            return;
+        }
         let mut seen = BTreeSet::new();
         let mut targets = Vec::new();
         for pane_id in self.workspace.live_panes() {
@@ -1197,13 +1235,17 @@ impl AppShell {
             );
             return;
         }
-        let Some(connection) = self.workspace_connection.clone() else {
+        let Some(connection) = self.active_connection() else {
             self.show_toast(
                 ToastNotice::new(i18n::text("workspace.disconnected"), ToastTone::Info),
                 cx,
             );
             return;
         };
+        let target_key = self
+            .workspaces
+            .get(self.active_workspace)
+            .map(|slot| slot.key.clone());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         crate::app::bootstrap::runtime().spawn(async move {
             let _ = tx.send(connection.mutate(op, None).await);
@@ -1212,13 +1254,16 @@ impl AppShell {
             let Some(result) = rx.recv().await else {
                 return;
             };
-            let _ = weak.update(cx, |this, cx| this.handle_mutate_result(result, cx));
+            let _ = weak.update(cx, |this, cx| {
+                this.handle_mutate_result(target_key.clone(), result, cx)
+            });
         })
         .detach();
     }
 
     fn handle_mutate_result(
         &mut self,
+        target_key: Option<WorkspaceKey>,
         result: std::io::Result<crossh_session::protocol::WorkspaceMutateReply>,
         cx: &mut Context<Self>,
     ) {
@@ -1233,13 +1278,21 @@ impl AppShell {
                 }
             }
             Err(error) => {
-                self.workspace.connection =
-                    crossh_terminal::ConnectionState::Error(error.to_string());
-                self.status = Some(
-                    rust_i18n::t!("workspace.connection_failed", error = error.to_string())
-                        .to_string(),
-                );
-                cx.notify();
+                let message = error.to_string();
+                let status = rust_i18n::t!("workspace.connection_failed", error = message.as_str())
+                    .to_string();
+                if let Some(key) = target_key {
+                    self.set_slot_connection_state(
+                        &key,
+                        crossh_terminal::ConnectionState::Error(message),
+                        Some(status),
+                        cx,
+                    );
+                } else {
+                    self.workspace.connection = crossh_terminal::ConnectionState::Error(message);
+                    self.status = Some(status);
+                    cx.notify();
+                }
             }
         }
     }

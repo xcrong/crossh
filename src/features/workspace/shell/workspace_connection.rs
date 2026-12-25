@@ -1,13 +1,10 @@
 //! daemon 工作区连接：attach、快照同步与 pane 终端视图生命周期。
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, EntityId};
 
-use crossh_session::WorkspaceConnection;
 use crossh_session::workspace::{PaneId, ProjectId, TabId, WorkspaceOp};
-use crossh_terminal::ConnectionState;
 use crossh_terminal_view::{TerminalEvent, TerminalItem as _, TerminalView};
 
 use crate::features::workspace::projection;
@@ -17,111 +14,6 @@ use crate::features::workspace::toaster::{ToastNotice, ToastTone};
 use super::AppShell;
 
 impl AppShell {
-    /// 启动工作区连接：成功后订阅快照；断开后保留最后布局并每 2 s 重连。
-    pub(crate) fn start_workspace_connection(&mut self, cx: &mut Context<Self>) {
-        if self._workspace_connection_task.is_some() {
-            return;
-        }
-        self._workspace_connection_task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                let connecting = weak
-                    .update(cx, |this, cx| {
-                        this.workspace_retry_requested.set(false);
-                        this.workspace.connection = ConnectionState::Connecting;
-                        this.status = Some(crossh_core::i18n::text("workspace.connecting"));
-                        cx.notify();
-                        !this.shutdown_in_progress
-                    })
-                    .unwrap_or(false);
-                if !connecting {
-                    break;
-                }
-
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                crate::app::bootstrap::runtime().spawn(async move {
-                    let _ = tx.send(WorkspaceConnection::connect().await);
-                });
-                let connected = match rx.recv().await {
-                    Some(Ok(connection)) => {
-                        let connection = Arc::new(connection);
-                        let snapshot = connection.current();
-                        let applied = weak
-                            .update(cx, |this, cx| {
-                                this.workspace.connection = ConnectionState::Connected;
-                                this.workspace_ready = true;
-                                this.workspace_connection = Some(connection.clone());
-                                this.status = None;
-                                this.apply_workspace_snapshot((*snapshot).clone(), cx);
-                                cx.notify();
-                            })
-                            .is_ok();
-                        applied.then_some(connection)
-                    }
-                    Some(Err(error)) => {
-                        let message = error.to_string();
-                        let _ = weak.update(cx, |this, cx| {
-                            this.workspace.connection = ConnectionState::Error(message.clone());
-                            this.workspace_connection = None;
-                            this.status = Some(
-                                rust_i18n::t!(
-                                    "workspace.connection_failed",
-                                    error = message.as_str()
-                                )
-                                .to_string(),
-                            );
-                            cx.notify();
-                        });
-                        None
-                    }
-                    None => None,
-                };
-
-                if let Some(connection) = connected {
-                    let mut snapshots = connection.snapshots();
-                    loop {
-                        // ponytail: 事件驱动等 watch 推送，不再 100ms 空转轮询。
-                        if snapshots.changed().await.is_err() {
-                            break;
-                        }
-                        let snapshot = snapshots.borrow_and_update().clone();
-                        let _ = weak.update(cx, |this, cx| {
-                            this.apply_workspace_snapshot((*snapshot).clone(), cx);
-                        });
-                    }
-                    let _ = weak.update(cx, |this, cx| {
-                        this.workspace.connection = ConnectionState::Error(
-                            crossh_core::i18n::text("workspace.connection_closed"),
-                        );
-                        this.workspace_connection = None;
-                        this.status = Some(crossh_core::i18n::text("workspace.reconnecting"));
-                        cx.notify();
-                    });
-                }
-
-                let retry = weak
-                    .update(cx, |this, _| !this.shutdown_in_progress)
-                    .unwrap_or(false);
-                if !retry {
-                    break;
-                }
-                // 2s 等待拆成 100ms 步进：点「立即重试」置位即跳出，不等满节拍。
-                for _ in 0..20 {
-                    let requested = weak
-                        .update(cx, |this, _cx| {
-                            this.workspace_retry_requested.replace(false)
-                        })
-                        .unwrap_or(true);
-                    if requested {
-                        break;
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(100))
-                        .await;
-                }
-            }
-        }));
-    }
-
     pub(crate) fn apply_workspace_snapshot(
         &mut self,
         snapshot: crossh_session::workspace::WorkspaceSnapshot,
@@ -134,7 +26,8 @@ impl AppShell {
     }
 
     /// 按快照对齐终端视图：会话 id 变化（daemon 重启）时重建同一 pane 的视图。
-    fn sync_pane_views(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_pane_views(&mut self, cx: &mut Context<Self>) {
+        let daemon_addr = self.active_daemon_addr();
         let live = self.workspace.live_panes();
         self.retain_live_panes(&live);
 
@@ -162,12 +55,16 @@ impl AppShell {
             if !needs_view {
                 continue;
             }
+            let Some(addr) = daemon_addr.clone() else {
+                continue;
+            };
             self.workspace.pane_views.remove(&pane.id);
             self.workspace.pane_subscriptions.remove(&pane.id);
             self.workspace
                 .pane_sessions
                 .insert(pane.id, session_id.clone());
             let terminal = TerminalView::from_daemon_attach(
+                addr,
                 session_id,
                 pane.cwd.clone(),
                 self.terminal_settings.clone(),
@@ -244,11 +141,15 @@ impl AppShell {
     }
 
     fn schedule_default_command(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        let workspace_key = self.active_workspace_key();
         cx.spawn(async move |weak, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(500))
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if this.active_workspace_key() != workspace_key {
+                    return;
+                }
                 this.maybe_run_default_command(pane_id, cx);
             });
         })
@@ -305,8 +206,9 @@ impl AppShell {
         };
         let title = crossh_core::i18n::text(title_key).replace("{app}", &app);
         let body = crossh_core::i18n::text(body_key).replace("{msg}", &msg);
+        let workspace_uid = self.active_workspace_uid().unwrap_or(0);
         cx.show_system_notification(gpui::SystemNotification {
-            tag: program_notification_tag(pane_id, new.id.as_deref()).into(),
+            tag: program_notification_tag(workspace_uid, pane_id, new.id.as_deref()).into(),
             title: title.into(),
             body: body.into(),
             actions: Vec::new(),
@@ -355,35 +257,6 @@ impl AppShell {
         self.send_workspace_op(WorkspaceOp::OpenProject { root }, cx);
     }
 
-    /// 切换本地/远端目标后重建连接与 pane 视图（旧 DaemonLink 不能跨 daemon 复用）。
-    pub(crate) fn switch_remote_target(&mut self, cx: &mut Context<Self>) {
-        self.remote_mode = crossh_session::configured_is_remote();
-        // Scratch 终端持常驻 DaemonLink：必须关闭实体而不是仅隐藏，否则会留在新旧 daemon 间串连。
-        self.close_scratch_for_shutdown(cx);
-        self.system_monitor.visible = false;
-        self.hide_link_preview(cx);
-        self.workspace_connection = None;
-        self.workspace.pane_views.clear();
-        self.workspace.pane_sessions.clear();
-        self.workspace.pane_subscriptions.clear();
-        self.workspace.compose.clear();
-        self.workspace.git_status.clear();
-        self.workspace.git_refresh.clear();
-        self.workspace.default_command_runs.clear();
-        self.workspace.program_last.clear();
-        self.workspace.program_throttle.clear();
-        self.workspace.snapshot = crossh_session::workspace::WorkspaceSnapshot {
-            revision: 0,
-            active_project: None,
-            projects: Vec::new(),
-            storage_error: None,
-        };
-        self.workspace_ready = false;
-        self._workspace_connection_task.take();
-        self.start_workspace_connection(cx);
-        cx.notify();
-    }
-
     pub(crate) fn focus_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
         // 本地乐观：先切快照活动位置，tab 标题/状态点/后缀/tooltip 立刻跟随被点
         // pane，不等 daemon 新 revision 回放（到达后自然收敛，同 revision 合并
@@ -430,8 +303,7 @@ impl AppShell {
 
     /// 错误 pill / 状态栏连接指示器的「立即重试」：唤醒重连等待，不等 2s 节拍。
     pub(crate) fn retry_workspace_connection_now(&mut self, cx: &mut Context<Self>) {
-        self.workspace_retry_requested.set(true);
-        cx.notify();
+        self.retry_all_workspace_connections(cx);
     }
 
     pub(crate) fn activate_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {

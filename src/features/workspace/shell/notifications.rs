@@ -4,6 +4,9 @@
 //! 项目/tab/pane 激活并把焦点放回该 pane。
 
 use super::AppShell;
+use crate::features::workspace::status::{
+    ProgramNotificationTarget, parse_program_notification_tag,
+};
 use crossh_session::workspace::{PaneId, WorkspaceOp};
 use crossh_terminal_view::TerminalItem as _;
 use gpui::{Context, SystemNotificationResponse};
@@ -14,12 +17,29 @@ impl AppShell {
         response: SystemNotificationResponse,
         cx: &mut Context<Self>,
     ) -> bool {
-        // 程序状态通知：tag `program-status:{pane}:{id}`，直接解析 pane 跳转（复用 `reveal_pane`）
-        if let Some(tag) = response.tag.as_ref().strip_prefix("program-status:")
-            && let Some(pane_str) = tag.split(':').next()
-            && let Ok(pane_id) = pane_str.parse::<u64>()
-        {
-            let pane_id = PaneId(pane_id);
+        // 程序状态通知：tag `program-status:{workspace_uid}:{pane}:{id}`（旧格式
+        // `program-status:{pane}:{id}` 也兼容），先切回所属工作区再跳转 pane。
+        if let Some(target) = parse_program_notification_tag(response.tag.as_ref()) {
+            let pane_id = match target {
+                ProgramNotificationTarget::Workspace {
+                    workspace_uid,
+                    pane_id,
+                } => {
+                    if let Some(index) = self
+                        .workspaces
+                        .iter()
+                        .position(|slot| slot.uid == workspace_uid)
+                    {
+                        if index != self.active_workspace {
+                            self.switch_workspace(index, cx);
+                        }
+                        pane_id
+                    } else {
+                        return true;
+                    }
+                }
+                ProgramNotificationTarget::LegacyPane(pane_id) => pane_id,
+            };
             self.reveal_pane(pane_id, cx);
             if let Some(view) = self.workspace.pane_view(pane_id) {
                 view.request_focus(cx);
@@ -27,17 +47,35 @@ impl AppShell {
             cx.notify();
             return true;
         }
-        let hit = self
+        let active_hit = self
             .workspace
             .pane_views
             .iter()
             .find_map(|(pane_id, view)| {
                 view.handle_system_notification_response(&response, cx)
-                    .map(|focus| (*pane_id, focus))
+                    .map(|focus| (self.active_workspace, *pane_id, focus))
             });
-        let Some((pane_id, focus)) = hit else {
+        let hit = active_hit.or_else(|| {
+            self.workspaces
+                .iter()
+                .enumerate()
+                .find_map(|(index, slot)| {
+                    if index == self.active_workspace {
+                        return None;
+                    }
+                    let parked = slot.parked.as_ref()?;
+                    parked.state.pane_views.iter().find_map(|(pane_id, view)| {
+                        view.handle_system_notification_response(&response, cx)
+                            .map(|focus| (index, *pane_id, focus))
+                    })
+                })
+        });
+        let Some((index, pane_id, focus)) = hit else {
             return false;
         };
+        if index != self.active_workspace {
+            self.switch_workspace(index, cx);
+        }
         if focus {
             self.reveal_pane(pane_id, cx);
             if let Some(view) = self.workspace.pane_view(pane_id) {

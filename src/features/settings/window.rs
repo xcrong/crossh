@@ -1075,6 +1075,20 @@ fn update_status_presentation(status: &UpdateStatus) -> (String, gpui::Rgba) {
     }
 }
 
+/// 工作区切换写回 remote.toml 后，同步已打开的远端面板缓存。
+pub(crate) fn refresh_remote_config_ui(cfg: &crossh_session::remote::RemoteConfig, cx: &mut App) {
+    if let Some(window) = cx
+        .windows()
+        .iter()
+        .find_map(|handle| handle.downcast::<SettingsWindow>())
+    {
+        let _ = window.update(cx, |settings, _window, cx| {
+            settings.remote_config = cfg.clone();
+            cx.notify();
+        });
+    }
+}
+
 /// 设置窗口当前是否打开（供侧栏按钮高亮）。
 pub fn is_settings_window_open(cx: &App) -> bool {
     cx.windows()

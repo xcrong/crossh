@@ -139,6 +139,13 @@ impl AppShell {
         for view in self.workspace.pane_views.values() {
             view.apply_settings(settings.clone(), cx);
         }
+        for slot in &self.workspaces {
+            if let Some(parked) = &slot.parked {
+                for view in parked.state.pane_views.values() {
+                    view.apply_settings(settings.clone(), cx);
+                }
+            }
+        }
         if let Some(scratch) = &self.scratch_terminal {
             scratch.apply_settings(settings.clone(), cx);
         }

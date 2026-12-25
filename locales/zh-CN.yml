@@ -546,6 +546,12 @@ note:
     days_ago: "%{count} 天前"
 
 workspace:
+  local_workspace: 本机
+  clients: "%{count} 个 GUI"
+  switch_workspace: 切换工作区
+  manage_workspaces: 管理远端工作区…
+  connecting_short: 连接中…
+  not_connected: 未连接
   connecting: 正在连接工作区…
   connection_failed: "工作区连接失败：%{error}"
   connection_connected: 工作区已连接

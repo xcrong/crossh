@@ -215,7 +215,12 @@ impl WorkspaceActor {
                 false
             }
             WorkspaceCommand::AttachEnded => {
-                self.runtime.attached_clients = self.runtime.attached_clients.saturating_sub(1);
+                let before = self.runtime.attached_clients;
+                self.runtime.attached_clients = before.saturating_sub(1);
+                // 连接数变化才推给其余已接入 GUI；重复 detach 不产生重复快照。
+                if self.runtime.attached_clients != before {
+                    self.publish();
+                }
                 false
             }
             WorkspaceCommand::BindSession {
@@ -1010,7 +1015,7 @@ fn is_structural(op: &WorkspaceOp) -> bool {
 }
 
 fn runtime_fields_equal(a: &WorkspaceSnapshot, b: &WorkspaceSnapshot) -> bool {
-    if a.storage_error != b.storage_error {
+    if a.storage_error != b.storage_error || a.attached_clients != b.attached_clients {
         return false;
     }
     a.projects.len() == b.projects.len()
@@ -1672,6 +1677,7 @@ mod tests {
                 active_project: None,
                 projects: vec![],
                 storage_error: None,
+                attached_clients: 0,
             }
             .clone()
         }
@@ -1696,5 +1702,47 @@ mod tests {
             &crate::workspace::PaneNodeSnapshot::Leaf(a)
         ));
         let _ = snap(b);
+    }
+
+    #[tokio::test]
+    async fn attach_and_detach_updates_attached_client_count() {
+        let (mut handle, _effects) = spawn(Arc::new(OkSaver));
+        assert_eq!(handle.snapshots.borrow().attached_clients, 0);
+
+        let (reply, wait) = oneshot::channel();
+        handle
+            .commands
+            .send(WorkspaceCommand::Attach { reply })
+            .unwrap();
+        let first = wait.await.unwrap();
+        assert_eq!(first.attached_clients, 1);
+        assert_eq!(handle.snapshots.borrow().attached_clients, 1);
+
+        let (reply, wait) = oneshot::channel();
+        handle
+            .commands
+            .send(WorkspaceCommand::Attach { reply })
+            .unwrap();
+        let second = wait.await.unwrap();
+        assert_eq!(second.attached_clients, 2);
+        let published = wait_for(&mut handle, "attached clients 2", |snapshot| {
+            snapshot.attached_clients == 2
+        })
+        .await;
+        assert_eq!(published.attached_clients, 2);
+
+        handle.commands.send(WorkspaceCommand::AttachEnded).unwrap();
+        let after = wait_for(&mut handle, "attached clients 1", |snapshot| {
+            snapshot.attached_clients == 1
+        })
+        .await;
+        assert_eq!(after.attached_clients, 1);
+
+        handle.commands.send(WorkspaceCommand::AttachEnded).unwrap();
+        let after = wait_for(&mut handle, "attached clients 0", |snapshot| {
+            snapshot.attached_clients == 0
+        })
+        .await;
+        assert_eq!(after.attached_clients, 0);
     }
 }

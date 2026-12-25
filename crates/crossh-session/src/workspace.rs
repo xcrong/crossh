@@ -177,6 +177,9 @@ pub struct WorkspaceSnapshot {
     pub projects: Vec<ProjectSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_error: Option<StorageErrorInfo>,
+    /// 当前 attach 到该 daemon 工作区的 GUI 客户端数（运行时字段，不落盘）。
+    #[serde(default)]
+    pub attached_clients: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -555,6 +558,7 @@ impl Workspace {
                 })
                 .collect(),
             storage_error: runtime.storage_error.clone(),
+            attached_clients: runtime.attached_clients,
         }
     }
 
@@ -1666,5 +1670,14 @@ mod tests {
         fn tabs_is_empty(&self) -> bool {
             self.projects.iter().all(|project| project.tabs.is_empty())
         }
+    }
+
+    #[test]
+    fn snapshot_reports_runtime_attached_clients() {
+        let workspace = Workspace::new();
+        let mut runtime = Runtime::default();
+        assert_eq!(workspace.snapshot(&runtime).attached_clients, 0);
+        runtime.attached_clients = 3;
+        assert_eq!(workspace.snapshot(&runtime).attached_clients, 3);
     }
 }

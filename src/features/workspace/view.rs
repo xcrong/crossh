@@ -711,7 +711,9 @@ fn render_status_left_pane(
         target_group = target_group
             .child(render_open_in_editor_button(pane.cwd.clone(), shell, cx))
             .child(render_status_path(pane.cwd.clone(), cx));
-        if let Some(status) = shell.workspace.git_status.get(&pane.id) {
+        if !shell.remote_mode
+            && let Some(status) = shell.workspace.git_status.get(&pane.id)
+        {
             let sync = shell.git_sync.get(&pane.id);
             target_group = target_group.child(render_git_status(
                 status,
@@ -735,11 +737,16 @@ fn render_connection_indicator(shell: &AppShell, cx: &mut Context<AppShell>) -> 
     let tooltip = match state {
         ConnectionState::Connecting => i18n::text("workspace.connecting"),
         ConnectionState::Connected => {
-            if shell.remote_mode {
+            let base = if shell.remote_mode {
                 i18n::text("workspace.remote_connected")
             } else {
                 i18n::text("workspace.connection_connected")
-            }
+            };
+            let clients = shell.workspace.snapshot.attached_clients;
+            format!(
+                "{base} · {}",
+                rust_i18n::t!("workspace.clients", count = clients)
+            )
         }
         ConnectionState::Error(error) => {
             rust_i18n::t!("workspace.connection_failed", error = error.as_str()).to_string()
@@ -766,8 +773,9 @@ fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Di
         .flex()
         .items_center()
         .gap_1()
-        .child(render_connection_indicator(shell, cx))
-        .child(
+        .child(render_connection_indicator(shell, cx));
+    if !shell.remote_mode {
+        right = right.child(
             Button::new("status-scratch")
                 .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
                 .variant(ButtonVariant::Ghost)
@@ -782,9 +790,9 @@ fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Di
                 .tooltip(i18n::text("tooltip.scratch_terminal"))
                 .on_click(cx.listener(|this, _ev, window, cx| {
                     this.toggle_scratch_terminal(window, cx);
-                }))
-                .into_any_element(),
+                })),
         );
+    }
     if !shell.remote_mode
         && let Some(toggle) =
             crate::features::workspace::shell::link_preview::render_status_toggle(shell, cx)

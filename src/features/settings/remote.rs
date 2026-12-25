@@ -358,14 +358,26 @@ impl SettingsWindow {
         let name = pairing.host.clone();
         let mut cfg = remote::load_config().unwrap_or_default();
         cfg.add(RemoteBinding::from_pairing(name.clone(), &pairing));
-        cfg.active = Some(name);
+        cfg.active = Some(name.clone());
         self.persist_remote_config(cfg, Some(i18n::text("settings.remote_imported")), cx);
+        let key = crate::features::workspace::shell::WorkspaceKey::Remote(name);
+        self.write_to_shell(cx, |shell, cx| {
+            shell.switch_workspace_by_key(&key, cx);
+        });
     }
 
     fn use_remote(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         let mut cfg = remote::load_config().unwrap_or_default();
-        cfg.active = name.filter(|name| cfg.remotes.iter().any(|r| &r.name == name));
+        let name = name.filter(|name| cfg.remotes.iter().any(|r| &r.name == name));
+        cfg.active = name.clone();
+        let key = match &name {
+            Some(name) => crate::features::workspace::shell::WorkspaceKey::Remote(name.clone()),
+            None => crate::features::workspace::shell::WorkspaceKey::Local,
+        };
         self.persist_remote_config(cfg, Some(i18n::text("settings.remote_saved")), cx);
+        self.write_to_shell(cx, |shell, cx| {
+            shell.switch_workspace_by_key(&key, cx);
+        });
     }
 
     fn remove_remote(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -388,9 +400,7 @@ impl SettingsWindow {
         self.remote_config = cfg;
         self.remote_notice = notice;
         self.write_to_shell(cx, |shell, cx| {
-            if crossh_session::configured_is_remote() != shell.remote_mode {
-                shell.switch_remote_target(cx);
-            }
+            shell.sync_remote_workspaces(cx);
         });
         cx.notify();
     }

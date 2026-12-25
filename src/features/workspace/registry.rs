@@ -63,6 +63,7 @@ impl WorkspaceState {
                 active_project: None,
                 projects: Vec::new(),
                 storage_error: None,
+                attached_clients: 0,
             },
             pane_views: BTreeMap::new(),
             pane_sessions: BTreeMap::new(),

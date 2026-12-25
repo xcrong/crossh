@@ -45,3 +45,12 @@ and quick verification command for focused validation.
 The separate `docs/adr/` directory was removed; architecture is enforced by code (the crate dependency graph plus `scripts/check-architecture.sh`).
 
 Tabs use a recursive `PaneNode` tree: `Leaf(Pane)` or `Split { axis: Row | Column, ratio, first, second }`, with `ratio` clamped to `0.05..=0.95`. Nesting is supported without a fixed 2×2 limit.
+
+## Multi-Daemon Workspaces
+
+The GUI connects to the local daemon and every configured remote daemon at the same
+time, treating each daemon as its own workspace (`src/features/workspace/shell/workspaces.rs`).
+Switching workspaces swaps the active snapshot and parked terminal-view state without
+tearing down other daemons' connections or sessions. Workspace snapshots include the
+runtime `attached_clients` count (the number of GUI workspace connections attached to
+that daemon), which the workspace switcher and connection indicator display.

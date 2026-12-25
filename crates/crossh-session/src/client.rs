@@ -836,6 +836,15 @@ pub struct WorkspaceConnection {
     pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<WorkspaceMutateReply>>>>,
     snapshots: watch::Receiver<Arc<WorkspaceSnapshot>>,
     next_id: AtomicU64,
+    reader_task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for WorkspaceConnection {
+    fn drop(&mut self) {
+        // 只 drop 写半端不会关闭编辑后的 TCP：读任务仍持 ReadHalf。
+        // 连接被移除/替换时必须中止读任务，让对端读到 EOF 并触发 AttachEnded。
+        self.reader_task.abort();
+    }
 }
 
 impl WorkspaceConnection {
@@ -874,7 +883,7 @@ impl WorkspaceConnection {
         let pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<WorkspaceMutateReply>>>> =
             Arc::new(std::sync::Mutex::new(HashMap::new()));
         let reader_pending = pending.clone();
-        tokio::spawn(async move {
+        let reader_task = tokio::spawn(async move {
             loop {
                 let (kind, payload) = match read_frame(&mut reader).await {
                     Ok(frame) => frame,
@@ -911,6 +920,7 @@ impl WorkspaceConnection {
             pending,
             snapshots,
             next_id: AtomicU64::new(1),
+            reader_task,
         })
     }
 

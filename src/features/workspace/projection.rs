@@ -300,6 +300,7 @@ pub(crate) fn merge_snapshot(
 
     let mut current = current;
     current.storage_error = incoming.storage_error;
+    current.attached_clients = incoming.attached_clients;
     for project in &mut current.projects {
         let Some(next) = incoming
             .projects
@@ -436,6 +437,7 @@ mod tests {
                 },
             ],
             storage_error: None,
+            attached_clients: 0,
         }
     }
 
@@ -470,6 +472,7 @@ mod tests {
         use crossh_core::terminal::{ProgramSource, ProgramState, ProgramStatus};
         let current = snapshot();
         let mut incoming = current.clone();
+        incoming.attached_clients = 2;
         incoming.projects[0].available = false;
         incoming.projects[0].tabs[0].title = Some("changed".into());
         incoming.projects[0].tabs[0].active_pane = Some(PaneId(5));
@@ -503,6 +506,7 @@ mod tests {
         let merged = merge_snapshot(current, incoming);
         assert_eq!(merged.revision, 7);
         assert!(!merged.projects[0].available);
+        assert_eq!(merged.attached_clients, 2);
         // 布局与活动位置保持当前值。
         assert!(merged.projects[0].tabs[0].title.is_none());
         assert_eq!(merged.projects[0].tabs[0].active_pane, Some(PaneId(4)));

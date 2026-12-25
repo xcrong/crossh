@@ -82,7 +82,7 @@ pub fn render_sidebar(shell: &AppShell, window: &Window, cx: &mut Context<AppShe
             .size_full()
             .flex()
             .flex_col()
-            .child(render_sidebar_titlebar(cx))
+            .child(render_sidebar_titlebar(shell, cx))
             .child(render_sidebar_search(shell, search_focus, cx))
             .child(list)
             .child(render_sidebar_footer(cx))
@@ -94,7 +94,7 @@ pub fn render_sidebar(shell: &AppShell, window: &Window, cx: &mut Context<AppShe
     .into_any_element()
 }
 
-fn render_sidebar_titlebar(cx: &mut Context<AppShell>) -> AnyElement {
+fn render_sidebar_titlebar(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyElement {
     div()
         .relative()
         .h(px(theme::TITLEBAR_HEIGHT))
@@ -110,6 +110,7 @@ fn render_sidebar_titlebar(cx: &mut Context<AppShell>) -> AnyElement {
                 // logo 容器 30px 平铺色块，去掉边框让品牌标识更干净。
                 .w(px(30.))
                 .h(px(30.))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -117,15 +118,92 @@ fn render_sidebar_titlebar(cx: &mut Context<AppShell>) -> AnyElement {
                 .bg(theme::accent_soft())
                 .child(icons::logo(22.)),
         )
+        .child(render_workspace_switcher(shell, cx))
+        .child(sidebar_toggle_button("sidebar-collapse", true, cx))
+        .into_any_element()
+}
+
+/// 工作区切换按钮：像工作空间选择器一样展示当前 daemon 工作区并展开全部槽位。
+fn render_workspace_switcher(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyElement {
+    let label = shell.active_workspace_name();
+    let tooltip = shell.active_workspace_tooltip();
+    let entries = shell.workspace_menu_entries();
+    div()
+        .id("workspace-switcher")
+        .min_w_0()
+        .flex_1()
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .rounded(px(theme::RADIUS_SM))
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::surface()))
+        .tooltip(move |_window, cx| {
+            cx.new(|_| Tooltip::new(SharedString::from(tooltip.clone())))
+                .into()
+        })
+        .child(
+            icons::icon(icons::IconName::Server, 13.)
+                .flex_shrink_0()
+                .text_color(theme::muted_text()),
+        )
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text())
-                .child(SharedString::from("crossh")),
+                .child(SharedString::from(label)),
         )
-        .child(div().flex_1())
-        .child(sidebar_toggle_button("sidebar-collapse", true, cx))
+        .child(
+            icons::icon(icons::IconName::ChevronDown, 12.)
+                .flex_shrink_0()
+                .text_color(theme::muted_text()),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                this.open_context_menu(ev.position, entries.clone(), cx);
+            }),
+        )
+        .into_any_element()
+}
+
+/// 收起侧栏时的紧凑工作区入口：当前工作区名收进 tooltip，点击仍打开同一菜单。
+fn render_rail_workspace_switcher(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyElement {
+    let tooltip = shell.active_workspace_tooltip();
+    let entries = shell.workspace_menu_entries();
+    div()
+        .id("sidebar-rail-workspace")
+        .w(px(30.))
+        .h(px(30.))
+        .mb_1()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(theme::RADIUS_SM))
+        .cursor_pointer()
+        .text_color(theme::muted_text())
+        .border_1()
+        .border_color(theme::border_strong())
+        .hover(|style| style.bg(theme::surface()).text_color(theme::text()))
+        .tooltip(move |_window, cx| {
+            cx.new(|_| Tooltip::new(SharedString::from(tooltip.clone())))
+                .into()
+        })
+        .child(icons::icon(icons::IconName::Server, 15.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                this.open_context_menu(ev.position, entries.clone(), cx);
+            }),
+        )
         .into_any_element()
 }
 
@@ -263,7 +341,7 @@ pub fn render_sidebar_rail(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
                     div()
                         .w(px(30.))
                         .h(px(30.))
-                        .mb_2()
+                        .mb_1()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -271,6 +349,7 @@ pub fn render_sidebar_rail(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
                         .bg(theme::accent_soft())
                         .child(icons::logo(19.)),
                 )
+                .child(render_rail_workspace_switcher(shell, cx))
                 // 展开开关紧贴 logo：rail 里唯一的出路必须一眼可见。
                 .child(
                     div()

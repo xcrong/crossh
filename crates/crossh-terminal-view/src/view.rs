@@ -24,7 +24,7 @@ use terminal::theme::CrosshTheme;
 
 use crossh_ui::{icons, theme};
 
-use crate::daemon_link::{DaemonLink, LinkCmd, LinkMode, UiMsg};
+use crate::daemon_link::{DaemonLink, LinkCmd, LinkMode, LinkTarget, UiMsg};
 use crate::text;
 use crossh_core::terminal::{
     ShellCommandMarker, ShellPromptMarker, command_marker_from_title, local_terminal_tab_title,
@@ -236,21 +236,35 @@ impl TerminalView {
             cols: INITIAL_COLUMNS as u16,
             rows: INITIAL_ROWS as u16,
         };
-        Self::from_daemon(mode, Some(cwd.to_string_lossy().into_owned()), settings, cx)
+        Self::from_daemon(
+            LinkTarget::Local,
+            mode,
+            Some(cwd.to_string_lossy().into_owned()),
+            settings,
+            cx,
+        )
     }
 
-    /// 接入既有 daemon 会话（固定标签按 id 恢复）。
+    /// 接入既有 daemon 会话（固定标签按 id 恢复），addr 指向所属 daemon。
     pub fn from_daemon_attach(
+        addr: crossh_session::DaemonAddr,
         session_id: String,
         cwd: PathBuf,
         settings: TerminalSettings,
         cx: &mut App,
     ) -> Entity<Self> {
         let mode = LinkMode::Attach { id: session_id };
-        Self::from_daemon(mode, Some(cwd.to_string_lossy().into_owned()), settings, cx)
+        Self::from_daemon(
+            LinkTarget::Address(addr),
+            mode,
+            Some(cwd.to_string_lossy().into_owned()),
+            settings,
+            cx,
+        )
     }
 
     fn from_daemon(
+        target: LinkTarget,
         mode: LinkMode,
         initial_cwd: Option<String>,
         settings: TerminalSettings,
@@ -283,7 +297,7 @@ impl TerminalView {
 
         // 接入链路 + 服务端事件转发。
         let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiMsg>();
-        let link = DaemonLink::spawn(mode, out_rx, ui_tx);
+        let link = DaemonLink::spawn(target, mode, out_rx, ui_tx);
         entity.update(cx, |this, _| {
             this.daemon_link = Some(link);
         });

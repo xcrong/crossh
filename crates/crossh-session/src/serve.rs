@@ -895,6 +895,15 @@ async fn handle_workspace_attach(
     writer: &Arc<Mutex<ConnWriter>>,
     runtime: &WorkspaceRuntime,
 ) -> io::Result<()> {
+    // 同一连接重复 WorkspaceAttach：不重复计数/泄漏旧 forward，只重发当前快照。
+    if state.workspace_attached {
+        let snapshot = runtime.snapshots.borrow().clone();
+        let body = serde_json::to_vec(&*snapshot).unwrap_or_else(|e| {
+            log::error!("failed to encode workspace snapshot on re-attach: {e}");
+            Vec::new()
+        });
+        return send_frame(writer, MessageKind::WorkspaceSnapshot, &body).await;
+    }
     // 先订阅再 attach：订阅与快照之间不会漏掉发布。
     let mut updates = runtime.snapshots.clone();
     let (reply, wait) = oneshot::channel();

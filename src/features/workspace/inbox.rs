@@ -126,6 +126,7 @@ mod tests {
                 tabs,
             }],
             storage_error: None,
+            attached_clients: 0,
         }
     }
 
@@ -200,6 +201,7 @@ mod tests {
                 ],
             }],
             storage_error: None,
+            attached_clients: 0,
         };
         let entries = inbox_entries(&snapshot);
         assert_eq!(entries.len(), 3);

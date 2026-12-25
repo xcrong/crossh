@@ -193,9 +193,43 @@ pub(crate) fn throttle_key(pane_id: PaneId, id: Option<&str>) -> String {
     )
 }
 
-/// 通知 tag（与 `throttle_key` 同格式，供点击跳转解析）。
-pub(crate) fn program_notification_tag(pane_id: PaneId, id: Option<&str>) -> String {
-    throttle_key(pane_id, id)
+/// 通知 tag：`program-status:{workspace_uid}:{pane}:{id_or_root}`，点击时先定位工作区再跳转。
+pub(crate) fn program_notification_tag(
+    workspace_uid: u64,
+    pane_id: PaneId,
+    id: Option<&str>,
+) -> String {
+    let record = id.filter(|value| !value.is_empty()).unwrap_or("root");
+    format!("program-status:{workspace_uid}:{}:{record}", pane_id.0)
+}
+
+/// 程序状态通知点击目标：新格式带工作区 uid，旧格式只有 pane。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgramNotificationTarget {
+    Workspace { workspace_uid: u64, pane_id: PaneId },
+    LegacyPane(PaneId),
+}
+
+/// 解析程序状态通知 tag；新格式必须含第三段 `id_or_root`，避免旧格式中
+/// 纯数字 `id` 被误判为 `{uid}:{pane}`。
+pub(crate) fn parse_program_notification_tag(tag: &str) -> Option<ProgramNotificationTarget> {
+    let rest = tag.strip_prefix("program-status:")?;
+    let mut parts = rest.splitn(3, ':');
+    let first = parts.next()?;
+    let second = parts.next()?;
+    let third = parts.next();
+    if third.is_some()
+        && let (Ok(workspace_uid), Ok(pane)) = (first.parse::<u64>(), second.parse::<u64>())
+    {
+        return Some(ProgramNotificationTarget::Workspace {
+            workspace_uid,
+            pane_id: PaneId(pane),
+        });
+    }
+    first
+        .parse::<u64>()
+        .ok()
+        .map(|pane| ProgramNotificationTarget::LegacyPane(PaneId(pane)))
 }
 
 #[cfg(test)]
@@ -573,5 +607,23 @@ mod tests {
             "program-status:7:eu-west"
         );
         assert_eq!(throttle_key(PaneId(7), None), "program-status:7:root");
+        assert_eq!(
+            super::program_notification_tag(9, PaneId(7), Some("eu-west")),
+            "program-status:9:7:eu-west"
+        );
+        use super::{ProgramNotificationTarget, parse_program_notification_tag};
+        assert_eq!(
+            parse_program_notification_tag("program-status:9:7:eu-west"),
+            Some(ProgramNotificationTarget::Workspace {
+                workspace_uid: 9,
+                pane_id: PaneId(7),
+            })
+        );
+        // 旧格式 id 恰好为纯数字时仍是两段，必须按 LegacyPane 解析。
+        assert_eq!(
+            parse_program_notification_tag("program-status:7:42"),
+            Some(ProgramNotificationTarget::LegacyPane(PaneId(7)))
+        );
+        assert_eq!(parse_program_notification_tag("other:7:42"), None);
     }
 }

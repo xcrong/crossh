@@ -9,8 +9,14 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crossh_session::{Client, ServerEvent};
+use crossh_session::{Client, DaemonAddr, ServerEvent};
 use tokio::sync::mpsc;
+
+/// 接入的 daemon 目标：本机按需拉起，或显式地址（远端/多工作区 pane 归属）。
+pub enum LinkTarget {
+    Local,
+    Address(DaemonAddr),
+}
 
 /// 建链模式：新建交互会话，或接入既有会话（固定标签恢复）。
 pub enum LinkMode {
@@ -62,12 +68,13 @@ pub struct DaemonLink {
 
 impl DaemonLink {
     pub fn spawn(
+        target: LinkTarget,
         mode: LinkMode,
         out_rx: async_channel::Receiver<Vec<u8>>,
         ui_tx: mpsc::UnboundedSender<UiMsg>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let task = daemon_runtime().spawn(run_link(mode, out_rx, cmd_rx, ui_tx));
+        let task = daemon_runtime().spawn(run_link(target, mode, out_rx, cmd_rx, ui_tx));
         Self {
             cmd_tx,
             _task: task,
@@ -92,12 +99,20 @@ fn daemon_runtime() -> &'static tokio::runtime::Runtime {
 }
 
 async fn run_link(
+    target: LinkTarget,
     mode: LinkMode,
     out_rx: async_channel::Receiver<Vec<u8>>,
     mut cmd_rx: mpsc::UnboundedReceiver<LinkCmd>,
     ui_tx: mpsc::UnboundedSender<UiMsg>,
 ) {
-    let mut client = match Client::connect().await {
+    let connected = match &target {
+        LinkTarget::Local => match crossh_session::ensure_daemon().await {
+            Ok(addr) => Client::connect_to(&addr).await,
+            Err(error) => Err(error),
+        },
+        LinkTarget::Address(addr) => Client::connect_to(addr).await,
+    };
+    let mut client = match connected {
         Ok(client) => client,
         Err(error) => {
             let _ = ui_tx.send(UiMsg::Dead(format!("cannot reach daemon: {error}")));

@@ -240,6 +240,10 @@ async fn assert_reconnect(
             && is_live(snapshot, ids.split_pane)
     })
     .await;
+    assert_eq!(
+        reconnected.attached_clients, 1,
+        "旧 WorkspaceConnection drop 后必须真正断开，不能残留计数"
+    );
     assert_eq!(layout_shape(&reconnected, ids.project_id), before_shape);
     assert_eq!(
         &tab_sessions(project(&reconnected, ids.project_id), ids.second_tab),

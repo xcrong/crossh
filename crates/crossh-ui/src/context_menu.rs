@@ -49,4 +49,8 @@ pub enum ShellMenuAction {
     RevealInFinder(PathBuf),
     /// 在项目内打开新终端。
     OpenProjectTerminal(u64),
+    /// 切换到指定 daemon 工作区（AppShell 工作区槽位下标）。
+    SwitchWorkspace(usize),
+    /// 打开设置窗口的远端工作区管理页。
+    ManageRemoteWorkspaces,
 }
