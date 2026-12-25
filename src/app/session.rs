@@ -4,6 +4,7 @@
 //! 各分支经 [`block_on`] 收敛，不再各自重复 `session_runtime` 样板。
 
 use super::cli::{DaemonAction, RemoteAction};
+use crossh_session::remote::Pairing;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -154,6 +155,7 @@ pub(crate) fn run_daemon_command(action: DaemonAction) -> i32 {
         DaemonAction::RemoteOn { port, host } => block_on(remote_on(port, host)),
         DaemonAction::RemoteOff => block_on(remote_off()),
         DaemonAction::RemotePair { host } => remote_pair(host),
+        DaemonAction::RemoteCode { host } => block_on(remote_code(host)),
     }
 }
 
@@ -240,34 +242,26 @@ async fn remote_off() -> i32 {
     }
 }
 
+fn current_lan_pairing(host: Option<String>) -> Result<crossh_session::remote::Pairing, String> {
+    let root = crossh_core::config::config_root().ok_or_else(|| "no config root".to_string())?;
+    let cred = crossh_session::remote::load_daemon_credentials_in(&root)
+        .filter(|cred| cred.enabled)
+        .ok_or_else(|| "LAN listening is off (run `crossh daemon remote on`)".to_string())?;
+    let active = crossh_session::remote::load_active_lan_in(&root)
+        .ok_or_else(|| "daemon is not listening on LAN".to_string())?;
+    let host = host.unwrap_or_else(crossh_session::remote::detect_lan_host);
+    let pairing = cred.pairing(&host).map_err(|error| error.to_string())?;
+    if pairing.fingerprint != active.fingerprint {
+        return Err("credentials differ from active listener".to_string());
+    }
+    Ok(pairing)
+}
+
 fn remote_pair(host: Option<String>) -> i32 {
-    use crossh_session::remote as r;
-    let root = match crossh_core::config::config_root() {
-        Some(root) => root,
-        None => {
-            eprintln!("crossh daemon remote pair: no config root");
-            return 1;
-        }
-    };
-    let Some(cred) = r::load_daemon_credentials_in(&root).filter(|c| c.enabled) else {
-        eprintln!(
-            "crossh daemon remote pair: LAN listening is off (run `crossh daemon remote on`)"
-        );
-        return 1;
-    };
-    let Some(active) = r::load_active_lan_in(&root) else {
-        eprintln!("crossh daemon remote pair: daemon is not listening on LAN");
-        return 1;
-    };
-    let host = host.unwrap_or_else(r::detect_lan_host);
-    match cred.pairing(&host) {
-        Ok(pair) if pair.fingerprint == active.fingerprint => {
-            println!("{}", pair.format());
+    match current_lan_pairing(host) {
+        Ok(pairing) => {
+            println!("{}", pairing.format());
             0
-        }
-        Ok(_) => {
-            eprintln!("crossh daemon remote pair: credentials differ from active listener");
-            1
         }
         Err(error) => {
             eprintln!("crossh daemon remote pair: {error}");
@@ -276,8 +270,50 @@ fn remote_pair(host: Option<String>) -> i32 {
     }
 }
 
+async fn remote_code(host: Option<String>) -> i32 {
+    let pairing = match current_lan_pairing(host) {
+        Ok(pairing) => pairing,
+        Err(error) => {
+            eprintln!("crossh daemon remote code: {error}");
+            return 1;
+        }
+    };
+    match crossh_session::publish_pairing_code(&pairing.format()).await {
+        Ok(code) => {
+            let minutes = (code.expires_in_seconds / 60).max(1);
+            println!("{}  (valid for {minutes} minutes)", code.code);
+            eprintln!(
+                "pairing URI (including token) is stored temporarily by the pairing service; anyone with this code can run commands on this device"
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!("crossh daemon remote code: {error}");
+            1
+        }
+    }
+}
+
+fn add_remote_binding(command: &str, name: String, pairing: Pairing) -> i32 {
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        eprintln!("{command}: name must be non-empty without whitespace");
+        return 2;
+    }
+    let mut cfg = crossh_session::remote::load_config().unwrap_or_default();
+    cfg.add(crossh_session::remote::RemoteBinding::from_pairing(
+        name.clone(),
+        &pairing,
+    ));
+    if let Err(error) = crossh_session::remote::save_config(&cfg) {
+        eprintln!("{command}: {error}");
+        return 1;
+    }
+    println!("added {name}");
+    0
+}
+
 pub(crate) fn run_remote_command(action: RemoteAction) -> i32 {
-    use crossh_session::remote::{self, Pairing, RemoteBinding};
+    use crossh_session::remote;
     match action {
         RemoteAction::Add { name, uri } => {
             let pairing = match Pairing::parse(&uri) {
@@ -287,18 +323,25 @@ pub(crate) fn run_remote_command(action: RemoteAction) -> i32 {
                     return 2;
                 }
             };
+            add_remote_binding("crossh remote add", name, pairing)
+        }
+        RemoteAction::AddCode { name, code } => {
             if name.is_empty() || name.contains(char::is_whitespace) {
-                eprintln!("crossh remote add: name must be non-empty without whitespace");
+                eprintln!("crossh remote add-code: name must be non-empty without whitespace");
                 return 2;
             }
-            let mut cfg = remote::load_config().unwrap_or_default();
-            cfg.add(RemoteBinding::from_pairing(name.clone(), &pairing));
-            if let Err(error) = remote::save_config(&cfg) {
-                eprintln!("crossh remote add: {error}");
-                return 1;
+            if !crossh_session::is_valid_pair_code(code.trim()) {
+                eprintln!("crossh remote add-code: pairing code must be 4 digits");
+                return 2;
             }
-            println!("added {name}");
-            0
+            let pairing = match block_on(crossh_session::redeem_pairing_code(&code)) {
+                Ok(pairing) => pairing,
+                Err(error) => {
+                    eprintln!("crossh remote add-code: {error}");
+                    return 1;
+                }
+            };
+            add_remote_binding("crossh remote add-code", name, pairing)
         }
         RemoteAction::List => {
             let cfg = remote::load_config().unwrap_or_default();

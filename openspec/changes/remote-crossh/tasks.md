@@ -27,3 +27,9 @@
 
 - [x] 5.1 全量定向测试与门禁：`cargo test -p crossh-session`、`cargo test -p crossh-terminal-view`、`cargo test -p crossh`；`cargo fmt --all -- --check`、`scripts/check-architecture.sh`
 - [ ] 5.2 手动验收清单（非自动化，跨平台由 CI 作业覆盖）：Linux GUI ↔ macOS daemon、Linux GUI ↔ Windows daemon 各跑一遍：导出/导入配对串（含指纹变更拒绝与重新配对）、打开仅远端存在的路径、断网重连续接、关闭监听后旧配对串失效；Windows 防火墙与 macOS「本地网络」授权提示记录在文档中
+
+## 6. 临时配对码与配对服务（第二信任入口）
+
+- [x] 6.1 `website/worker` 提供 `POST /api/pair` 与 `POST /api/pair/redeem`：校验配对串与设备 ID、4 位数字码 180 秒 TTL、一次性兑换、SQLite-backed `PairingStore` 唯一性插入/过期清理/原子兑换、DO `alarm()` 自动清理、按来源与全局限流（IPv6 按 `/64` 聚合）；生产使用全局 DO，预览按 hostname 隔离；`npm test` 覆盖校验/路由/流式请求体上限/限流辅助逻辑
+- [x] 6.2 `crates/crossh-session` 新增配对服务客户端（`rustls` + 根证书、发布构建仅 https 且校验 host/端口、超时与响应上限、错误响应解析）与匿名稳定 `device_id`（原子首次创建、损坏重建告警）；CLI `crossh daemon remote code` / `crossh remote add-code` 与 GUI「设置 → 远端」配对码生成/兑换接入，共享单行输入组件 `LineInput`（链接预览与配对码输入复用），输入框支持 Enter 提交、过期自动清除与复制过期提示、`lan_busy` 互斥
+- [x] 6.3 设置页、CLI 与 `README.md` / `website/README.md` 明示含令牌配对串上传暂存、持有配对码等同命令执行权限及不上传令牌的替代方式；更新 `remote-crossh` 规范、设计与 review 记录

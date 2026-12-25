@@ -59,7 +59,7 @@ settings:
   remote: Remote
   about: About
   remote_host_title: LAN listener on this device
-  remote_host_hint: "Allow LAN peers to pair with this device's daemon. Pairing grants shell access to this machine."
+  remote_host_hint: "Allow LAN peers to pair with this device's daemon using a pairing URI or a temporary pairing code. Pairing grants shell access to this machine. Generating a code uploads the full pairing URI (including the token) to crossh.xcrong.me for up to 3 minutes; it is deleted on redemption or expiry. Copy the pairing URI instead to avoid uploading the token."
   remote_lan_enable: Allow LAN connections
   remote_lan_on: Listening — copy the pairing URI to another device
   remote_lan_off: Off — loopback only
@@ -67,8 +67,21 @@ settings:
   remote_lan_timeout: Daemon did not respond; retry
   remote_copy_pairing: Copy pairing URI
   remote_pairing_copied: Pairing URI copied to clipboard
+  remote_generate_code: Generate code
+  remote_code_generating: Generating pairing code…
+  remote_code_valid: "Valid for about 3 minutes, single use; pairing URI with token stored by the service"
+  remote_copy_code: Copy code
+  remote_code_copied: Pairing code copied to clipboard
+  remote_code_expired: "Pairing code expired; generate a new one"
+  remote_code_invalid: Enter a 4-digit pairing code
+  remote_code_not_found: Pairing code not found or expired
+  remote_code_rate_limited: Too many attempts; try again later
+  remote_code_service_error: Pairing service unavailable
+  remote_code_redeeming: Redeeming pairing code…
   remote_client_title: Connect to another device's daemon
-  remote_hint: "On the daemon device enable LAN in Settings → Remote and copy the pairing URI, then import it here from your clipboard (CLI equivalent: `crossh daemon remote on`). Pairing grants shell access to that device."
+  remote_hint: "On the daemon device enable LAN in Settings → Remote and copy the pairing URI or generate a temporary pairing code, then import the URI or enter the 4-digit code here (CLI: `crossh daemon remote on` / `code`, `crossh remote add` / `add-code`). Pairing grants shell access to that device. A pairing code stores the pairing URI (including token) on crossh.xcrong.me for up to 3 minutes; use the pairing URI flow instead if you do not want to upload the token."
+  remote_use_code: Use code
+  remote_code_placeholder: 4-digit code
   remote_paste: Import pairing from clipboard
   remote_use_local: Use local daemon
   remote_use: Use

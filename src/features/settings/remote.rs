@@ -1,6 +1,6 @@
 //! 设置窗口的 Remote Crossh 面板：本机 daemon 的 LAN 开关/配对串与远端绑定管理。
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, Styled,
@@ -8,6 +8,9 @@ use gpui::{
 };
 
 use crossh_core::i18n;
+use crossh_session::pairing_service::{
+    PairingServiceError, is_valid_pair_code, publish_pairing_code, redeem_pairing_code,
+};
 use crossh_session::remote::{self, Pairing, RemoteBinding, RemoteConfig};
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{Button, ButtonSize, ButtonVariant, Stepper, ToggleSwitch};
@@ -115,6 +118,8 @@ impl SettingsWindow {
         let status = self.lan_error.clone().unwrap_or_else(|| {
             if self.lan_busy {
                 i18n::text("settings.remote_lan_pending")
+            } else if self.lan_code_busy {
+                i18n::text("settings.remote_code_generating")
             } else if self.lan_enabled {
                 i18n::text("settings.remote_lan_on")
             } else {
@@ -141,50 +146,8 @@ impl SettingsWindow {
                     .text_color(theme::muted_text())
                     .child(i18n::text("settings.remote_host_hint")),
             )
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        ToggleSwitch::new("settings-remote-lan-toggle")
-                            .on(self.lan_enabled)
-                            .on_toggle({
-                                let entity = cx.entity();
-                                move |value, _ev, _window, cx| {
-                                    entity.update(cx, |this, cx| this.toggle_lan(value, cx));
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme::text())
-                            .child(i18n::text("settings.remote_lan_enable")),
-                    )
-                    .child(
-                        Stepper::new("settings-remote-lan-port")
-                            .value(format!("{}", self.lan_port))
-                            .on_decrease(cx.listener(|this, _ev, _window, cx| {
-                                this.adjust_port(-1, cx);
-                            }))
-                            .on_increase(cx.listener(|this, _ev, _window, cx| {
-                                this.adjust_port(1, cx);
-                            })),
-                    )
-                    .children(self.lan_pairing.clone().map(|_| {
-                        Button::new("settings-remote-copy-pairing")
-                            .size(ButtonSize::Small)
-                            .variant(ButtonVariant::Secondary)
-                            .icon(icons::icon(icons::IconName::Copy, 13.))
-                            .label(i18n::text("settings.remote_copy_pairing"))
-                            .on_click(cx.listener(|this, _ev, _window, cx| {
-                                this.copy_pairing(cx);
-                            }))
-                    })),
-            )
+            .child(self.render_lan_host_actions(cx))
+            .children(self.render_lan_code_row(cx))
             .child(
                 div()
                     .w_full()
@@ -193,6 +156,97 @@ impl SettingsWindow {
                     .child(status),
             )
             .into_any_element()
+    }
+
+    fn render_lan_host_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                ToggleSwitch::new("settings-remote-lan-toggle")
+                    .on(self.lan_enabled)
+                    .on_toggle({
+                        let entity = cx.entity();
+                        move |value, _ev, _window, cx| {
+                            entity.update(cx, |this, cx| this.toggle_lan(value, cx));
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .text_color(theme::text())
+                    .child(i18n::text("settings.remote_lan_enable")),
+            )
+            .child(
+                Stepper::new("settings-remote-lan-port")
+                    .value(format!("{}", self.lan_port))
+                    .on_decrease(cx.listener(|this, _ev, _window, cx| {
+                        this.adjust_port(-1, cx);
+                    }))
+                    .on_increase(cx.listener(|this, _ev, _window, cx| {
+                        this.adjust_port(1, cx);
+                    })),
+            )
+            .children(self.lan_pairing.clone().map(|_| {
+                Button::new("settings-remote-copy-pairing")
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Secondary)
+                    .icon(icons::icon(icons::IconName::Copy, 13.))
+                    .label(i18n::text("settings.remote_copy_pairing"))
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.copy_pairing(cx);
+                    }))
+            }))
+            .children(self.lan_pairing.clone().map(|_| {
+                Button::new("settings-remote-generate-code")
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Secondary)
+                    .label(i18n::text("settings.remote_generate_code"))
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.generate_code(cx);
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    fn render_lan_code_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let code = self.active_pairing_code()?;
+        Some(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(theme::accent())
+                        .text_size(px(18.))
+                        .child(code),
+                )
+                .child(
+                    div()
+                        .text_color(theme::muted_text())
+                        .text_size(px(12.))
+                        .child(i18n::text("settings.remote_code_valid")),
+                )
+                .child(
+                    Button::new("settings-remote-copy-code")
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .icon(icons::icon(icons::IconName::Copy, 13.))
+                        .label(i18n::text("settings.remote_copy_code"))
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.copy_pairing_code(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_remote_client_controls(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -212,6 +266,25 @@ impl SettingsWindow {
                     .w_full()
                     .text_color(theme::muted_text())
                     .child(i18n::text("settings.remote_hint")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.remote_code_input.clone())
+                    .child(
+                        Button::new("settings-remote-use-code")
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .label(i18n::text("settings.remote_use_code"))
+                            .on_click(cx.listener(|this, _ev, _window, cx| {
+                                this.redeem_code(cx);
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -247,10 +320,14 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    fn refresh_lan_state(&mut self) {
+    pub(crate) fn refresh_lan_state(&mut self) {
         let state = remote::lan_ui_state();
         self.lan_enabled = state.enabled;
         self.lan_port = state.port;
+        if self.lan_pairing != state.pairing {
+            self.lan_pairing_code = None;
+            self.lan_pairing_code_expires_at = None;
+        }
         self.lan_pairing = state.pairing;
         self.lan_error = state.error;
     }
@@ -271,6 +348,8 @@ impl SettingsWindow {
         }
         self.lan_busy = true;
         self.lan_error = None;
+        self.lan_pairing_code = None;
+        self.lan_pairing_code_expires_at = None;
         cx.notify();
         let port = self.lan_port;
         let task = crate::app::bootstrap::runtime().spawn(async move {
@@ -335,6 +414,132 @@ impl SettingsWindow {
             self.remote_notice = Some(i18n::text("settings.remote_pairing_copied"));
             cx.notify();
         }
+    }
+
+    fn active_pairing_code(&self) -> Option<String> {
+        let expires_at = self.lan_pairing_code_expires_at?;
+        if unix_ms_now() >= expires_at {
+            return None;
+        }
+        self.lan_pairing_code.clone()
+    }
+
+    fn copy_pairing_code(&mut self, cx: &mut Context<Self>) {
+        match self.active_pairing_code() {
+            Some(code) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(code));
+                self.remote_notice = Some(i18n::text("settings.remote_code_copied"));
+            }
+            None if self.lan_pairing_code.is_some() => {
+                self.lan_pairing_code = None;
+                self.lan_pairing_code_expires_at = None;
+                self.remote_notice = Some(i18n::text("settings.remote_code_expired"));
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn generate_code(&mut self, cx: &mut Context<Self>) {
+        if self.lan_code_busy || self.lan_busy {
+            return;
+        }
+        let Some(uri) = self.lan_pairing.clone() else {
+            return;
+        };
+        self.lan_code_busy = true;
+        self.lan_error = None;
+        cx.notify();
+        let task =
+            crate::app::bootstrap::runtime().spawn(async move { publish_pairing_code(&uri).await });
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|error| Err(PairingServiceError::Network(error.to_string())));
+            let expiry = result.as_ref().ok().map(|code| {
+                let wait_ms = code.expires_at_unix_ms.saturating_sub(unix_ms_now());
+                (code.code.clone(), Duration::from_millis(wait_ms))
+            });
+            let _ = this.update(cx, |this, cx| {
+                this.lan_code_busy = false;
+                match result {
+                    Ok(code) => {
+                        this.lan_pairing_code = Some(code.code);
+                        this.lan_pairing_code_expires_at = Some(code.expires_at_unix_ms);
+                        this.lan_error = None;
+                    }
+                    Err(error) => {
+                        this.lan_error = Some(pairing_error_text(&error));
+                    }
+                }
+                cx.notify();
+            });
+            if let Some((code_value, wait)) = expiry {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.lan_pairing_code.as_deref() == Some(code_value.as_str()) {
+                        this.lan_pairing_code = None;
+                        this.lan_pairing_code_expires_at = None;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn redeem_code(&mut self, cx: &mut Context<Self>) {
+        if self.remote_code_busy {
+            return;
+        }
+        let code = self.remote_code_input.read(cx).text();
+        if !is_valid_pair_code(&code) {
+            self.remote_notice = Some(i18n::text("settings.remote_code_invalid"));
+            cx.notify();
+            return;
+        }
+        self.remote_code_busy = true;
+        self.remote_notice = Some(i18n::text("settings.remote_code_redeeming"));
+        cx.notify();
+        let task =
+            crate::app::bootstrap::runtime().spawn(async move { redeem_pairing_code(&code).await });
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|error| Err(PairingServiceError::Network(error.to_string())));
+            let _ = this.update(cx, |this, cx| {
+                this.remote_code_busy = false;
+                match result {
+                    Ok(pairing) => {
+                        let name = pairing.host.clone();
+                        let mut cfg = remote::load_config().unwrap_or_default();
+                        cfg.add(RemoteBinding::from_pairing(name.clone(), &pairing));
+                        cfg.active = Some(name.clone());
+                        if let Err(error) = remote::save_config(&cfg) {
+                            this.remote_notice = Some(error.to_string());
+                            cx.notify();
+                            return;
+                        }
+                        this.remote_config = cfg;
+                        this.remote_code_input
+                            .update(cx, |input, cx| input.clear(cx));
+                        this.remote_notice = Some(i18n::text("settings.remote_imported"));
+                        this.write_to_shell(cx, |shell, cx| {
+                            shell.sync_remote_workspaces(cx);
+                        });
+                        let key = crate::features::workspace::shell::WorkspaceKey::Remote(name);
+                        this.write_to_shell(cx, |shell, cx| {
+                            shell.switch_workspace_by_key(&key, cx);
+                        });
+                    }
+                    Err(error) => {
+                        this.remote_notice = Some(pairing_error_text(&error));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn import_pairing(&mut self, cx: &mut Context<Self>) {
@@ -404,4 +609,28 @@ impl SettingsWindow {
         });
         cx.notify();
     }
+}
+
+fn pairing_error_text(error: &PairingServiceError) -> String {
+    match error {
+        PairingServiceError::InvalidCode => i18n::text("settings.remote_code_invalid"),
+        PairingServiceError::NotFound => i18n::text("settings.remote_code_not_found"),
+        PairingServiceError::RateLimited => i18n::text("settings.remote_code_rate_limited"),
+        PairingServiceError::InvalidUri(_)
+        | PairingServiceError::InvalidRequest(_)
+        | PairingServiceError::Unavailable
+        | PairingServiceError::Http(_)
+        | PairingServiceError::Network(_)
+        | PairingServiceError::Storage(_)
+        | PairingServiceError::InvalidResponse(_) => {
+            i18n::text("settings.remote_code_service_error")
+        }
+    }
+}
+
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }

@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+crossh-core = { path = "../crossh-core" }
 crossh-ui-base = { path = "../crossh-ui-base" }
 crossh-ui = { path = "../crossh-ui" }
 gpui = "0.3.0"

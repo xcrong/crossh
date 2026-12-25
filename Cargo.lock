@@ -1635,6 +1635,7 @@ dependencies = [
  "portable-pty",
  "rcgen",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "serial_test",
@@ -1698,6 +1699,7 @@ dependencies = [
 name = "crossh-ui-component"
 version = "0.59.0"
 dependencies = [
+ "crossh-core",
  "crossh-ui",
  "crossh-ui-base",
  "gpui",

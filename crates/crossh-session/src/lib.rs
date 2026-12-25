@@ -6,6 +6,7 @@ pub mod client;
 pub mod feed;
 pub mod handshake;
 pub mod instance;
+pub mod pairing_service;
 pub mod protocol;
 pub mod remote;
 pub mod serve;
@@ -22,6 +23,9 @@ pub use client::{
 pub use feed::{FeedState, FeedUpdate, program_state_name};
 pub use handshake::{HandshakeError, HandshakeRequest, HandshakeResult, verify_handshake};
 pub use instance::{Claim, DaemonAddr, claim_instance, remove_port_file_if_matches};
+pub use pairing_service::{
+    PairingCode, PairingServiceError, is_valid_pair_code, publish_pairing_code, redeem_pairing_code,
+};
 pub use protocol::{MAX_FRAME, MessageKind, decode_frame, encode_frame, write_frame_vectored};
 pub use session::{Ownership, OwnershipEvent, ReplayRing, SessionMeta, SessionOwner};
 pub use spawn::{ChildSession, OutputChunk, SpawnOptions};

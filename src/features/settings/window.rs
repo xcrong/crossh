@@ -5,6 +5,7 @@
 //! 这样终端重放、i18n 全局同步、最近目录同步等副作用都仍由主窗口统一处理。
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FontWeight,
@@ -20,7 +21,8 @@ use crossh_core::editor_launcher;
 use crossh_core::i18n::{self, LanguagePreference};
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
-    Button, ButtonSize, ButtonVariant, Select, SelectOption, Stepper, ToggleSwitch, scroll_y,
+    Button, ButtonSize, ButtonVariant, LineInput, Select, SelectOption, Stepper, ToggleSwitch,
+    scroll_y,
 };
 use crossh_update::UpdateCandidate;
 
@@ -80,8 +82,13 @@ pub struct SettingsWindow {
     pub(crate) lan_enabled: bool,
     pub(crate) lan_port: u16,
     pub(crate) lan_pairing: Option<String>,
+    pub(crate) lan_pairing_code: Option<String>,
+    pub(crate) lan_pairing_code_expires_at: Option<u64>,
     pub(crate) lan_error: Option<String>,
     pub(crate) lan_busy: bool,
+    pub(crate) lan_code_busy: bool,
+    pub(crate) remote_code_input: Entity<LineInput>,
+    pub(crate) remote_code_busy: bool,
 }
 
 impl SettingsWindow {
@@ -93,6 +100,25 @@ impl SettingsWindow {
             .map(|shell| shell.read(cx).updates.clone())
             .unwrap_or_else(|| cx.new(|_| UpdateController::new(loaded.updates.clone())));
         let updates_subscription = observe_update_status(&updates, cx);
+        let owner = cx.entity().downgrade();
+        let remote_code_input = cx.new(|cx| {
+            let mut input = LineInput::new("settings-remote-code-input", "", cx)
+                .placeholder(i18n::text("settings.remote_code_placeholder"))
+                .fixed_width(px(92.))
+                .text_size(px(12.))
+                .padding_x(px(10.));
+            input.set_sanitizer(Rc::new(|value| {
+                value
+                    .chars()
+                    .filter(|ch| ch.is_ascii_digit())
+                    .take(4)
+                    .collect()
+            }));
+            input.set_on_submit(Rc::new(move |_input, _window, cx| {
+                let _ = owner.update(cx, |this, cx| this.redeem_code(cx));
+            }));
+            input
+        });
         Self {
             shell,
             section: SettingsSection::General,
@@ -107,8 +133,13 @@ impl SettingsWindow {
             lan_enabled: lan.enabled,
             lan_port: lan.port,
             lan_pairing: lan.pairing,
+            lan_pairing_code: None,
+            lan_pairing_code_expires_at: None,
             lan_error: lan.error,
             lan_busy: false,
+            lan_code_busy: false,
+            remote_code_input,
+            remote_code_busy: false,
         }
     }
 
@@ -166,11 +197,7 @@ impl SettingsWindow {
     fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         if section == SettingsSection::Remote {
             self.remote_config = crossh_session::remote::load_config().unwrap_or_default();
-            let lan = crossh_session::remote::lan_ui_state();
-            self.lan_enabled = lan.enabled;
-            self.lan_port = lan.port;
-            self.lan_pairing = lan.pairing;
-            self.lan_error = lan.error;
+            self.refresh_lan_state();
         }
         self.section = section;
         self.scroll.set_offset(gpui::Point::new(px(0.), px(0.)));

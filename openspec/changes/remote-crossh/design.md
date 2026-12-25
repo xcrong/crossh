@@ -38,6 +38,9 @@
 6. **协议与版本兼容零改动。**
    `PROTOCOL_VERSION` 仍为 `3`，`MessageKind` 不变，`capabilities` 不变。两端版本不一致仍由现有 `HandshakeError::VersionMismatch` 拒绝；远程连接因 TLS 先建，不匹配时同样在交换会话数据前失败。
 
+7. **配对服务前置校验 + SQLite Durable Object 单实例暂存。**
+   4 位码空间仅 10,000，必须与短 TTL、一次性兑换、活跃码上限和限流配合；KV 的最终一致性与非原子兑换不适合作为唯一状态。Worker 在写入前校验配对串与设备 ID；单个 SQLite-backed DO 用同步事务完成唯一性插入、过期清理、`DELETE ... RETURNING` 原子兑换与限流计数，`alarm()` 到期清理明文配对串。限流计数落库避免 DO 驱逐重置；IPv6 按 `/64` 聚合；全局失败熔断要求多个独立来源同时失败，避免少数 IP 锁死所有合法兑换。服务只承担临时存储柜，不引入账号、鉴权或 NAT 穿透；设备 ID 仅作匿名统计，不参与鉴权。
+
 ## Risks / Trade-offs
 
 - [Risk] 配对串等同于目标机器的 shell 权限 → Mitigation：默认关闭、令牌 `0600`、不落日志、可一键关闭/轮换；UI 文案明确提示配对即授权。
@@ -45,6 +48,7 @@
 - [Risk] 证书轮换导致所有已配对客户端需重新导入 → Mitigation：指纹固定本来就是防中间人的代价；`remote pair` 输出新串，用户显式重配。
 - [Risk] 远端模式下本地附属功能突然消失被当成回归 → Mitigation：状态栏显示远端标识与连接原因，设置面板可见当前模式。
 - [Risk] 局域网明文令牌嗅探 → Mitigation：TLS 在 `Hello` 之前建立，令牌不出现在明文链路。
+- [Risk] 配对码服务暂存含令牌配对串，且 4 位码可被爆破或限流被滥用锁死 → Mitigation：180 秒 TTL、一次性兑换、到期 `alarm()` 清理、活跃码上限 64、按来源/全局限流与多来源熔断、设置页/CLI/README 明确披露并保留不上传令牌的局域网配对串路径。
 
 ## Verification Strategy
 

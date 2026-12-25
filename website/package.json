@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",
+    "test": "node --test worker/*.test.ts",
     "preview": "vite preview --port 8000",
     "deploy": "cf deploy"
   },

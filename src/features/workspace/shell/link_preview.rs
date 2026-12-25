@@ -14,33 +14,19 @@
 //!   否则它们会被网页盖住；页面状态保留，浮层关闭后直接重新显示。
 
 use std::cell::Cell;
-use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem, Context,
-    Element, ElementId, Entity, EntityInputHandler, FocusHandle, GlobalElementId, Hitbox,
-    HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton,
-    ParentElement as _, Pixels, Render, SharedString, Size, Style, Styled as _, UTF16Selection,
-    WeakEntity, Window, div, point, px,
+    AnimationExt, AnyElement, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
+    GlobalElementId, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, LayoutId,
+    MouseButton, ParentElement as _, Pixels, Render, SharedString, Size, Style, Styled as _,
+    WeakEntity, Window, div, px,
 };
 
 use super::AppShell;
 use crossh_core::i18n;
-use crossh_core::input_handler::{
-    editing_mark_text, editing_marked_range, editing_replace, editing_selected_range,
-    editing_unmark,
-};
-use crossh_core::text_editing::{
-    EditingKeystroke, TextEditingState, byte_index_for_utf16, handle_text_editing_key, utf16_len,
-    utf16_offset_for_byte, utf16_slice,
-};
-use crossh_ui::widgets::ime_caret_bounds;
 use crossh_ui::{icons, theme};
-use crossh_ui_component::{
-    Button, ButtonSize, ButtonVariant, TextInput, TextPointerEvent, TextPointerPhase,
-    text_offset_for_point,
-};
+use crossh_ui_component::{Button, ButtonSize, ButtonVariant, LineInput};
 
 /// 卡片占视口的比例：与临时终端抽屉同一档"大卡片"观感。
 const CARD_WIDTH_RATIO: f32 = 0.78;
@@ -59,273 +45,11 @@ document.addEventListener('keydown', function (event) {
 }, true);
 "#;
 
-/// 地址栏：可编辑的网址输入框（选区 / IME / 剪贴板复用 `TextEditingState`）。
-///
-/// 自己实现 `EntityInputHandler`：IME 文本只进这一张输入框，不进 `AppShell`
-/// 的输入字段分发表（那张表服务 shell 级浮层，预览卡片是独立实体）。
-struct LinkAddress {
-    state: TextEditingState,
-    /// 当前页面真实地址（用来判断用户是否已改写输入框）。
-    page: SharedString,
-    focus: FocusHandle,
-    shell: WeakEntity<AppShell>,
-    /// 输入框内容区 bounds：IME 命中测试按它把点击坐标换算成字符索引。
-    last_text_bounds: Option<Bounds<Pixels>>,
-}
-
-impl LinkAddress {
-    fn new(url: &str, shell: WeakEntity<AppShell>, cx: &mut Context<Self>) -> Self {
-        Self {
-            state: TextEditingState::new(url),
-            page: SharedString::from(url.to_string()),
-            focus: cx.focus_handle(),
-            shell,
-            last_text_bounds: None,
-        }
-    }
-
-    /// 强制展示给定地址（回车导航 / 点链接复用预览后）。
-    fn show_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.page = SharedString::from(url.to_string());
-        self.state = TextEditingState::new(url);
-        cx.notify();
-    }
-
-    /// 页面自己跳转（重定向 / 页内链接）后同步：用户改写过的输入不被吞掉。
-    fn set_page_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        if self.page.as_ref() == url {
-            return;
-        }
-        if self.state.value == self.page.as_ref() {
-            self.state = TextEditingState::new(url);
-            cx.notify();
-        }
-        self.page = SharedString::from(url.to_string());
-    }
-
-    /// 回车提交：在自身状态内完成地址归一化与展示，再请 shell 导航。
-    ///
-    /// 归一化放这里是因为 `navigate_link_preview` 运行在 `AppShell` 的 lease 内，
-    /// 回去 `address.update(...)` 会在同一实体二次 lease 而 panic。
-    fn commit(&mut self, cx: &mut Context<Self>) {
-        let address = self.state.value.trim().to_owned();
-        if address.is_empty() {
-            return;
-        }
-        let Some(url) = normalize_address(&address) else {
-            // 非 http(s)（`file:` / `mailto:`）：与链接点击一致交系统浏览器。
-            cx.open_url(&address);
-            return;
-        };
-        self.show_url(&url, cx);
-        let shell = self.shell.clone();
-        let _ = shell.update(cx, |shell, cx| shell.navigate_link_preview(&url, cx));
-    }
-
-    fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        // enter 是导航提交 > 通用编辑；escape 不拦，冒泡到 shell 关预览。
-        if keystroke.key == "enter" || keystroke.key == "return" {
-            self.commit(cx);
-            return;
-        }
-        let primary = keystroke.modifiers.control || keystroke.modifiers.platform;
-        let paste_text = if primary && keystroke.key == "v" {
-            cx.read_from_clipboard().and_then(|item| {
-                item.into_entries().find_map(|entry| match entry {
-                    ClipboardEntry::String(value) => Some(value.text),
-                    _ => None,
-                })
-            })
-        } else {
-            None
-        };
-        let editing = EditingKeystroke {
-            key: keystroke.key.clone(),
-            key_char: keystroke.key_char.clone(),
-            control: keystroke.modifiers.control,
-            platform: keystroke.modifiers.platform,
-            shift: keystroke.modifiers.shift,
-        };
-        let result = handle_text_editing_key(&mut self.state, &editing, paste_text.as_deref());
-        if let Some(text) = result.copy_text {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-        if result.handled {
-            cx.notify();
-        }
-    }
-
-    /// 地址栏鼠标选区：按压 / 拖动 / 松开交给 `TextEditingState` 的指针方法，
-    /// 顺带缓存内容区 bounds 供 IME 命中测试复用。
-    fn handle_pointer(
-        &mut self,
-        event: &TextPointerEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Up 的 bounds 只是兜底（可能来自 `Bounds::default`），不覆盖按下 / 拖动记下的值。
-        if !matches!(event.phase, TextPointerPhase::Up) {
-            self.last_text_bounds = Some(event.text_bounds);
-        }
-        let changed = match event.phase {
-            TextPointerPhase::Down => {
-                self.state
-                    .pointer_down(event.byte_offset, event.extend, event.click_count)
-            }
-            TextPointerPhase::Drag => self.state.pointer_drag(event.byte_offset),
-            TextPointerPhase::Up => self.state.pointer_up(),
-        };
-        if changed {
-            cx.notify();
-        }
-    }
-}
-
-impl EntityInputHandler for LinkAddress {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        _adjusted_range: &mut Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        Some(utf16_slice(&self.state.value, range))
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let selection = editing_selected_range(&self.state);
-        Some(UTF16Selection {
-            range: selection.range,
-            reversed: selection.reversed,
-        })
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        editing_marked_range(&self.state)
-    }
-
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        editing_unmark(&mut self.state);
-        window.invalidate_character_coordinates();
-        cx.notify();
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        replacement_range: Option<Range<usize>>,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        editing_replace(&mut self.state, replacement_range, text);
-        window.invalidate_character_coordinates();
-        cx.notify();
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        _range: Option<Range<usize>>,
-        new_text: &str,
-        _new_selected_range: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        editing_mark_text(&mut self.state, new_text);
-        window.invalidate_character_coordinates();
-        cx.notify();
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range: Range<usize>,
-        element_bounds: Bounds<Pixels>,
-        window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        // 平台每次查询都带最新布局，顺手刷新命中测试用的内容区 bounds。
-        self.last_text_bounds = Some(Bounds {
-            origin: point(
-                element_bounds.origin.x + ADDRESS_PADDING_X,
-                element_bounds.origin.y,
-            ),
-            size: element_bounds.size,
-        });
-        let cursor = byte_index_for_utf16(&self.state.value, range.start);
-        Some(ime_caret_bounds(
-            window,
-            element_bounds,
-            &self.state.value[..cursor],
-            ADDRESS_TEXT_SIZE,
-            ADDRESS_PADDING_X,
-            px(0.),
-        ))
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        point: gpui::Point<Pixels>,
-        window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        let bounds = self.last_text_bounds?;
-        let offset = text_offset_for_point(
-            window,
-            &self.state.value,
-            point.x - bounds.origin.x,
-            ADDRESS_TEXT_SIZE,
-        );
-        Some(utf16_offset_for_byte(&self.state.value, offset))
-    }
-
-    fn text_length_utf16(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        Some(utf16_len(&self.state.value))
-    }
-}
-
-impl Render for LinkAddress {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.state.value.is_empty();
-        TextInput::new("link-preview-address", self.focus.clone())
-            .value(self.state.value.clone())
-            .placeholder(i18n::text("link_preview.address_placeholder"))
-            .ime_marked_text(self.state.ime_marked_text.clone())
-            .selection(self.state.selection())
-            .cursor(self.state.cursor)
-            .text_color(if empty {
-                theme::faint_text()
-            } else {
-                theme::text()
-            })
-            .bg(theme::canvas())
-            .height(px(28.))
-            .padding_x(ADDRESS_PADDING_X)
-            .text_size(ADDRESS_TEXT_SIZE)
-            .flex_1()
-            .entity(cx.entity())
-            .on_key_down(cx.listener(Self::handle_key))
-            .on_pointer_select(cx.listener(Self::handle_pointer))
-    }
-}
-
 /// 单例链接预览：只保留一个原生 WebView，换链接时复用（保留前进/后退历史）。
 pub(crate) struct LinkPreview {
     url: SharedString,
     webview: Rc<wry::WebView>,
-    address: Entity<LinkAddress>,
+    address: Entity<LineInput>,
     /// 上次同步给原生视图的窗口坐标，避免每帧重复 `set_bounds`。
     last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 页面正在加载：wry 只给 `PageLoadEvent::Started/Finished` 二态，没有进度。
@@ -337,7 +61,27 @@ impl LinkPreview {
     fn build(url: &SharedString, window: &mut Window, cx: &mut Context<AppShell>) -> Option<Self> {
         let shell = cx.entity().downgrade();
         let async_cx = cx.to_async();
-        let address = cx.new(|cx| LinkAddress::new(url.as_ref(), shell.clone(), cx));
+        let address_shell = shell.clone();
+        let address = cx.new(|cx| {
+            let mut input = LineInput::new("link-preview-address", url.as_ref(), cx)
+                .placeholder(i18n::text("link_preview.address_placeholder"))
+                .text_size(ADDRESS_TEXT_SIZE)
+                .padding_x(ADDRESS_PADDING_X)
+                .flex_1();
+            input.set_on_submit(Rc::new(move |input, _window, cx| {
+                let address = input.text().trim().to_owned();
+                if address.is_empty() {
+                    return;
+                }
+                let Some(url) = normalize_address(&address) else {
+                    cx.open_url(&address);
+                    return;
+                };
+                input.set_text(&url, cx);
+                let _ = address_shell.update(cx, |shell, cx| shell.navigate_link_preview(&url, cx));
+            }));
+            input
+        });
         let page_shell = shell.clone();
         let page_cx = async_cx.clone();
         let webview = wry::WebViewBuilder::new()
@@ -422,7 +166,7 @@ impl AppShell {
         // 每次打开都把地址栏校正到当前页（丢掉上次没回车提交的输入）。
         if let Some(preview) = self.link_preview.as_ref() {
             let address = preview.address.clone();
-            address.update(cx, |address, cx| address.show_url(url.as_ref(), cx));
+            address.update(cx, |input, cx| input.set_text(url.as_ref(), cx));
         }
 
         self.link_preview_visible = true;
@@ -437,13 +181,20 @@ impl AppShell {
             return;
         };
         preview.loading = loading;
-        preview.url = SharedString::from(url.to_string());
-        let address = preview.address.clone();
-        address.update(cx, |address, cx| address.set_page_url(url, cx));
+        if preview.url.as_ref() != url {
+            let old_page = preview.url.to_string();
+            let address = preview.address.clone();
+            address.update(cx, |input, cx| {
+                if input.text() == old_page {
+                    input.set_text(url, cx);
+                }
+            });
+            preview.url = SharedString::from(url.to_string());
+        }
         cx.notify();
     }
 
-    /// 地址栏回车后的导航（`url` 已归一化为 http(s)，地址栏由 `LinkAddress` 自己更新）。
+    /// 地址栏回车后的导航（`url` 已归一化为 http(s)，地址栏由输入框自己更新）。
     pub(crate) fn navigate_link_preview(&mut self, url: &str, cx: &mut Context<Self>) {
         let Some(preview) = self.link_preview.as_mut() else {
             return;
@@ -636,7 +387,7 @@ pub(crate) fn render_link_preview(
 
 /// 预览卡片 header：地址栏 + 后退 / 前进 / 刷新（加载中为停止）/ 外部打开 / 关闭。
 fn render_link_preview_header(
-    address: Entity<LinkAddress>,
+    address: Entity<LineInput>,
     webview: &Rc<wry::WebView>,
     loading: bool,
     external: SharedString,

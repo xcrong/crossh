@@ -24,12 +24,16 @@ pub(crate) enum DaemonAction {
     RemotePair {
         host: Option<String>,
     },
+    RemoteCode {
+        host: Option<String>,
+    },
 }
 
 /// 客户端远端绑定管理动作。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RemoteAction {
     Add { name: String, uri: String },
+    AddCode { name: String, code: String },
     List,
     Remove(String),
     Use(Option<String>),
@@ -141,18 +145,29 @@ fn parse_daemon_remote(mut args: impl Iterator<Item = String>) -> CliCommand {
             CliCommand::Daemon(DaemonAction::RemoteOn { port, host })
         }
         Some("off") if args.next().is_none() => CliCommand::Daemon(DaemonAction::RemoteOff),
-        Some("pair") => {
-            let rest: Vec<String> = args.collect();
-            let host = match rest.as_slice() {
-                [] => None,
-                [flag, value] if flag == "--host" => Some(value.clone()),
-                [other] => return CliCommand::Unknown(other.clone()),
-                _ => return CliCommand::Unknown("pair".to_string()),
-            };
-            CliCommand::Daemon(DaemonAction::RemotePair { host })
-        }
+        Some("pair") => match parse_optional_host("pair", args) {
+            Ok(host) => CliCommand::Daemon(DaemonAction::RemotePair { host }),
+            Err(unknown) => CliCommand::Unknown(unknown),
+        },
+        Some("code") => match parse_optional_host("code", args) {
+            Ok(host) => CliCommand::Daemon(DaemonAction::RemoteCode { host }),
+            Err(unknown) => CliCommand::Unknown(unknown),
+        },
         Some(other) => CliCommand::Unknown(other.to_string()),
         None => CliCommand::Unknown("remote".to_string()),
+    }
+}
+
+fn parse_optional_host(
+    command: &str,
+    args: impl Iterator<Item = String>,
+) -> Result<Option<String>, String> {
+    let rest: Vec<String> = args.collect();
+    match rest.as_slice() {
+        [] => Ok(None),
+        [flag, value] if flag == "--host" => Ok(Some(value.clone())),
+        [other] => Err(other.clone()),
+        _ => Err(command.to_string()),
     }
 }
 
@@ -161,6 +176,12 @@ fn parse_remote(mut args: impl Iterator<Item = String>) -> CliCommand {
         Some("add") => match (args.next(), args.next(), args.next()) {
             (Some(name), Some(uri), None) => CliCommand::Remote(RemoteAction::Add { name, uri }),
             _ => CliCommand::Unknown("add".to_string()),
+        },
+        Some("add-code") => match (args.next(), args.next(), args.next()) {
+            (Some(name), Some(code), None) => {
+                CliCommand::Remote(RemoteAction::AddCode { name, code })
+            }
+            _ => CliCommand::Unknown("add-code".to_string()),
         },
         Some("list") if args.next().is_none() => CliCommand::Remote(RemoteAction::List),
         Some("remove") => match (args.next(), args.next()) {
@@ -180,7 +201,7 @@ fn parse_remote(mut args: impl Iterator<Item = String>) -> CliCommand {
 /// 返回与 `print_help` 打印内容一致的帮助文本，便于测试与复用。
 pub(crate) fn help_text() -> String {
     format!(
-        "Crossh {} — Local-first terminal workspace (GPUI)\n\nUsage: crossh [COMMAND]\n       crossh open <path>\n\nLocal-first terminal workspace — manage projects, terminals and notes locally.\n\nCommands:\n  open        Open a project through the daemon, then focus or start the GUI.\n              Directories named like subcommands need no escaping: crossh open git\n  git         Open the Git Viewer for a directory\n  note        Open the Note Viewer\n  daemon      Manage the session daemon (status|start|stop|remote on|off|pair; stop keeps the layout)\n  remote      Manage paired remote daemons (add <name> <pairing-uri>|list|remove <name>|use <name|local>)\n  ls          List daemon sessions (columns: ID ROLE ALIVE PROGRAM PROJECT TAB PANE CWD)\n  run         Run a command in a new session, stream output, return its exit code\n  capture     Print a session's replay buffer (capture <id>)\n  help        Print help\n\nOptions:\n  -h, --help     Print help\n  -V, --version  Print version",
+        "Crossh {} — Local-first terminal workspace (GPUI)\n\nUsage: crossh [COMMAND]\n       crossh open <path>\n\nLocal-first terminal workspace — manage projects, terminals and notes locally.\n\nCommands:\n  open        Open a project through the daemon, then focus or start the GUI.\n              Directories named like subcommands need no escaping: crossh open git\n  git         Open the Git Viewer for a directory\n  note        Open the Note Viewer\n  daemon      Manage the session daemon (status|start|stop|remote on|off|pair|code; stop keeps the layout)\n  remote      Manage paired remote daemons (add <name> <pairing-uri>|add-code <name> <code>|list|remove <name>|use <name|local>)\n  ls          List daemon sessions (columns: ID ROLE ALIVE PROGRAM PROJECT TAB PANE CWD)\n  run         Run a command in a new session, stream output, return its exit code\n  capture     Print a session's replay buffer (capture <id>)\n  help        Print help\n\nOptions:\n  -h, --help     Print help\n  -V, --version  Print version",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -443,10 +464,27 @@ mod tests {
                 CliCommand::Daemon(DaemonAction::RemotePair { host: None }),
             ),
             (
+                vec!["daemon", "remote", "code"],
+                CliCommand::Daemon(DaemonAction::RemoteCode { host: None }),
+            ),
+            (
+                vec!["daemon", "remote", "code", "--host", "mac.local"],
+                CliCommand::Daemon(DaemonAction::RemoteCode {
+                    host: Some("mac.local".into()),
+                }),
+            ),
+            (
                 vec!["remote", "add", "mac", "crossh-remote://1.2.3.4:42731#f@t"],
                 CliCommand::Remote(RemoteAction::Add {
                     name: "mac".into(),
                     uri: "crossh-remote://1.2.3.4:42731#f@t".into(),
+                }),
+            ),
+            (
+                vec!["remote", "add-code", "mac", "1234"],
+                CliCommand::Remote(RemoteAction::AddCode {
+                    name: "mac".into(),
+                    code: "1234".into(),
                 }),
             ),
             (

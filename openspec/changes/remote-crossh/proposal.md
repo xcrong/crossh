@@ -13,6 +13,7 @@
 - 远程连接先建 TLS 再走现有 `Hello` 令牌握手，帧协议与能力集合不变；远程连接禁止 `Shutdown`，且不得触发任何本地 daemon 的拉起、停止或端口文件改写。
 - 客户端区分「本地模式」与「选定远端模式」：远端模式下跳过本地工作目录存在性检查（由远端 daemon 的 `is_dir` 与 `ProjectRootMissing` 判定），纯本地附属功能隐藏或禁用；未选远端时行为与现状完全一致。
 - 提供 CLI（`crossh daemon remote on/off/pair`、`crossh remote add/list/remove/use`）与 GUI 设置入口管理远端绑定，复用现有状态栏连接指示器与重连循环。
+- 可选地用 4 位临时配对码代替手动传递配对串：daemon 将完整配对串（含令牌）上传到 `crossh.xcrong.me` 的配对服务暂存最长 180 秒，一次性兑换；设置页与文档明确披露令牌上传与命令执行权限风险，用户仍可只用局域网配对串直连。
 
 ## Capabilities
 
@@ -30,6 +31,6 @@
 
 ## Impact
 
-- 受影响代码：`crates/crossh-session`（`instance.rs` 监听与凭证、`main.rs` LAN 开关装配、`client.rs` 地址与 TLS 传输、`serve.rs` 远程连接 `Shutdown` 限制）、`src/features/settings`（远端绑定存储与设置界面）、`src/features/workspace/shell/workspace_connection.rs`、`crates/crossh-terminal-view/src/daemon_link.rs`、`src/app/session.rs`、`src/app/cli.rs`、`src/infrastructure/tray.rs`。
+- 受影响代码：`crates/crossh-session`（`instance.rs` 监听与凭证、`main.rs` LAN 开关装配、`client.rs` 地址与 TLS 传输、`serve.rs` 远程连接 `Shutdown` 限制、`pairing_service.rs` 配对服务客户端与设备 ID）、`src/features/settings`（远端绑定存储、配对码输入与设置界面）、`src/features/workspace/shell/workspace_connection.rs`、`crates/crossh-terminal-view/src/daemon_link.rs`、`src/app/session.rs`、`src/app/cli.rs`、`src/infrastructure/tray.rs`、`website/worker`（配对码 API 与 Durable Object）。
 - 依赖：新增 `tokio-rustls`、`rustls`、`rcgen`（`rustls`/`ring` 已在 `Cargo.lock`）；令牌随机性复用已有的 `getrandom`。无新 crates 进入逻辑层，保持 `scripts/check-architecture.sh` 的 `gpui` 禁令。
-- 明确不在本期：QUIC / 连接迁移、mDNS 或广播自动发现、多 daemon 快照聚合、远端只读 exec、文件同步、跨公网直连、`Shutdown` 远程放行、工作区格式版本 bump。
+- 明确不在本期：QUIC / 连接迁移、mDNS 或广播自动发现、多 daemon 快照聚合、远端只读 exec、文件同步、跨公网直连、`Shutdown` 远程放行、工作区格式版本 bump。配对码服务只临时保管配对串，不解决 NAT 穿透或账号体系。
