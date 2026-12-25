@@ -59,7 +59,7 @@ settings:
   remote: 远端
   about: 关于
   remote_host_title: 本机 daemon 的局域网监听
-  remote_host_hint: "开启后局域网设备可用配对串或临时配对码接入本机 daemon，配对即授予本机命令执行权限。生成配对码会把含令牌的完整配对串上传到 crossh.xcrong.me 暂存（最多 3 分钟，过期或兑换即删除）；不想上传令牌请直接复制配对串。"
+  remote_host_hint: "开启后，局域网设备可用配对串或配对码接入并执行命令。生成配对码会把含令牌的配对串上传到 crossh.xcrong.me 暂存最多 3 分钟（兑换或过期即删除）；不想上传请直接复制配对串。"
   remote_lan_enable: 允许局域网连接
   remote_lan_on: 监听中 — 可复制配对串给其他设备
   remote_lan_off: 未开启 — 仅本机回环可连接
@@ -69,7 +69,7 @@ settings:
   remote_pairing_copied: 配对串已复制到剪贴板
   remote_generate_code: 生成配对码
   remote_code_generating: 正在生成配对码…
-  remote_code_valid: "约 3 分钟内有效、仅可使用一次；含令牌配对串已上传暂存"
+  remote_code_valid: "3 分钟内有效、仅可使用一次；含令牌配对串已上传暂存"
   remote_copy_code: 复制配对码
   remote_code_copied: 配对码已复制到剪贴板
   remote_code_expired: "配对码已过期，请重新生成"
@@ -79,7 +79,7 @@ settings:
   remote_code_service_error: 配对服务暂时不可用
   remote_code_redeeming: 正在兑换配对码…
   remote_client_title: 连接其他设备的 daemon
-  remote_hint: "在 daemon 所在设备的「设置 → 远端」开启局域网，复制配对串或生成临时配对码，再在本设备导入配对串或输入 4 位配对码（命令行：`crossh daemon remote on` / `code`，`crossh remote add` / `add-code`）。配对即授予该设备的命令执行权限；配对码会经 crossh.xcrong.me 暂存含令牌配对串最多 3 分钟，不想上传令牌请改用配对串导入。"
+  remote_hint: "在对方设备的「设置 → 远端」开启局域网，复制配对串或生成配对码，再在此导入或输入。配对即授予该设备命令执行权限；配对码经 crossh.xcrong.me 暂存含令牌配对串最多 3 分钟，不想上传请改用配对串导入。"
   remote_use_code: 使用配对码
   remote_code_placeholder: 4 位配对码
   remote_paste: 从剪贴板导入配对串

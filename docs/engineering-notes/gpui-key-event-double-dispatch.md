@@ -30,6 +30,21 @@ GPUI 按键事件从焦点元素向上冒泡，内层处理完没有 `stop_propa
 （如改名时 `⌘W` 仍关闭标签），现状保留、有意不动；改动将改变模态下
 全局快捷键可用性，需单独决策。
 
+## 平台 IME 二次投递（2026-12-25）
+
+症状：设置 → 远端配对码输入框打一个数字出现两个（`5` → `55`，受 4 位上限截断）。
+
+根因：`gpui_platform_macos` 的 `handle_key_event` 先跑 GPUI 回调；若回调未
+`stop_propagation`（返回 `propagate = true`），再把同一按键交给 `inputContext handleEvent:`，
+经 `insertText:` → `replace_text_in_range` 再插入一次。`LineInput::handle_key` 改了状态却
+没有截断，于是本机状态与 IME 各插一遍。
+
+规则：`LineInput`/`Compose`/搜索框等自行编辑文本的 `on_key_down` 在消费按键（含 sanitizer
+过滤掉的字符与 Enter）时必须 `stop_propagation`；未消费的导航/全局键仍放行。
+
+验证：`cargo test -p crossh-ui-component handled_key_stops_propagation`（派发单字符 KeyDown 后
+`result.propagate == false` 且文本只含一个字符）。
+
 ## 验证
 
 - `cargo test -p crossh command_palette`（含翻倍回归与关键词测试）。

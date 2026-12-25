@@ -121,6 +121,7 @@ impl LineInput {
             if let Some(handler) = self.on_submit.clone() {
                 handler(self, window, cx);
             }
+            cx.stop_propagation();
             return;
         }
         let primary = keystroke.modifiers.control || keystroke.modifiers.platform;
@@ -148,6 +149,7 @@ impl LineInput {
         let sanitized = self.apply_sanitizer();
         if result.handled || sanitized {
             cx.notify();
+            cx.stop_propagation();
         }
     }
 
@@ -316,5 +318,105 @@ impl Render for LineInput {
         } else {
             input.into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui::prelude::*;
+    use gpui::{
+        Context, Entity, EntityInputHandler, InputEvent, KeyDownEvent, Keystroke, Modifiers,
+        Render, TestAppContext, Window, WindowHandle, div, px, size,
+    };
+
+    use super::LineInput;
+
+    struct InputHost {
+        input: Entity<LineInput>,
+    }
+
+    impl Render for InputHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.input.clone())
+        }
+    }
+
+    /// 复刻 gpui_platform_macos 的按键投递：回调未截断（propagate）时，
+    /// 同一按键会再经 inputContext → insertText → replace_text_in_range 插入一次。
+    fn type_char(
+        window: &WindowHandle<InputHost>,
+        input: &Entity<LineInput>,
+        cx: &mut TestAppContext,
+        ch: &str,
+    ) -> bool {
+        let propagate = cx
+            .update_window((*window).into(), |_, window, cx| {
+                window
+                    .dispatch_event(
+                        KeyDownEvent {
+                            keystroke: Keystroke {
+                                key: ch.into(),
+                                key_char: Some(ch.into()),
+                                modifiers: Modifiers::default(),
+                            },
+                            is_held: false,
+                            prefer_character_input: false,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    )
+                    .propagate
+            })
+            .unwrap();
+        if propagate {
+            cx.update_window((*window).into(), |_, window, cx| {
+                input.update(cx, |input, cx| {
+                    input.replace_text_in_range(None, ch, window, cx);
+                });
+            })
+            .unwrap();
+        }
+        propagate
+    }
+
+    #[gpui::test]
+    fn handled_key_stops_propagation(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(320.), px(120.)), |window, cx| {
+            let input = cx.new(|cx| {
+                let mut input = LineInput::new("test-line-input", "", cx);
+                input.set_sanitizer(Rc::new(|value| {
+                    value
+                        .chars()
+                        .filter(|ch| ch.is_ascii_digit())
+                        .take(4)
+                        .collect()
+                }));
+                input
+            });
+            let focus = input.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            InputHost { input }
+        });
+        cx.run_until_parked();
+        let input = window.read_with(cx, |host, _| host.input.clone()).unwrap();
+
+        // 回归：逐键输入 5、0 各一次，旧实现会变成 5500。
+        assert!(!type_char(&window, &input, cx, "5"));
+        assert!(!type_char(&window, &input, cx, "0"));
+        cx.run_until_parked();
+        let text = window
+            .read_with(cx, |host, cx| host.input.read(cx).text())
+            .unwrap();
+        assert_eq!(text, "50");
+
+        // 被 sanitizer 过滤掉的字符同样已消费，不得再由平台 IME 插入。
+        assert!(!type_char(&window, &input, cx, "a"));
+        cx.run_until_parked();
+        let text = window
+            .read_with(cx, |host, cx| host.input.read(cx).text())
+            .unwrap();
+        assert_eq!(text, "50");
     }
 }
