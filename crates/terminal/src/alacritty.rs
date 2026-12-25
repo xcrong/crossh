@@ -522,7 +522,7 @@ impl Modes {
     }
 }
 
-fn terminal_modes_from_alacritty(mode: TermMode) -> Modes {
+pub(super) fn terminal_modes_from_alacritty(mode: TermMode) -> Modes {
     let mut terminal_modes = Modes::empty();
     add_terminal_mode(
         &mut terminal_modes,

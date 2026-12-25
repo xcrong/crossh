@@ -58,9 +58,9 @@ use crate::alacritty::{
     find_from_terminal_point, full_content_range, last_non_empty_lines, make_content, new_term,
     resize, sanitize_url_text, screen_lines, scroll_display, scroll_to_point, search_matches,
     selection_text, set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
-    toggle_vi_mode as toggle_term_vi_mode, total_lines, update_selection as update_term_selection,
-    update_selection_to_vi_cursor, update_vi_cursor_for_scroll, used_lines, vi_goto_point,
-    vi_motion,
+    terminal_modes_from_alacritty, toggle_vi_mode as toggle_term_vi_mode, total_lines,
+    update_selection as update_term_selection, update_selection_to_vi_cursor,
+    update_vi_cursor_for_scroll, used_lines, vi_goto_point, vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
@@ -381,6 +381,30 @@ impl BitOr for Modes {
 impl BitOrAssign for Modes {
     fn bitor_assign(&mut self, rhs: Self) {
         self.insert(rhs);
+    }
+}
+
+// 滚轮诊断只记录模式和字节，不记录终端内容；普通切换用 debug，异常快照用 info 留痕。
+fn wheel_mode_description(mode: Modes) -> String {
+    format!(
+        "{:?} [alt={} alternate={} mouse={} app_cursor={} sgr={} utf8={}]",
+        mode,
+        mode.contains(Modes::ALT_SCREEN),
+        mode.contains(Modes::ALTERNATE_SCROLL),
+        mode.intersects(Modes::MOUSE_MODE),
+        mode.contains(Modes::APP_CURSOR),
+        mode.contains(Modes::SGR_MOUSE),
+        mode.contains(Modes::UTF8_MOUSE),
+    )
+}
+
+fn log_wheel_mode_transition(context: &str, before: Modes, after: Modes) {
+    if before != after {
+        log::debug!(
+            "terminal mode transition ({context}): before={} after={}",
+            wheel_mode_description(before),
+            wheel_mode_description(after)
+        );
     }
 }
 
@@ -1460,8 +1484,11 @@ impl Terminal {
         let converted = convert_lf_to_crlf(bytes, &mut previous_byte_was_cr);
 
         let mut term = self.term.lock();
+        let before = terminal_modes_from_alacritty(*term.mode());
         self.output_processor.advance(&mut *term, &converted);
+        let after = terminal_modes_from_alacritty(*term.mode());
         drop(term);
+        log_wheel_mode_transition("local vt", before, after);
         cx.emit(Event::Wakeup);
     }
 
@@ -1471,8 +1498,11 @@ impl Terminal {
     /// 程序的语义（D2 通道 1）；display-only 的本地用例继续用 `write_output`。
     pub fn write_remote_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         let mut term = self.term.lock();
+        let before = terminal_modes_from_alacritty(*term.mode());
         self.output_processor.advance(&mut *term, bytes);
+        let after = terminal_modes_from_alacritty(*term.mode());
         drop(term);
+        log_wheel_mode_transition("remote vt", before, after);
         cx.emit(Event::Wakeup);
     }
 
@@ -1787,7 +1817,9 @@ impl Terminal {
             self.process_terminal_event(&e, &mut terminal, window, cx)
         }
 
+        let previous_mode = self.last_content.mode;
         self.last_content = make_content(&terminal, &self.last_content);
+        log_wheel_mode_transition("snapshot", previous_mode, self.last_content.mode);
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
             self.refresh_hovered_word(window, cx);
@@ -2191,10 +2223,44 @@ impl Terminal {
 
     ///Scroll the terminal
     pub fn scroll_wheel(&mut self, e: &ScrollEvent, scroll_multiplier: f32) {
+        let snapshot_mode = self.last_content.mode;
+        let live_mode = self
+            .term
+            .try_lock_unfair()
+            .map(|term| terminal_modes_from_alacritty(*term.mode()));
         let mouse_mode = self.mouse_mode(e.shift);
         let scroll_multiplier = if mouse_mode { 1. } else { scroll_multiplier };
+        let scroll_lines = self.determine_scroll_lines(e, scroll_multiplier);
 
-        if let Some(scroll_lines) = self.determine_scroll_lines(e, scroll_multiplier)
+        log::debug!(
+            "terminal wheel: delta={:?} phase={:?} shift={} mouse={} multiplier={} lines={:?} accumulated={:?} snapshot={} live={}",
+            e.delta,
+            e.touch_phase,
+            e.shift,
+            mouse_mode,
+            scroll_multiplier,
+            scroll_lines,
+            self.scroll_px,
+            wheel_mode_description(snapshot_mode),
+            live_mode
+                .map(wheel_mode_description)
+                .unwrap_or_else(|| "busy".to_string()),
+        );
+        if let Some(live) = live_mode
+            && live != snapshot_mode
+        {
+            log::info!(
+                "terminal wheel mode mismatch: snapshot={} live={} delta={:?} phase={:?} shift={} lines={:?}",
+                wheel_mode_description(snapshot_mode),
+                wheel_mode_description(live),
+                e.delta,
+                e.touch_phase,
+                e.shift,
+                scroll_lines,
+            );
+        }
+
+        if let Some(scroll_lines) = scroll_lines
             && scroll_lines != 0
         {
             if mouse_mode {
@@ -2207,6 +2273,7 @@ impl Terminal {
                 if let Some(scrolls) = scroll_report(point, scroll_lines, e, self.last_content.mode)
                 {
                     for scroll in scrolls {
+                        log::debug!("terminal wheel mouse report: {:02x?}", scroll);
                         self.write_to_pty(scroll);
                     }
                 };
@@ -2216,8 +2283,15 @@ impl Terminal {
                 .contains(Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL)
                 && !e.shift
             {
-                self.write_to_pty(alt_scroll(scroll_lines));
+                let bytes = alt_scroll(scroll_lines);
+                log::debug!(
+                    "terminal wheel alternate-scroll: lines={} bytes={:02x?}",
+                    scroll_lines,
+                    bytes
+                );
+                self.write_to_pty(bytes);
             } else {
+                log::debug!("terminal wheel viewport: lines={}", scroll_lines);
                 self.events
                     .push_back(InternalEvent::Scroll(Scroll::Delta(scroll_lines)));
             }
