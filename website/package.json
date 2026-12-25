@@ -4,18 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "cf dev",
+    "build": "cf build",
     "preview": "vite preview --port 8000",
-    "deploy": "vite build && cf deploy ./dist"
+    "deploy": "cf deploy"
   },
   "dependencies": {
     "solid-js": "^1.9.3"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
     "cf": "^1.4.0",
     "typescript": "^5.6.3",
-    "vite": "^6.0.3",
+    "vite": "^8.4.6",
     "vite-plugin-solid": "^2.11.0"
   }
 }
