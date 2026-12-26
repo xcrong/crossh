@@ -338,24 +338,37 @@ pub fn render_sidebar_rail(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
                 .flex_col()
                 .items_center()
                 .child(
+                    // logo 即展开入口：收起态点击品牌图标展开侧栏。
                     div()
+                        .id("sidebar-expand")
                         .w(px(30.))
                         .h(px(30.))
                         .mb_1()
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .rounded(px(theme::RADIUS_SM))
                         .bg(theme::accent_soft())
-                        .child(icons::logo(19.)),
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::surface()))
+                        .tooltip({
+                            let tip = format!(
+                                "{} ({})",
+                                i18n::text("sidebar.expand_sidebar"),
+                                shortcuts::TOGGLE_SIDEBAR.label()
+                            );
+                            move |_window, cx| {
+                                cx.new(|_| Tooltip::new(SharedString::from(tip.clone())))
+                                    .into()
+                            }
+                        })
+                        .child(icons::logo(19.))
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.toggle_host_sidebar(cx);
+                        })),
                 )
                 .child(render_rail_workspace_switcher(shell, cx))
-                // 展开开关紧贴 logo：rail 里唯一的出路必须一眼可见。
-                .child(
-                    div()
-                        .mb_2()
-                        .child(sidebar_toggle_button("sidebar-expand", false, cx)),
-                )
                 .child(activity)
                 .child(render_rail_add_button(add_entries, cx))
                 // 同展开态：只淡入内容，不动 rail 宽度避免终端逐帧 relayout。
