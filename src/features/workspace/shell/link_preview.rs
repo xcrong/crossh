@@ -311,7 +311,8 @@ pub(crate) fn render_link_preview(
     let covered = shell.command_palette.is_some()
         || shell.context_menu.is_some()
         || shell.rename_editor.is_some()
-        || shell.default_command_editor.is_some();
+        || shell.default_command_editor.is_some()
+        || shell.inbox_visible;
 
     let viewport = window.viewport_size();
     let card_width = viewport.width.as_f32() * CARD_WIDTH_RATIO;

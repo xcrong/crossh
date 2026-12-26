@@ -226,6 +226,8 @@ inbox:
   empty: 全部正常——没有后台程序需要你处理。
   blocked_group: 需要输入
   mark_read: 标为已读
+  stale: stale
+  refresh: 刷新
 notify:
   program:
     blocked:

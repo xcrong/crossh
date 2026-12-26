@@ -24,8 +24,9 @@ use crate::instance::{
 };
 use crate::protocol::{
     AttachRequest, AttachedReply, CloseRequest, CreateRequest, CreatedReply, ExitedNotice,
-    ListReply, MAX_FRAME, MessageKind, ReplayEndMarker, ResizeRequest, SessionInfo,
-    WorkspaceMutateReply, WorkspaceMutateRequest, decode_frame, decode_output, encode_frame,
+    ListReply, MAX_FRAME, MessageKind, ProgramRecords, ProgramRecordsGet, ReplayEndMarker,
+    ResizeRequest, SessionInfo, WorkspaceMutateReply, WorkspaceMutateRequest, decode_frame,
+    decode_output, encode_frame,
 };
 use crate::workspace::{WorkspaceOp, WorkspaceSnapshot};
 
@@ -834,6 +835,8 @@ async fn shutdown_daemon(addr: &DaemonAddr, version: u32) -> io::Result<()> {
 pub struct WorkspaceConnection {
     writer: Arc<Mutex<DaemonWriter>>,
     pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<WorkspaceMutateReply>>>>,
+    /// Inbox 全量拉取按 `pane_id` 等待对应 `ProgramRecords` 应答。
+    program_pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<ProgramRecords>>>>,
     snapshots: watch::Receiver<Arc<WorkspaceSnapshot>>,
     next_id: AtomicU64,
     reader_task: tokio::task::JoinHandle<()>,
@@ -883,6 +886,9 @@ impl WorkspaceConnection {
         let pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<WorkspaceMutateReply>>>> =
             Arc::new(std::sync::Mutex::new(HashMap::new()));
         let reader_pending = pending.clone();
+        let program_pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<ProgramRecords>>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let reader_program_pending = program_pending.clone();
         let reader_task = tokio::spawn(async move {
             loop {
                 let (kind, payload) = match read_frame(&mut reader).await {
@@ -908,6 +914,17 @@ impl WorkspaceConnection {
                             }
                         }
                     }
+                    MessageKind::ProgramRecords => {
+                        if let Ok(reply) = serde_json::from_slice::<ProgramRecords>(&payload) {
+                            let sender = reader_program_pending
+                                .lock()
+                                .ok()
+                                .and_then(|mut pending| pending.remove(&reply.pane_id));
+                            if let Some(sender) = sender {
+                                let _ = sender.send(reply);
+                            }
+                        }
+                    }
                     MessageKind::Error => {
                         log::warn!("workspace connection error: {}", client_error(&payload));
                     }
@@ -918,6 +935,7 @@ impl WorkspaceConnection {
         Ok(Self {
             writer: Arc::new(Mutex::new(writer)),
             pending,
+            program_pending,
             snapshots,
             next_id: AtomicU64::new(1),
             reader_task,
@@ -974,6 +992,50 @@ impl WorkspaceConnection {
 
     pub async fn refresh_availability(&self) -> io::Result<WorkspaceMutateReply> {
         self.mutate(WorkspaceOp::RefreshAvailability, None).await
+    }
+
+    /// Inbox 按需拉取某个 pane 的全量记录；版本号即 daemon 当前快照 revision。
+    pub async fn program_records_get(
+        &self,
+        pane_id: u64,
+        expected_revision: Option<u64>,
+    ) -> io::Result<ProgramRecords> {
+        let request = ProgramRecordsGet {
+            pane_id,
+            expected_revision,
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if let Ok(mut pending) = self.program_pending.lock() {
+            pending.insert(pane_id, reply_tx);
+        }
+        let send = async {
+            let mut writer = self.writer.lock().await;
+            send_frame(
+                &mut *writer,
+                MessageKind::ProgramRecordsGet,
+                &json(&request),
+            )
+            .await
+        };
+        if let Err(error) = send.await {
+            if let Ok(mut pending) = self.program_pending.lock() {
+                pending.remove(&pane_id);
+            }
+            return Err(error);
+        }
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, reply_rx).await {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(_)) => Err(io::Error::other("workspace connection closed")),
+            Err(_) => {
+                if let Ok(mut pending) = self.program_pending.lock() {
+                    pending.remove(&pane_id);
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "program records reply timed out",
+                ))
+            }
+        }
     }
 }
 
@@ -1150,5 +1212,60 @@ mod tests {
     fn client_declares_reattach_nudge_and_detects_agreement() {
         // 能力声明：新 GUI 必带 `reattach-nudge-v1`。
         assert!(client_capabilities().contains(&capabilities::REATTACH_NUDGE_V1.to_string()));
+    }
+
+    #[tokio::test]
+    async fn workspace_records_get_roundtrips_revision_and_records() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let expected = ProgramRecords {
+            pane_id: 42,
+            records: Vec::new(),
+            revision: 9,
+        };
+        let reply = expected.clone();
+        let server = tokio::spawn(async move {
+            let (conn, _) = listener.accept().await.unwrap();
+            let (mut r, mut w) = conn.into_split();
+            let (kind, _) = read_frame(&mut r).await.unwrap();
+            assert_eq!(kind, MessageKind::Hello);
+            let ok = HandshakeOk {
+                version: PROTOCOL_VERSION,
+                capabilities: vec![],
+                client_id: 1,
+            };
+            send_frame(&mut w, MessageKind::Welcome, &json(&ok))
+                .await
+                .unwrap();
+            let (kind, _) = read_frame(&mut r).await.unwrap();
+            assert_eq!(kind, MessageKind::WorkspaceAttach);
+            let snapshot = WorkspaceSnapshot {
+                revision: 9,
+                active_project: None,
+                projects: vec![],
+                storage_error: None,
+                attached_clients: 1,
+            };
+            send_frame(&mut w, MessageKind::WorkspaceSnapshot, &json(&snapshot))
+                .await
+                .unwrap();
+            let (kind, payload) = read_frame(&mut r).await.unwrap();
+            assert_eq!(kind, MessageKind::ProgramRecordsGet);
+            let request: ProgramRecordsGet = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(request.pane_id, 42);
+            assert_eq!(request.expected_revision, Some(9));
+            send_frame(&mut w, MessageKind::ProgramRecords, &json(&reply))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let conn = WorkspaceConnection::connect_to(DaemonAddr::local(port, "tok"))
+            .await
+            .unwrap();
+        let reply = conn.program_records_get(42, Some(9)).await.unwrap();
+        assert_eq!(reply.revision, 9);
+        assert_eq!(reply.pane_id, 42);
+        server.await.unwrap();
+        assert_eq!(expected.records, reply.records);
     }
 }

@@ -145,6 +145,11 @@ impl AppShell {
         if self.link_preview_visible {
             root = root.child(super::link_preview::render_link_preview(self, window, cx));
         }
+        if self.inbox_visible {
+            root = root.child(crate::features::workspace::inbox_view::render_inbox(
+                self, window, cx,
+            ));
+        }
         if self.command_palette.is_some() {
             root = root.child(render_command_palette(self, window, cx));
         }

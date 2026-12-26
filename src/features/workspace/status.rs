@@ -184,6 +184,15 @@ pub(crate) fn should_notify(old: Option<&ProgramStatus>, new: Option<&ProgramSta
     }
 }
 
+/// 窗口级 focus 静默：只有窗口失焦时才允许程序状态通知。
+pub(crate) fn should_notify_with_window(
+    old: Option<&ProgramStatus>,
+    new: Option<&ProgramStatus>,
+    window_active: bool,
+) -> bool {
+    !window_active && should_notify(old, new)
+}
+
 /// 通知去重键：`program-status:{pane}:{id_or_root}`，5 秒同 key 合并。
 pub(crate) fn throttle_key(pane_id: PaneId, id: Option<&str>) -> String {
     format!(
@@ -237,7 +246,7 @@ mod tests {
     use super::{
         conn_state_dot_color, local_tab_dot_color, program_status_badge_icon,
         program_status_dot_color, program_status_hover_card, program_status_label_suffix,
-        program_status_state_suffix, should_notify, throttle_key,
+        program_status_state_suffix, should_notify, should_notify_with_window, throttle_key,
     };
     use super::{program_kind_label, program_state_label};
 
@@ -422,6 +431,8 @@ mod tests {
                 "inbox.empty",
                 "inbox.blocked_group",
                 "inbox.mark_read",
+                "inbox.stale",
+                "inbox.refresh",
                 "tooltip.update_check",
                 "tooltip.update_download",
                 "tooltip.update_downloading",
@@ -596,6 +607,25 @@ mod tests {
             blocked.as_ref(),
             status(ProgramState::Idle, None).as_ref()
         ));
+    }
+
+    #[test]
+    fn window_focus_silences_program_notifications() {
+        let status = |state| ProgramStatus {
+            state,
+            app: Some("opencode".into()),
+            msg: None,
+            progress: None,
+            id: None,
+            kind: None,
+            title: None,
+            source: crossh_terminal::ProgramSource::Osc7501,
+        };
+        let done = status(ProgramState::Done);
+        let working = status(ProgramState::Working);
+        assert!(should_notify_with_window(None, Some(&done), false));
+        assert!(!should_notify_with_window(None, Some(&done), true));
+        assert!(!should_notify_with_window(None, Some(&working), false));
     }
 
     #[test]

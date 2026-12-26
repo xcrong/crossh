@@ -312,6 +312,12 @@ pub struct AppShell {
     scratch_subscription: Option<Subscription>,
     pub(crate) link_preview: Option<link_preview::LinkPreview>,
     pub(crate) link_preview_visible: bool,
+    /// Inbox 悬浮层开关与按需拉取任务（任务取消由 drop 完成）。
+    pub(crate) inbox_visible: bool,
+    pub(crate) inbox_task: Option<Task<()>>,
+    pub(crate) inbox_scroll: gpui::ScrollHandle,
+    /// 窗口级 focus：程序状态通知只在窗口失焦时打扰。
+    pub(crate) window_active: bool,
     shutdown_in_progress: bool,
     pub(crate) tab_close_confirmation_open: bool,
     /// 安装更新确认框是否已打开（防重复弹）。
@@ -416,6 +422,10 @@ impl AppShell {
                 scratch_subscription: None,
                 link_preview: None,
                 link_preview_visible: false,
+                inbox_visible: false,
+                inbox_task: None,
+                inbox_scroll: gpui::ScrollHandle::new(),
+                window_active: true,
                 shutdown_in_progress: false,
                 tab_close_confirmation_open: false,
                 update_install_confirmation_open: false,
@@ -560,6 +570,13 @@ impl AppShell {
             return;
         }
         if self.rename_editor.is_some() || self.default_command_editor.is_some() {
+            cx.stop_propagation();
+            return;
+        }
+        if self.inbox_visible {
+            if ev.keystroke.key == "escape" {
+                self.close_inbox(cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -1360,9 +1377,11 @@ pub fn open_main_window_with(
                 }
             });
             let activation = shell.update(cx, |_shell, cx| {
-                cx.observe_window_activation(window, move |shell, _window, cx| {
+                cx.observe_window_activation(window, move |shell, window, cx| {
+                    shell.window_active = window.is_window_active();
                     shell.maybe_refresh_availability(cx);
                     shell.maybe_refresh_git_status_on_activation(cx);
+                    cx.notify();
                 })
             });
             shell.update(cx, |shell, _| {

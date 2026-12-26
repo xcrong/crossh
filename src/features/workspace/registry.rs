@@ -19,6 +19,7 @@ use crossh_terminal::ConnectionState;
 use crossh_terminal::ProgramStatus;
 use crossh_terminal_view::TerminalView;
 
+use super::inbox::InboxFetch;
 use super::projection;
 use super::state::{ComposeEntry, GitStatusRefresh};
 use super::toaster::ToasterState;
@@ -53,6 +54,8 @@ pub(crate) struct WorkspaceState {
     /// 程序状态通知：上次已见聚合（`should_notify` 比对用）与限频时间戳。
     pub(crate) program_last: BTreeMap<PaneId, ProgramStatus>,
     pub(crate) program_throttle: std::collections::HashMap<String, std::time::Instant>,
+    /// Inbox 按需拉取的全量记录；revision 与当前快照不一致时标 `stale`。
+    pub(crate) inbox_fetched: BTreeMap<PaneId, InboxFetch>,
 }
 
 impl WorkspaceState {
@@ -77,6 +80,7 @@ impl WorkspaceState {
             split_drag_cell: Rc::new(Cell::new(None)),
             program_last: BTreeMap::new(),
             program_throttle: std::collections::HashMap::new(),
+            inbox_fetched: BTreeMap::new(),
         }
     }
 

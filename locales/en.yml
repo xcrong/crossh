@@ -226,6 +226,8 @@ inbox:
   empty: All clear — no background program needs you.
   blocked_group: Needs input
   mark_read: Mark read
+  stale: stale
+  refresh: Refresh
 notify:
   program:
     blocked:

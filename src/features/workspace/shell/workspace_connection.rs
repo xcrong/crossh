@@ -8,7 +8,9 @@ use crossh_session::workspace::{PaneId, ProjectId, TabId, WorkspaceOp};
 use crossh_terminal_view::{TerminalEvent, TerminalItem as _, TerminalView};
 
 use crate::features::workspace::projection;
-use crate::features::workspace::status::{program_notification_tag, should_notify, throttle_key};
+use crate::features::workspace::status::{
+    program_notification_tag, should_notify_with_window, throttle_key,
+};
 use crate::features::workspace::toaster::{ToastNotice, ToastTone};
 
 use super::AppShell;
@@ -157,14 +159,14 @@ impl AppShell {
     }
 
     /// 程序状态通知：新 `blocked/done/error` 首达发原生通知，窗口级 focus 静默。
-    /// 前景代理：活跃 pane 即前景（窗口级需 `Window`，此处用 active-pane 近似，手动验收窗口聚焦）。
     fn maybe_notify_program_status(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
         let Some(view) = self.workspace.pane_view(pane_id).cloned() else {
             return;
         };
         let new = view.program_status(cx);
         let old = self.workspace.program_last.get(&pane_id).cloned();
-        if !should_notify(old.as_ref(), new.as_ref()) {
+        let window_active = self.window_active || cx.active_window().is_some();
+        if !should_notify_with_window(old.as_ref(), new.as_ref(), window_active) {
             if let Some(new) = new {
                 self.workspace.program_last.insert(pane_id, new);
             } else {
@@ -175,11 +177,6 @@ impl AppShell {
         let Some(new) = new else {
             return;
         };
-        // 前景 pane 不打扰（窗口级 focus 的 active-pane 近似）
-        if self.workspace.focused_pane() == Some(pane_id) {
-            self.workspace.program_last.insert(pane_id, new);
-            return;
-        }
         let key = throttle_key(pane_id, new.id.as_deref());
         let now = std::time::Instant::now();
         let last = self.workspace.program_throttle.get(&key).copied();

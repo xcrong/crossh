@@ -5,8 +5,13 @@
 use crossh_session::workspace::{PaneId, TabId, WorkspaceSnapshot};
 use crossh_terminal::{ProgramState, ProgramStatus};
 
-// TODO(inbox-ui): 视图接线后移除以下各 `allow(dead_code)`（入口 deferred，见 design 开放问题）。
-#[allow(dead_code)]
+/// Inbox 按需拉取的全量记录与对应 daemon revision。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InboxFetch {
+    pub revision: u64,
+    pub records: Vec<ProgramStatus>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxEntry {
     pub pane_id: PaneId,
@@ -29,7 +34,6 @@ fn rank(state: ProgramState) -> u8 {
 }
 
 /// 聚合全量快照中的程序记录行（无状态 pane 跳过）。
-#[allow(dead_code)]
 pub fn inbox_entries(snapshot: &WorkspaceSnapshot) -> Vec<InboxEntry> {
     let mut out = Vec::new();
     for project in &snapshot.projects {
@@ -58,10 +62,20 @@ pub fn inbox_entries(snapshot: &WorkspaceSnapshot) -> Vec<InboxEntry> {
     out
 }
 
-/// 是否滞后：拉取 revision 与当前快照 revision 不一致即 `stale` 可刷新。
-#[allow(dead_code)]
+/// 是否落后：拉取 revision 与当前快照 revision 不一致即 `stale` 可刷新。
 pub fn is_stale(entry_revision: u64, current_revision: u64) -> bool {
     entry_revision != current_revision
+}
+
+/// 有未读程序状态（用于 Inbox 入口提醒点；`blocked/done/error`）。
+pub fn has_unread_entries(snapshot: &WorkspaceSnapshot) -> bool {
+    snapshot.projects.iter().any(|project| {
+        project.tabs.iter().any(|tab| {
+            tab.layout
+                .leaves()
+                .any(|pane| pane.has_unread && pane.program_status.is_some())
+        })
+    })
 }
 
 #[cfg(test)]
@@ -145,6 +159,8 @@ mod tests {
         assert_eq!(entries[0].revision, 7);
         assert!(!is_stale(7, 7));
         assert!(is_stale(6, 7));
+        assert!(is_stale(8, 7));
+        assert!(has_unread_entries(&snapshot));
     }
 
     #[test]

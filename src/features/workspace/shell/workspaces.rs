@@ -244,6 +244,8 @@ impl AppShell {
                     self.workspace = WorkspaceState::new();
                     self.git_sync.clear();
                     self.git_fetching.clear();
+                    self.inbox_visible = false;
+                    self.inbox_task = None;
                 } else {
                     slot.parked = Some(ParkedWorkspace::default());
                 }
@@ -296,6 +298,8 @@ impl AppShell {
         self.rename_editor = None;
         self.default_command_editor = None;
         self.search_query.clear();
+        self.inbox_visible = false;
+        self.inbox_task = None;
         self.hide_link_preview(cx);
         if self.remote_mode {
             // 本地附属能力不跟随进远端工作区。

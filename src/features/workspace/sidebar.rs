@@ -119,6 +119,9 @@ fn render_sidebar_titlebar(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
                 .child(icons::logo(22.)),
         )
         .child(render_workspace_switcher(shell, cx))
+        .child(crate::features::workspace::inbox_view::render_inbox_button(
+            shell, cx,
+        ))
         .child(sidebar_toggle_button("sidebar-collapse", true, cx))
         .into_any_element()
 }
@@ -369,6 +372,7 @@ pub fn render_sidebar_rail(shell: &AppShell, cx: &mut Context<AppShell>) -> AnyE
                         })),
                 )
                 .child(render_rail_workspace_switcher(shell, cx))
+                .child(crate::features::workspace::inbox_view::render_rail_inbox_button(shell, cx))
                 .child(activity)
                 .child(render_rail_add_button(add_entries, cx))
                 // 同展开态：只淡入内容，不动 rail 宽度避免终端逐帧 relayout。

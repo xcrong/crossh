@@ -86,9 +86,10 @@ impl AppShell {
         true
     }
 
-    /// 依次激活 pane 所属项目、tab 与 pane，让通知对应的终端可见。
-    fn reveal_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
-        let Some((project_id, tab_id, tab_is_active, project_is_active)) =
+    /// 依次激活 pane 所属项目、tab 与 pane，让通知/Inbox 对应的终端可见。
+    /// `activate_tab` 同时回写 `done/error` 确认（激活 tab 即全局已读）。
+    pub(crate) fn reveal_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        let Some((project_id, tab_id, project_is_active)) =
             self.workspace.snapshot.projects.iter().find_map(|project| {
                 let tab = project
                     .tabs
@@ -97,7 +98,6 @@ impl AppShell {
                 Some((
                     project.id,
                     tab.id,
-                    project.active_tab == Some(tab.id),
                     self.workspace.snapshot.active_project == Some(project.id),
                 ))
             })
@@ -107,9 +107,7 @@ impl AppShell {
         if !project_is_active {
             self.send_workspace_op(WorkspaceOp::ActivateProject { project_id }, cx);
         }
-        if !tab_is_active {
-            self.send_workspace_op(WorkspaceOp::ActivateTab { tab_id }, cx);
-        }
-        self.send_workspace_op(WorkspaceOp::ActivatePane { pane_id }, cx);
+        self.activate_tab(tab_id, cx);
+        self.focus_pane(pane_id, cx);
     }
 }
