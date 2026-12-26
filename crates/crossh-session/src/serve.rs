@@ -21,7 +21,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 
 use crate::feed::program_state_name;
 use crate::handshake::{
-    ErrorPayload, HandshakeRequest, PROTOCOL_VERSION, capabilities, verify_handshake,
+    ErrorPayload, HandshakeOk, HandshakeRequest, PROTOCOL_VERSION, capabilities, verify_handshake,
 };
 use crate::instance::{
     DaemonAddr, daemon_port_file_path, read_daemon_addr, remove_port_file_if_matches,
@@ -51,6 +51,7 @@ fn server_capabilities() -> Vec<String> {
         capabilities::REPLAY_MARK,
         capabilities::OBSERVER_LOCAL_LAYOUT,
         capabilities::READONLY_BADGE,
+        capabilities::REATTACH_NUDGE_V1,
     ]
     .into_iter()
     .map(str::to_string)
@@ -498,6 +499,8 @@ fn spawn_program_poller(sessions: Sessions, commands: mpsc::UnboundedSender<Work
 /// 连接级可变状态：当前绑定会话、输出转发任务与工作区订阅。
 struct DaemonConn {
     client_id: ControllerId,
+    /// 双方协商出的 `reattach-nudge-v1`：无此能力的旧客户端只收单流回放，不发 `Size`/不 nudge。
+    reattach_nudge: bool,
     bound: Option<Handle>,
     /// 当前接入的转发任务（切换绑定/断开时 abort）。
     fwd: Option<tokio::task::JoinHandle<()>>,
@@ -531,10 +534,15 @@ async fn handle_conn(
     let writer = Arc::new(Mutex::new(writer));
 
     // 握手必须是第一帧。
-    handshake(&mut reader, &writer, &token, client_id).await?;
+    let accepted = handshake(&mut reader, &writer, &token, client_id).await?;
+    let reattach_nudge = accepted
+        .capabilities
+        .iter()
+        .any(|cap| cap == capabilities::REATTACH_NUDGE_V1);
 
     let mut state = DaemonConn {
         client_id,
+        reattach_nudge,
         bound: None,
         fwd: None,
         workspace_attached: false,
@@ -591,12 +599,13 @@ async fn handle_conn(
 }
 
 /// 握手：校验首帧版本与令牌；失败回 `Error` 后拒绝连接。
+/// 成功返回协商结果（含双方能力交集）。
 async fn handshake(
     reader: &mut ConnReader,
     writer: &Arc<Mutex<ConnWriter>>,
     token: &str,
     client_id: ControllerId,
-) -> io::Result<()> {
+) -> io::Result<HandshakeOk> {
     let (kind, payload) = read_frame(reader).await?;
     if kind != MessageKind::Hello {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "expected hello"));
@@ -616,6 +625,7 @@ async fn handshake(
                 Vec::new()
             });
             send_frame(writer, MessageKind::Welcome, &body).await?;
+            return Ok(ok);
         }
         Err(e) => {
             let body = err_payload("handshake", e.to_string());
@@ -626,7 +636,6 @@ async fn handshake(
             ));
         }
     }
-    Ok(())
 }
 
 async fn handle_list(
@@ -687,7 +696,16 @@ async fn handle_create(
     });
     send_frame(writer, MessageKind::Created, &body).await?;
     state.bound = Some(handle.clone());
-    state.fwd = Some(attach_and_stream(writer, handle, state.client_id, &runtime.mirror).await?);
+    state.fwd = Some(
+        attach_and_stream(
+            writer,
+            handle,
+            state.client_id,
+            &runtime.mirror,
+            state.reattach_nudge,
+        )
+        .await?,
+    );
     Ok(())
 }
 
@@ -722,7 +740,16 @@ async fn handle_attach(
     detach_conn(&mut state.bound, &mut state.fwd, state.client_id).await;
     state.bound = Some(handle.clone());
     log::info!("client {} attached to {}", state.client_id, req.id);
-    state.fwd = Some(attach_and_stream(writer, handle, state.client_id, &runtime.mirror).await?);
+    state.fwd = Some(
+        attach_and_stream(
+            writer,
+            handle,
+            state.client_id,
+            &runtime.mirror,
+            state.reattach_nudge,
+        )
+        .await?,
+    );
     Ok(())
 }
 
@@ -1072,10 +1099,23 @@ async fn send_replay<W: AsyncWrite + Unpin>(
     start: u64,
     prelude: Option<&[u8]>,
     segments: &[RingSegment],
+    segmented: bool,
 ) -> io::Result<u64> {
     let mut cur = start;
     if let Some(pre) = prelude.filter(|p| !p.is_empty()) {
         send_frame(writer, MessageKind::Output, &encode_output(cur, pre)).await?;
+    }
+    if !segmented {
+        // 无 `reattach-nudge-v1` 的旧客户端：只发单流 `Output`，不发新帧 `Size`。
+        let flat: Vec<u8> = segments
+            .iter()
+            .flat_map(|seg| seg.bytes.iter().copied())
+            .collect();
+        for (seq, chunk) in chunk_with_seq(cur, &flat) {
+            cur = seq;
+            send_frame(writer, MessageKind::Output, &encode_output(seq, &chunk)).await?;
+        }
+        return Ok(cur);
     }
     for seg in segments {
         let body = serde_json::to_vec(&seg.size).unwrap_or_else(|e| {
@@ -1099,6 +1139,7 @@ async fn attach_and_stream(
     handle: Handle,
     client: ControllerId,
     mirror: &OwnershipMirror,
+    reattach_nudge: bool,
 ) -> io::Result<tokio::task::JoinHandle<()>> {
     // 订阅与快照之间无 `.await`：读线程"先推进环、再广播"的顺序
     // 保证订阅后到达的块序号一定大于快照序号，不丢不重。
@@ -1149,7 +1190,7 @@ async fn attach_and_stream(
         Vec::new()
     });
     send_frame(writer, MessageKind::Attached, &body).await?;
-    send_replay(writer, start, prelude.as_deref(), &segments).await?;
+    send_replay(writer, start, prelude.as_deref(), &segments, reattach_nudge).await?;
     let end = serde_json::to_vec(&ReplayEndMarker {
         end_seq: attached.end_seq,
     })
@@ -1158,8 +1199,11 @@ async fn attach_and_stream(
         Vec::new()
     });
     send_frame(writer, MessageKind::ReplayEnd, &end).await?;
-    // 首画已丢的全屏前台程序：请它重画（只动 PTY，独立线程不挡回放）。
-    maybe_nudge_redraw(&handle, client).await;
+    // 首画已丢的全屏前台程序：仅协商到 `reattach-nudge-v1` 时请它重画
+    // （只动 PTY，独立线程不挡回放）。
+    if reattach_nudge {
+        maybe_nudge_redraw(&handle, client).await;
+    }
     // 退出发在订阅之前或回放期间时，broadcast 不会补发；按会话状态补一条。
     let exit_code = {
         let e = handle.lock().await;
@@ -1406,7 +1450,9 @@ mod tests {
         let writer = Arc::new(Mutex::new(w));
         let total: usize = segs.iter().map(|s| s.bytes.len()).sum();
         let start = end_seq.saturating_sub(total as u64);
-        let last = send_replay(&writer, start, None, &segs).await.unwrap();
+        let last = send_replay(&writer, start, None, &segs, true)
+            .await
+            .unwrap();
         assert_eq!(last, end_seq, "`Size` 不占 `seq`，末端即总流偏移");
         let end = serde_json::to_vec(&ReplayEndMarker { end_seq }).unwrap_or_else(|e| {
             log::error!("failed to encode replay end marker: {e}");
@@ -1438,6 +1484,71 @@ mod tests {
             nudge.poll_redraw_nudge(true, true, false, now + Duration::from_millis(500)),
             None
         );
+    }
+
+    #[test]
+    fn server_advertises_reattach_nudge_capability() {
+        assert!(
+            server_capabilities()
+                .iter()
+                .any(|cap| cap == capabilities::REATTACH_NUDGE_V1)
+        );
+    }
+
+    /// 无能力旧客户端：单流 `Output` 回放，不出现新帧 `Size`，末端 `seq` 不变。
+    #[tokio::test]
+    async fn legacy_client_replay_is_single_stream_without_size_frames() {
+        let mut feed = FeedState::new();
+        feed.push(b"a");
+        feed.resize(TermSize {
+            cols: 100,
+            rows: 30,
+        });
+        feed.push(b"b");
+        let (end_seq, segs) = feed.snapshot_segments();
+        assert_eq!(segs.len(), 2, "源 feed 确有多段几何");
+        let start = end_seq.saturating_sub(2);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut r, _) = sock.into_split();
+            let mut kinds = Vec::new();
+            let mut bytes = Vec::new();
+            loop {
+                let (kind, payload) = read_frame(&mut r).await.unwrap();
+                if kind == MessageKind::ReplayEnd {
+                    break;
+                }
+                kinds.push(kind);
+                if kind == MessageKind::Output {
+                    let (_, chunk) = decode_output(&payload).unwrap();
+                    bytes.extend_from_slice(&chunk);
+                }
+            }
+            (kinds, bytes)
+        });
+        let sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (_, w) = sock.into_split();
+        let writer = Arc::new(Mutex::new(w));
+        let last = send_replay(&writer, start, None, &segs, false)
+            .await
+            .unwrap();
+        assert_eq!(last, end_seq);
+        send_frame(
+            &writer,
+            MessageKind::ReplayEnd,
+            &serde_json::to_vec(&ReplayEndMarker { end_seq }).unwrap(),
+        )
+        .await
+        .unwrap();
+        drop(writer);
+        let (kinds, bytes) = accept.await.unwrap();
+        assert!(
+            kinds.iter().all(|kind| *kind == MessageKind::Output),
+            "旧客户端不得收到 `Size` 新帧：{kinds:?}"
+        );
+        assert_eq!(bytes, b"ab");
     }
 
     #[test]

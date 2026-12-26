@@ -2,7 +2,7 @@
 
 - 评审日期：2026-11-27
 - 评审对象：`proposal.md` / `specs/session-host/spec.md` / `design.md` / `tasks.md`
-- 结论：**带条件通过**
+- 结论：**通过**（首次 2026-11-27 带条件通过；C1-C8 已全部关闭，2026-12-26 复核补齐能力门控后通过）
 - 说明：按 `AGENTS.md — OpenSpec Change Review Gate` 执行。本次为双路子代理评审（A：行为↔代码，B：设计↔协议）汇总。`apply` 仅对下列 `C1-C8` 放行，归档前必须逐条关闭并在本文件标记。
 
 ## 核对方式
@@ -79,3 +79,9 @@
 - C8 待关闭 → **已关闭。** `design.md:Decisions-6` 固定深色代答并说明浅色纠正；`tasks.md:4.2/4.3` 拆分为集成单测+手动清单，补双向兼容、真值表、`rg gpui+check-architecture.sh` 显式项。
 
 评审仍为只读评审之外的修订后复核（改产物文本，未改代码）。`openspec validate daemon-reattach-redraw-nudge --strict` 通过。
+
+## 复核补记（2026-12-26）
+
+- 实现复核发现并补齐「新旧版本互操作」门控：`server_capabilities()` 声明 `reattach-nudge-v1`；`handshake()` 返回协商结果并存入 `DaemonConn.reattach_nudge`；`attach_and_stream` 对无能力旧客户端走单流 `Output` 回放（不发 `Size` 新帧、不触发 nudge），有能力客户端保持分段回放 + 条件 nudge。
+- 新增 `serve.rs` 测试：`server_advertises_reattach_nudge_capability`、`legacy_client_replay_is_single_stream_without_size_frames`；`cargo test -p crossh-session --lib` 与 `cargo fmt --all -- --check` 通过。
+- delta spec 已同步至 `openspec/specs/session-host/spec.md`；tasks 全部完成。
