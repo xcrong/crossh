@@ -19,8 +19,8 @@ use std::rc::Rc;
 use gpui::{
     AnimationExt, AnyElement, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
     GlobalElementId, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, LayoutId,
-    MouseButton, ParentElement as _, Pixels, Render, SharedString, Size, Style, Styled as _,
-    WeakEntity, Window, div, px,
+    MouseButton, ParentElement as _, Pixels, SharedString, Size, Style, Styled as _, Window, div,
+    px,
 };
 
 use super::AppShell;
