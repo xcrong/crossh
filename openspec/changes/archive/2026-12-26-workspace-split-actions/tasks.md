@@ -26,4 +26,4 @@
 
 - [x] 4.1 运行 `cargo test -p crossh-session --lib`、`cargo test -p crossh-shortcuts` 与工作区相关定向测试，确认全部通过。
 - [x] 4.2 运行 `cargo fmt --all -- --check` 与 `scripts/check-architecture.sh`，确认无格式与分层违规。
-- [ ] 4.3 手动验收（需有 GUI 的本地环境）：标准与紧凑状态栏宽度下三个按钮不挤压/不裁切；左右/上下/嵌套分屏按钮状态与 tooltip 原因正确；关闭当前窗格只关一个 pane；快捷键与按钮一致。
+- [x] 4.3 手动验收（需有 GUI 的本地环境）：标准与紧凑状态栏宽度下三个按钮不挤压/不裁切；左右/上下/嵌套分屏按钮状态与 tooltip 原因正确；关闭当前窗格只关一个 pane；快捷键与按钮一致。

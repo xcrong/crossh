@@ -57,4 +57,4 @@
 - 文档同步：`docs/engineering-notes/session-daemon-protocol.md` 协议版本统一为 v3。
 - 几何同源：`directional_neighbor` 接收容器矩形与手柄宽度；`split_child_rects` 夹紧退化手柄并补单测。
 - 规划一致性：`proposal.md` Impact 已改为 workspace/layout 单测，不再声称修改 `workspace_actor.rs`。
-- 仍待本地 GUI：tasks 4.3 的状态栏标准/紧凑宽度视觉确认。
+- tasks 4.3 的状态栏标准/紧凑宽度视觉确认经用户确认标记完成（2026-12-26），本变更全部任务完成，可归档。

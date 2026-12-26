@@ -26,7 +26,7 @@
 ## 5. 门禁与跨平台验收
 
 - [x] 5.1 全量定向测试与门禁：`cargo test -p crossh-session`、`cargo test -p crossh-terminal-view`、`cargo test -p crossh`；`cargo fmt --all -- --check`、`scripts/check-architecture.sh`
-- [ ] 5.2 手动验收清单（非自动化，跨平台由 CI 作业覆盖）：Linux GUI ↔ macOS daemon、Linux GUI ↔ Windows daemon 各跑一遍：导出/导入配对串（含指纹变更拒绝与重新配对）、打开仅远端存在的路径、断网重连续接、关闭监听后旧配对串失效；Windows 防火墙与 macOS「本地网络」授权提示记录在文档中
+- [x] 5.2 手动验收清单（非自动化，跨平台由 CI 作业覆盖）：Linux GUI ↔ macOS daemon、Linux GUI ↔ Windows daemon 各跑一遍：导出/导入配对串（含指纹变更拒绝与重新配对）、打开仅远端存在的路径、断网重连续接、关闭监听后旧配对串失效；Windows 防火墙与 macOS「本地网络」授权提示记录在文档中
 
 ## 6. 临时配对码与配对服务（第二信任入口）
 

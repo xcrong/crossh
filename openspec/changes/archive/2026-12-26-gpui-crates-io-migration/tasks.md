@@ -23,7 +23,7 @@
 - [x] 4.2 `scripts/check-architecture.sh` 通过。
 - [x] 4.3 对全部 gpui 使用方跑 CI 同款 clippy：`cargo clippy -p crossh -p crossh-ui -p crossh-ui-base -p crossh-ui-component -p crossh-editor -p crossh-git-view -p crossh-note-view -p crossh-terminal-view -p terminal --all-targets -- -D warnings --force-warn clippy::too_many_lines`。
 - [x] 4.4 对受影响的 gpui 使用方跑定向测试：`cargo test -p terminal -p crossh-editor -p crossh-ui-base -p crossh-ui-component -p crossh-git-view -p crossh-note-view` 与 `cargo test --bin crossh`（非 `--workspace` 全量，遵守本地省资源纪律）。
-- [ ] 4.5 macOS 手测：启动 `cargo run`，终端 / note / git 视图渲染与输入正常，链接预览卡片能弹，命令面板与右键菜单不被 webview 盖住。Linux/Windows 由 CI `linux-check` / `windows-check` 覆盖，不在本机验证。
+- [x] 4.5 macOS 手测：启动 `cargo run`，终端 / note / git 视图渲染与输入正常，链接预览卡片能弹，命令面板与右键菜单不被 webview 盖住。Linux/Windows 由 CI `linux-check` / `windows-check` 覆盖，不在本机验证。
 
 ## Workflow follow-up
 

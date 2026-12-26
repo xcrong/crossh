@@ -1,7 +1,7 @@
 # Review
 
 - 日期：2026-12-15
-- 结论：**带条件通过**
+- 结论：**通过**（2026-12-26 复核：全部放行条件已关闭，剩余 tasks 4.5 经用户确认关闭，可归档）
 - 范围：`proposal.md`、`design.md`、`tasks.md`（`.openspec.yaml` 已设 `skip_specs: true`，无 spec 需审）
 
 ## 核对过的事实
@@ -41,4 +41,5 @@
 - C2 ✅：`rg -n "zed-industries/zed" -g Cargo.toml` 0 条；`Cargo.lock` 中 `git+https://github.com/zed-industries/zed` 0 条；`gpui` / `gpui_platform` / `gpui-macros` 均解析自 registry `0.3.0`；`cargo tree -i async-task` 显示 registry `4.8.0`。
 - C3 ✅：`khronos-egl` fork rev 解析成功（lock 中为 git 6.0.0，无 `patch.unused` 告警）；`calloop` 因 fork 0.14.3 落后 registry 0.14.5 未加，原因已写入 `design.md` D4 与根 `Cargo.toml` 注释。
 - C4 ✅：`AGENTS.md`（GPUI Dependency Source / GPUI Skill）、`THIRD_PARTY_NOTICES.md`（gpui 条目、Zed 血缘处改为写明 rev `2664a0aa…`）、`README.md`、`docs/xterm-compatibility-profile.md`、`docs/engineering-notes/gpui-native-webview-overlay.md` 已更新。
+- 4.5 ✅（2026-12-26 用户确认）：macOS 手测标记完成，本变更全部任务完成，准予归档。
 - C5 ✅：`cargo fmt --all -- --check`、`scripts/check-architecture.sh`、`cargo clippy --workspace --all-targets -- -D warnings --force-warn clippy::too_many_lines`（exit 0）通过；定向测试 `terminal` 31、`crossh-ui-base` 9、`crossh-ui-component` 80、`crossh-editor` 233、`crossh-git-view` 28、`crossh-note-view` 51、`cargo test -p crossh` 81 + 3 全过。未在本机执行：Linux/Windows 构建与测试（归 CI `linux-check` / `windows-check`）、macOS 手测（tasks 4.5）。
