@@ -1138,25 +1138,27 @@ pub fn toggle_settings(shell: WeakEntity<AppShell>, cx: &mut Context<AppShell>) 
 }
 
 /// 打开设置窗口并定位到指定页面（借鉴 Zed：复用已有窗口，否则新开独立窗口）。
-/// 延迟到当前帧结束再开窗口，避免在渲染/输入分发中途操作窗口列表。
+/// 整体延迟到当前 effect cycle 结束：调用方可能在 AppShell 的更新回调里（如
+/// 侧栏工作区菜单），立即复用已有窗口时 `shell.read(cx)` 会撞上仍持有的
+/// 实体 lease 而 panic；同时避免在渲染/输入分发中途操作窗口列表。
 pub fn open_settings_section(shell: WeakEntity<AppShell>, section: SettingsSection, cx: &mut App) {
-    if let Some(window) = cx
-        .windows()
-        .iter()
-        .find_map(|handle| handle.downcast::<SettingsWindow>())
-    {
-        let _ = window.update(cx, |settings, window, cx| {
-            if let Some(shell) = shell.upgrade() {
-                settings.updates = shell.read(cx).updates.clone();
-            }
-            settings.shell = shell;
-            settings.select_section(section, cx);
-            window.activate_window();
-        });
-        return;
-    }
-
     cx.defer(move |cx| {
+        if let Some(window) = cx
+            .windows()
+            .iter()
+            .find_map(|handle| handle.downcast::<SettingsWindow>())
+        {
+            let _ = window.update(cx, |settings, window, cx| {
+                if let Some(shell) = shell.upgrade() {
+                    settings.updates = shell.read(cx).updates.clone();
+                }
+                settings.shell = shell;
+                settings.select_section(section, cx);
+                window.activate_window();
+            });
+            return;
+        }
+
         let bounds = Bounds::centered(
             None,
             Size {
