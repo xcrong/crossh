@@ -625,15 +625,15 @@ async fn handshake(
                 Vec::new()
             });
             send_frame(writer, MessageKind::Welcome, &body).await?;
-            return Ok(ok);
+            Ok(ok)
         }
         Err(e) => {
             let body = err_payload("handshake", e.to_string());
             send_frame(writer, MessageKind::Error, &body).await?;
-            return Err(io::Error::new(
+            Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "handshake failed",
-            ));
+            ))
         }
     }
 }
