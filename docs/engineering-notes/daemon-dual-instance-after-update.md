@@ -35,6 +35,16 @@
    "新版会保留会话"**：协议只增不减，本次更新可能 +1。只能区分"没有 daemon"与
    "已不兼容"，其余一律按保守文案（`impact_of` + 单测守住这条）。
 
+## Windows loopback 的补充约束
+
+Windows 上连接**被关闭的 loopback 端口**不会立刻拒绝：TCP 栈会重传 SYN 约 2 秒后才返回
+`WSAECONNREFUSED`。因此 500ms 的 `connect_timeout` 在 Windows 总是先得到 `TimedOut`，
+`probe_port` / `probe_version` 会把陈旧端口误判为 `Unknown`（不删端口文件、不拉起新
+daemon），`probe_port_classifies_real_sockets` 与 `daemon_status` 的陈旧端口用例也会失败。
+
+稳定规则：`instance::PROBE_CONNECT_TIMEOUT` 在 Windows 取 5 秒、其他平台保持 500ms；
+超时仍不得判死（只认 `ConnectionRefused`）。Windows 上探测已关闭端口会慢约 2 秒，属预期。
+
 ## 验证方法
 
 - `instance::tests::second_daemon_is_refused_after_port_file_is_deleted`：属主存活时删掉
@@ -42,6 +52,8 @@
 - `instance::tests::probe_port_classifies_real_sockets`：真实 socket 上只有监听者退出
   （拒绝连接）才判 `Dead`。
 - `instance::tests::only_connection_refused_counts_as_dead`：超时等一律不算死。
+- Windows 上的 `probe_port_classifies_real_sockets` 与 `daemon_status` 陈旧端口用例
+  覆盖 loopback 拒绝连接的 2 秒预算（由 Windows CI 执行）。
 - `features::updates::tests::ready_daemon_never_promises_surviving_sessions`：
   `Ready` 不得映射成"会话保留"。
 - `instance::tests::concurrent_claim_exactly_one_owner`：并发 N 次认领恰好一个属主
@@ -61,4 +73,5 @@
 
 `双 daemon`, `两个 crossh-daemon`, `端口文件被删`, `误判死亡`, `connect timeout`,
 `ConnectionRefused`, `daemon.lock`, `flock`, `try_lock`, `托盘不显示会话`,
-`新建会话没反应`, `更新后`, `workspace.json 互踩`, `ensure_daemon`, `claim_instance`
+`新建会话没反应`, `更新后`, `workspace.json 互踩`, `ensure_daemon`, `claim_instance`,
+`Windows loopback`, `WSAECONNREFUSED`, `TimedOut`, `PROBE_CONNECT_TIMEOUT`

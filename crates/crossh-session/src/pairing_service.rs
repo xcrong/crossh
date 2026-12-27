@@ -555,6 +555,22 @@ pub async fn redeem_pairing_code(code: &str) -> Result<Pairing, PairingServiceEr
 mod tests {
     use super::*;
 
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+
+    /// 临时目录名只用 ASCII 安全字符：Windows 上测试线程名里的 `::` 是非法
+    /// 文件名字符，会让 `create_dir_all` 直接失败。
+    fn test_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "crossh-device-id-{label}-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn pair_code_validation_requires_four_digits() {
         assert!(is_valid_pair_code("0000"));
@@ -567,12 +583,7 @@ mod tests {
 
     #[test]
     fn device_id_is_stable_and_persisted_in_config_root() {
-        let dir = std::env::temp_dir().join(format!(
-            "crossh-device-id-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = test_dir("stable");
         let first = device_id_in(&dir).unwrap();
         let second = device_id_in(&dir).unwrap();
         assert_eq!(first, second);
@@ -585,12 +596,7 @@ mod tests {
 
     #[test]
     fn device_id_corrupt_file_is_regenerated() {
-        let dir = std::env::temp_dir().join(format!(
-            "crossh-device-id-corrupt-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = test_dir("corrupt");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(DEVICE_ID_FILE), "bad id").unwrap();
         let id = device_id_in(&dir).unwrap();
@@ -608,11 +614,7 @@ mod tests {
     fn device_id_concurrent_first_start_converges() {
         use std::sync::{Arc, Barrier};
 
-        let dir = std::env::temp_dir().join(format!(
-            "crossh-device-id-concurrent-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = test_dir("concurrent");
         std::fs::create_dir_all(&dir).unwrap();
         let barrier = Arc::new(Barrier::new(8));
         let mut handles = Vec::new();

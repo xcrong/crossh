@@ -17,7 +17,13 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+/// 端口探活的连接超时：Unix 回环拒绝连接是即时的；Windows 连接被关闭的
+/// loopback 端口会重传 SYN 约 2 秒后才返回 `ConnectionRefused`，超时过短会
+/// 得到 `TimedOut` 并被误判为「对端可能还活着」。5 秒留足系统报拒绝连接的预算。
+#[cfg(windows)]
+pub(crate) const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(not(windows))]
+pub(crate) const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// daemon 端口文件名（与 `instance.port` 区分，避免旧版残留被误读）。
 pub const DAEMON_PORT_FILE: &str = "daemon.port";
@@ -174,7 +180,7 @@ fn probe_port(addr: &DaemonAddr) -> PortProbe {
         Ok(parsed) => parsed,
         Err(error) => return PortProbe::Unknown(error),
     };
-    match TcpStream::connect_timeout(&parsed, CONNECT_TIMEOUT) {
+    match TcpStream::connect_timeout(&parsed, PROBE_CONNECT_TIMEOUT) {
         Ok(_) => PortProbe::Alive,
         Err(error) if port_is_dead(&error) => PortProbe::Dead,
         Err(error) => PortProbe::Unknown(error),

@@ -20,7 +20,8 @@ use crate::handshake::{
     ErrorPayload, HandshakeOk, HandshakeRequest, PROTOCOL_VERSION, capabilities,
 };
 use crate::instance::{
-    DaemonAddr, daemon_port_file_path, port_is_dead, read_daemon_addr, remove_port_file_if_matches,
+    DaemonAddr, PROBE_CONNECT_TIMEOUT, daemon_port_file_path, port_is_dead, read_daemon_addr,
+    remove_port_file_if_matches,
 };
 use crate::protocol::{
     AttachRequest, AttachedReply, CloseRequest, CreateRequest, CreatedReply, ExitedNotice,
@@ -184,22 +185,18 @@ async fn probe_version(
     version: u32,
     capabilities: Vec<String>,
 ) -> Result<HandshakeOk, ProbeError> {
-    let stream = match tokio::time::timeout(
-        Duration::from_millis(500),
-        remote::connect_stream(addr),
-    )
-    .await
-    {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(error)) if port_is_dead(&error) => return Err(ProbeError::Refused(error)),
-        Ok(Err(error)) => return Err(ProbeError::Unreachable(error)),
-        Err(_) => {
-            return Err(ProbeError::Unreachable(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "daemon connect timeout",
-            )));
-        }
-    };
+    let stream =
+        match tokio::time::timeout(PROBE_CONNECT_TIMEOUT, remote::connect_stream(addr)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) if port_is_dead(&error) => return Err(ProbeError::Refused(error)),
+            Ok(Err(error)) => return Err(ProbeError::Unreachable(error)),
+            Err(_) => {
+                return Err(ProbeError::Unreachable(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "daemon connect timeout",
+                )));
+            }
+        };
     let (mut r, mut w) = tokio::io::split(stream);
     let hello = HandshakeRequest {
         version,
