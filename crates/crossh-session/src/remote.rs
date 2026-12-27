@@ -610,11 +610,21 @@ pub fn clear_remote_error() {
     }
 }
 
+/// 候选局域网地址：`host` 用于配对串，`interface` 仅用于界面区分网卡。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanHost {
+    pub host: String,
+    pub interface: String,
+}
+
 /// GUI 远端面板展示的 LAN 监听状态（纯逻辑，不含 IO 副作用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanUiState {
     pub enabled: bool,
     pub port: u16,
+    /// 扫描到的可监听局域网地址，默认选中已保存地址或排序第一项。
+    pub hosts: Vec<LanHost>,
+    pub selected_host: String,
     /// daemon 已实际监听且与当前凭证匹配时的配对串。
     pub pairing: Option<String>,
     pub error: Option<String>,
@@ -629,30 +639,189 @@ fn lan_ui_state_in(root: Option<&Path>) -> LanUiState {
     let active = root.and_then(load_active_lan_in);
     let enabled = cred.as_ref().is_some_and(|c| c.enabled);
     let port = cred.as_ref().map(|c| c.port).unwrap_or(DEFAULT_LAN_PORT);
+    let hosts = detect_lan_hosts();
+    let selected_host = match root {
+        Some(root) => resolve_lan_host_in(root, &hosts),
+        None => hosts
+            .first()
+            .map(|h| h.host.clone())
+            .unwrap_or_else(|| "127.0.0.1".to_string()),
+    };
     let pairing = cred
         .filter(|c| c.enabled)
         .zip(active)
         .filter(|(c, a)| c.fingerprint().ok().as_deref() == Some(a.fingerprint.as_str()))
-        .and_then(|(c, _)| c.pairing(&detect_lan_host()).ok())
+        .and_then(|(c, _)| c.pairing(&selected_host).ok())
         .map(|p| p.format());
     LanUiState {
         enabled,
         port,
+        hosts,
+        selected_host,
         pairing,
         error: root.and_then(load_remote_error_in),
     }
 }
 
-/// 探测本机局域网 IPv4；不出包，失败回退 `127.0.0.1`。
+fn host_file(root: &Path) -> PathBuf {
+    daemon_remote_dir(root).join("host.txt")
+}
+
+pub fn load_lan_host_selection_in(root: &Path) -> Option<String> {
+    std::fs::read_to_string(host_file(root))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|host| !host.is_empty())
+}
+
+pub fn save_lan_host_selection(host: &str) -> io::Result<()> {
+    let root = crossh_core::config::config_root()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config root"))?;
+    write_text_atomic(&host_file(&root), host.trim())
+}
+
+/// 已保存的地址仍出现在当前扫描结果里时使用它，否则回退排序第一项。
+/// 这样换网络后旧地址自动失效，不会一直生成连不上的配对串。
+fn resolve_lan_host_in(root: &Path, hosts: &[LanHost]) -> String {
+    let selected = load_lan_host_selection_in(root);
+    let available = hosts
+        .iter()
+        .find(|h| selected.as_deref() == Some(h.host.as_str()));
+    available
+        .map(|h| h.host.clone())
+        .or_else(|| hosts.first().map(|h| h.host.clone()))
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+/// 当前应写入配对串的主机地址：已保存选择优先，否则扫描第一项。
+pub fn preferred_lan_host_in(root: &Path) -> String {
+    let hosts = detect_lan_hosts();
+    resolve_lan_host_in(root, &hosts)
+}
+
+/// 探测并排序本机局域网候选 IPv4；不出包，跳过回环与 TUN/点对点接口。
+/// 至少返回一项（无可用网卡时退回默认路由或 `127.0.0.1`）。
+pub fn detect_lan_hosts() -> Vec<LanHost> {
+    let mut hosts = platform_lan_hosts();
+    if hosts.is_empty() {
+        if let Some(host) = route_lan_host() {
+            hosts.push(LanHost {
+                host,
+                interface: String::new(),
+            });
+        }
+    }
+    if hosts.is_empty() {
+        hosts.push(LanHost {
+            host: "127.0.0.1".to_string(),
+            interface: String::new(),
+        });
+    }
+    hosts
+}
+
+/// 探测本机首选局域网 IPv4；不出包，跳过回环与 TUN/点对点接口，失败回退 `127.0.0.1`。
 pub fn detect_lan_host() -> String {
+    detect_lan_hosts()
+        .into_iter()
+        .next()
+        .map(|h| h.host)
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+/// 默认路由探测：没有 TUN 接管默认路由时通常就是局域网地址。
+fn route_lan_host() -> Option<String> {
     use std::net::UdpSocket;
     UdpSocket::bind("0.0.0.0:0")
         .and_then(|sock| {
             sock.connect("8.8.8.8:80")?;
             sock.local_addr()
         })
+        .ok()
         .map(|addr| addr.ip().to_string())
-        .unwrap_or_else(|_| "127.0.0.1".to_string())
+}
+
+/// 非 unix 平台没有 getifaddrs，退回默认路由探测。
+#[cfg(not(unix))]
+fn platform_lan_hosts() -> Vec<LanHost> {
+    Vec::new()
+}
+
+/// 枚举可用 IPv4 网卡地址，跳过回环与点对点接口，并按私网/物理网卡排序。
+///
+/// Clash/mihomo 等 TUN 接口是点对点接口，且地址常为 `198.18.0.0/15`（Fake-IP），
+/// 不能作为局域网配对地址，否则配对串指向虚拟网卡导致远端连不上。
+#[cfg(unix)]
+fn platform_lan_hosts() -> Vec<LanHost> {
+    use std::net::Ipv4Addr;
+
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs 成功时写入由 freeifaddrs 释放的链表头。
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return Vec::new();
+    }
+    let mut candidates: Vec<(String, Ipv4Addr)> = Vec::new();
+    let mut cur = head;
+    while !cur.is_null() {
+        // SAFETY: cur 是 getifaddrs 返回链表中的有效节点。
+        let ifa = unsafe { &*cur };
+        let flags = ifa.ifa_flags as libc::c_int;
+        let usable = flags & libc::IFF_UP != 0
+            && flags & libc::IFF_LOOPBACK == 0
+            && flags & libc::IFF_POINTOPOINT == 0;
+        if usable && !ifa.ifa_addr.is_null() {
+            // SAFETY: 仅在 sa_family 为 AF_INET 时按 sockaddr_in 读取。
+            let addr = unsafe { &*ifa.ifa_addr };
+            if addr.sa_family as libc::c_int == libc::AF_INET {
+                // SAFETY: 同上，ifa_addr 指向有效的 sockaddr_in。
+                let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                // SAFETY: ifa_name 是链表节点持有的 NUL 结尾接口名字符串。
+                let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
+                    .to_string_lossy()
+                    .into_owned();
+                candidates.push((name, ip));
+            }
+        }
+        cur = ifa.ifa_next;
+    }
+    // SAFETY: head 由上面的 getifaddrs 分配。
+    unsafe { libc::freeifaddrs(head) };
+    sort_lan_candidates(candidates)
+        .into_iter()
+        .map(|(interface, ip)| LanHost {
+            host: ip.to_string(),
+            interface,
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn sort_lan_candidates(
+    mut candidates: Vec<(String, std::net::Ipv4Addr)>,
+) -> Vec<(String, std::net::Ipv4Addr)> {
+    candidates.sort_by_key(|(name, ip)| lan_candidate_rank(name, *ip));
+    candidates
+}
+
+#[cfg(unix)]
+fn lan_candidate_rank(name: &str, ip: std::net::Ipv4Addr) -> (u8, u8) {
+    const VIRTUAL_PREFIXES: &[&str] = &[
+        "docker",
+        "veth",
+        "virbr",
+        "vmnet",
+        "vboxnet",
+        "br-",
+        "tun",
+        "tap",
+        "utun",
+        "wg",
+        "zt",
+        "tailscale",
+    ];
+    let virtual_iface = VIRTUAL_PREFIXES.iter().any(|p| name.starts_with(*p));
+    ((!ip.is_private()) as u8, virtual_iface as u8)
 }
 
 /// 监听控制器：轮询 daemon 凭证文件，将开启/关闭的 LAN 监听推给 `serve::run`。
@@ -858,5 +1027,43 @@ mod tests {
         assert_eq!(cred.fingerprint().unwrap().len(), 64);
         assert!(server_tls_config(&cred).is_ok());
         let _ = client_tls_config(&cred.fingerprint().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lan_host_skips_tun_and_virtual_bridges() {
+        use std::net::Ipv4Addr;
+        let candidates = vec![
+            ("docker0".to_string(), Ipv4Addr::new(172, 17, 0, 1)),
+            ("tun0".to_string(), Ipv4Addr::new(198, 18, 0, 1)),
+            ("wlp2s0".to_string(), Ipv4Addr::new(192, 168, 0, 106)),
+        ];
+        let sorted = sort_lan_candidates(candidates);
+        assert_eq!(
+            sorted[0],
+            ("wlp2s0".to_string(), Ipv4Addr::new(192, 168, 0, 106))
+        );
+    }
+
+    #[test]
+    fn lan_host_selection_falls_back_when_saved_address_is_gone() {
+        let dir = std::env::temp_dir().join(format!("crossh-lan-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hosts = vec![
+            LanHost {
+                host: "192.168.0.106".into(),
+                interface: "wlp2s0".into(),
+            },
+            LanHost {
+                host: "10.0.0.2".into(),
+                interface: "eth0".into(),
+            },
+        ];
+        assert_eq!(resolve_lan_host_in(&dir, &hosts), "192.168.0.106");
+        write_text_atomic(&host_file(&dir), "10.0.0.2").unwrap();
+        assert_eq!(resolve_lan_host_in(&dir, &hosts), "10.0.0.2");
+        write_text_atomic(&host_file(&dir), "172.16.0.9").unwrap();
+        assert_eq!(resolve_lan_host_in(&dir, &hosts), "192.168.0.106");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

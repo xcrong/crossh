@@ -13,7 +13,9 @@ use crossh_session::pairing_service::{
 };
 use crossh_session::remote::{self, Pairing, RemoteBinding, RemoteConfig};
 use crossh_ui::{icons, theme};
-use crossh_ui_component::{Button, ButtonSize, ButtonVariant, Stepper, ToggleSwitch};
+use crossh_ui_component::{
+    Button, ButtonSize, ButtonVariant, Select, SelectOption, Stepper, ToggleSwitch,
+};
 
 use super::window::{SettingsWindow, settings_heading};
 
@@ -146,6 +148,7 @@ impl SettingsWindow {
                     .text_color(theme::muted_text())
                     .child(i18n::text("settings.remote_host_hint")),
             )
+            .child(self.render_lan_host_selector(cx))
             .child(self.render_lan_host_actions(cx))
             .children(self.render_lan_code_row(cx))
             .child(
@@ -155,6 +158,64 @@ impl SettingsWindow {
                     .text_color(theme::muted_text())
                     .child(status),
             )
+            .into_any_element()
+    }
+
+    fn render_lan_host_selector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let options: Vec<SelectOption> = self
+            .lan_hosts
+            .iter()
+            .map(|host| {
+                let label = if host.interface.is_empty() {
+                    host.host.clone()
+                } else {
+                    format!("{} ({})", host.host, host.interface)
+                };
+                SelectOption::new(host.host.clone(), label)
+            })
+            .collect();
+        let selected_index = self
+            .lan_hosts
+            .iter()
+            .position(|host| host.host == self.lan_host);
+        let hosts = self.lan_hosts.clone();
+        let entity = cx.entity();
+        let select = Select::new("settings-remote-host-select")
+            .options(options)
+            .selected(selected_index)
+            .placeholder(i18n::text("settings.remote_host_address"))
+            .is_open(self.lan_host_select_open)
+            .on_toggle(cx.listener(|this, _ev, _window, cx| {
+                this.lan_host_select_open = !this.lan_host_select_open;
+                cx.notify();
+            }))
+            .on_select(move |idx, _window, cx| {
+                let Some(host) = hosts.get(idx).map(|h| h.host.clone()) else {
+                    return;
+                };
+                entity.update(cx, |this, cx| {
+                    this.lan_host_select_open = false;
+                    if let Err(error) = remote::save_lan_host_selection(&host) {
+                        this.lan_error = Some(error.to_string());
+                    } else {
+                        this.refresh_lan_state();
+                    }
+                    cx.notify();
+                });
+            });
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_color(theme::muted_text())
+                    .text_size(px(12.))
+                    .child(i18n::text("settings.remote_host_address")),
+            )
+            .child(select)
             .into_any_element()
     }
 
@@ -324,6 +385,8 @@ impl SettingsWindow {
         let state = remote::lan_ui_state();
         self.lan_enabled = state.enabled;
         self.lan_port = state.port;
+        self.lan_hosts = state.hosts;
+        self.lan_host = state.selected_host;
         if self.lan_pairing != state.pairing {
             self.lan_pairing_code = None;
             self.lan_pairing_code_expires_at = None;

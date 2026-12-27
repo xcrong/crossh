@@ -60,6 +60,7 @@ settings:
   about: About
   remote_host_title: LAN listener on this device
   remote_host_hint: "When enabled, LAN devices can pair with a pairing URI or temporary code and run commands here. Generating a code uploads the token-bearing pairing URI to crossh.xcrong.me for up to 3 minutes (deleted on redemption or expiry); copy the pairing URI directly to keep the token local."
+  remote_host_address: LAN address
   remote_lan_enable: Allow LAN connections
   remote_lan_on: Listening — copy the pairing URI to another device
   remote_lan_off: Off — loopback only

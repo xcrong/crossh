@@ -60,6 +60,7 @@ settings:
   about: 关于
   remote_host_title: 本机 daemon 的局域网监听
   remote_host_hint: "开启后，局域网设备可用配对串或配对码接入并执行命令。生成配对码会把含令牌的配对串上传到 crossh.xcrong.me 暂存最多 3 分钟（兑换或过期即删除）；不想上传请直接复制配对串。"
+  remote_host_address: 局域网地址
   remote_lan_enable: 允许局域网连接
   remote_lan_on: 监听中 — 可复制配对串给其他设备
   remote_lan_off: 未开启 — 仅本机回环可连接

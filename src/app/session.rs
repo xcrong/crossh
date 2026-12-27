@@ -200,7 +200,9 @@ async fn remote_on(port: Option<u16>, host: Option<String>) -> i32 {
             if r::load_active_lan_in(&root)
                 .is_some_and(|active| active.port == port && active.fingerprint == fingerprint)
             {
-                let host = host.unwrap_or_else(r::detect_lan_host);
+                let host = host
+                    .clone()
+                    .unwrap_or_else(|| r::preferred_lan_host_in(&root));
                 match cred.pairing(&host) {
                     Ok(pair) => println!("{}", pair.format()),
                     Err(error) => {
@@ -249,7 +251,7 @@ fn current_lan_pairing(host: Option<String>) -> Result<crossh_session::remote::P
         .ok_or_else(|| "LAN listening is off (run `crossh daemon remote on`)".to_string())?;
     let active = crossh_session::remote::load_active_lan_in(&root)
         .ok_or_else(|| "daemon is not listening on LAN".to_string())?;
-    let host = host.unwrap_or_else(crossh_session::remote::detect_lan_host);
+    let host = host.unwrap_or_else(|| crossh_session::remote::preferred_lan_host_in(&root));
     let pairing = cred.pairing(&host).map_err(|error| error.to_string())?;
     if pairing.fingerprint != active.fingerprint {
         return Err("credentials differ from active listener".to_string());
