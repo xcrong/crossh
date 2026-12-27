@@ -10,8 +10,8 @@ use crossh_core::i18n;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Badge, BadgeTone, Banner, BannerTone, Button, ButtonSize, ButtonVariant, ListStatus,
-    PaneToolbar, TextInput, labeled_field, list_pane, list_state_body, pane_operation_error,
-    selectable_row,
+    PaneToolbar, TextInput, labeled_field, list_pane, list_state_body_preserving_stale,
+    pane_operation_error, selectable_row,
 };
 
 use super::nav::NavMove;
@@ -40,7 +40,8 @@ impl GitWindow {
             }
             WorktreeListState::Ready => ListStatus::Ready,
         };
-        let body = list_state_body(list_state, || {
+        let has_stale_rows = !self.session.worktree.entries.is_empty();
+        let body = list_state_body_preserving_stale(list_state, has_stale_rows, || {
             let entries = self.session.worktree.entries.clone();
             let count = entries.len();
             uniform_list(

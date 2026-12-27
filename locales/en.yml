@@ -318,6 +318,7 @@ git:
   worktrees_lock: Lock
   worktrees_unlock: Unlock
   worktrees_missing: Worktree path is gone; list refreshed
+  worktrees_check_failed: "Could not check worktree path: %{error}"
   staged_changes: Staged Changes
   changes: Changes
   no_history: No commits yet
@@ -495,6 +496,16 @@ link_preview:
 
 note:
   title: Note
+  remote:
+    title: "Note — %{binding}"
+    connecting: Connecting to remote note library…
+    loading: Loading remote notes…
+    load_failed: "Remote note load failed: %{error}"
+    save_failed: "Remote note save failed: %{error}"
+    restore_failed: "Remote note restore failed: %{error}"
+    pin_failed: "Remote note pin failed: %{error}"
+    connection_failed: "Remote note connection failed: %{error}"
+    store_open: "Could not open the remote note library: %{error}"
   list:
     empty: No notes yet — create one
     no_matches: No matches — create one
@@ -546,6 +557,8 @@ note:
     query_failed: Query failed — showing stale results
     delete_failed: Delete failed — please try again
     undo_failed: Undo failed — that note no longer exists
+    restore_failed: "Undo failed: %{error}"
+    pin_failed: "Pin failed: %{error}"
     restored_hidden: Restored — clear the search to see it
     recovered_backup: "Note library was corrupted; the old library was backed up to %{path}"
     store_unavailable: The note library is unavailable, so changes cannot be saved; restore the library and try again

@@ -43,6 +43,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) pane_sessions: BTreeMap<PaneId, String>,
     pub(crate) compose: BTreeMap<PaneId, ComposeEntry>,
     pub(crate) git_status: BTreeMap<PaneId, GitStatus>,
+    /// 最近一次 Git 状态查询失败原因：保留既有 `git_status` 并显示可重试错误。
+    pub(crate) git_status_error: BTreeMap<PaneId, String>,
     pub(crate) git_refresh: BTreeMap<PaneId, GitStatusRefresh>,
     pub(crate) connection: ConnectionState,
     pub(crate) toaster: ToasterState,
@@ -72,6 +74,7 @@ impl WorkspaceState {
             pane_sessions: BTreeMap::new(),
             compose: BTreeMap::new(),
             git_status: BTreeMap::new(),
+            git_status_error: BTreeMap::new(),
             git_refresh: BTreeMap::new(),
             connection: ConnectionState::Connecting,
             toaster: ToasterState::default(),
@@ -159,6 +162,8 @@ impl WorkspaceState {
             .retain(|pane_id, _| live.contains(pane_id));
         self.compose.retain(|pane_id, _| live.contains(pane_id));
         self.git_status.retain(|pane_id, _| live.contains(pane_id));
+        self.git_status_error
+            .retain(|pane_id, _| live.contains(pane_id));
         self.git_refresh.retain(|pane_id, _| live.contains(pane_id));
         self.default_command_runs.retain(|tab_id| {
             self.snapshot

@@ -63,6 +63,33 @@ pub fn note_port_file_path() -> PathBuf {
     port_dir().join("note.port")
 }
 
+/// 按目标派生 Git Viewer 端口文件：本地保持 `git.port`，远端按 `name:fingerprint`
+/// 稳定哈希出独立端口文件，使不同目标互不聚焦、旧本地实例不受远端请求影响。
+pub fn git_port_file_for(target_key: Option<&str>) -> PathBuf {
+    match target_key {
+        None => git_port_file_path(),
+        Some(key) => port_dir().join(format!("git-remote-{}.port", target_hash(key))),
+    }
+}
+
+/// 按目标派生 Note Viewer 端口文件（本地保持 `note.port`）。
+pub fn note_port_file_for(target_key: Option<&str>) -> PathBuf {
+    match target_key {
+        None => note_port_file_path(),
+        Some(key) => port_dir().join(format!("note-remote-{}.port", target_hash(key))),
+    }
+}
+
+/// 目标键的稳定哈希（FNV-1a 64）：跨进程/重启一致，仅用于端口文件名。
+fn target_hash(key: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 fn port_dir() -> PathBuf {
     // ponytail: debug/release 共用端口文件会导致开发版无法与运行中的正式版并存；用 -dev 后缀隔离，够用，独立多开再加 flag。
     let suffix = if cfg!(debug_assertions) { "-dev" } else { "" };
@@ -97,12 +124,35 @@ pub fn try_forward_git(cwd: &Path) -> ForwardOutcome {
     try_forward_to(&git_port_file_path(), Some(cwd))
 }
 
+/// 把 Git Viewer 请求转发到显式端口文件（目标隔离入口）。
+pub fn try_forward_git_to(port_file: &Path, cwd: &Path) -> ForwardOutcome {
+    try_forward_to(port_file, Some(cwd))
+}
+
+/// 把远端 Git 路径转发到该目标专属端口文件：不做本机路径解析/存在性检查。
+pub fn try_forward_git_remote(port_file: &Path, remote_path: &str) -> ForwardOutcome {
+    if let Err(message) = crate::process::validate_remote_path(remote_path) {
+        return ForwardOutcome::Rejected(message);
+    }
+    try_forward_line_to(port_file, Some(remote_path))
+}
+
 /// 把 Note Viewer 打开请求转发给已在运行的 `crossh-note` 实例。
 pub fn try_forward_note() -> ForwardOutcome {
     try_forward_to(&note_port_file_path(), None)
 }
 
+/// 把 Note Viewer 聚焦请求转发到显式端口文件（目标隔离入口）。
+pub fn try_forward_note_to(port_file: &Path) -> ForwardOutcome {
+    try_forward_to(port_file, None)
+}
+
 fn try_forward_to(port_file: &Path, request: Option<&Path>) -> ForwardOutcome {
+    let request = request.map(|path| path.as_os_str().to_string_lossy().into_owned());
+    try_forward_line_to(port_file, request.as_deref())
+}
+
+fn try_forward_line_to(port_file: &Path, request: Option<&str>) -> ForwardOutcome {
     let Some(port) = read_port(port_file) else {
         return ForwardOutcome::NoInstance;
     };
@@ -139,10 +189,8 @@ fn try_forward_to(port_file: &Path, request: Option<&Path>) -> ForwardOutcome {
     }
 }
 
-fn write_request(mut stream: TcpStream, request: Option<&Path>) -> std::io::Result<TcpStream> {
-    let mut payload = request
-        .map(|path| path.as_os_str().to_string_lossy().into_owned())
-        .unwrap_or_default();
+fn write_request(mut stream: TcpStream, request: Option<&str>) -> std::io::Result<TcpStream> {
+    let mut payload = request.unwrap_or_default().to_string();
     payload.push('\n');
     // 第二行：发送方合并后 PATH（新协议）；旧服务端只读首行，天然兼容。
     payload.push_str(&crate::env::effective_path().to_string_lossy());
@@ -165,20 +213,65 @@ pub fn serve(on_request: impl Fn(Option<PathBuf>) + Send + 'static) -> std::io::
 
 /// 以 Git 主实例身份监听：`None` 请求不该出现，收到时直接忽略。
 pub fn serve_git(on_request: impl Fn(PathBuf) + Send + 'static) -> std::io::Result<()> {
-    serve_to(git_port_file_path(), move |request| {
-        if let Some(directory) = request {
-            on_request(directory);
-        }
-    })
+    serve_git_at(git_port_file_path(), false, on_request)
+}
+
+/// 以 Git 主实例身份监听显式端口文件；`remote=true` 时请求路径按远端字符串校验，
+/// 不要求本机绝对路径/目录存在。
+pub fn serve_git_at(
+    port_file: PathBuf,
+    remote: bool,
+    on_request: impl Fn(PathBuf) + Send + 'static,
+) -> std::io::Result<()> {
+    serve_to_with_mode(
+        port_file,
+        RequestMode::from_remote(remote),
+        move |request| {
+            if let Some(directory) = request {
+                on_request(directory);
+            }
+        },
+    )
 }
 
 /// 以 Note 主实例身份监听：载荷无意义，任何请求都视为聚焦。
 pub fn serve_note(on_request: impl Fn() + Send + 'static) -> std::io::Result<()> {
-    serve_to(note_port_file_path(), move |_| on_request())
+    serve_note_at(note_port_file_path(), false, on_request)
+}
+
+/// 以 Note 主实例身份监听显式端口文件（远端目标每目标独立端口）。
+pub fn serve_note_at(
+    port_file: PathBuf,
+    remote: bool,
+    on_request: impl Fn() + Send + 'static,
+) -> std::io::Result<()> {
+    serve_to_with_mode(port_file, RequestMode::from_remote(remote), move |_| {
+        on_request()
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestMode {
+    Local,
+    Remote,
+}
+
+impl RequestMode {
+    fn from_remote(remote: bool) -> Self {
+        if remote { Self::Remote } else { Self::Local }
+    }
 }
 
 fn serve_to(
     port_file: PathBuf,
+    on_request: impl Fn(Option<PathBuf>) + Send + 'static,
+) -> std::io::Result<()> {
+    serve_to_with_mode(port_file, RequestMode::Local, on_request)
+}
+
+fn serve_to_with_mode(
+    port_file: PathBuf,
+    mode: RequestMode,
     on_request: impl Fn(Option<PathBuf>) + Send + 'static,
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -187,18 +280,22 @@ fn serve_to(
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&port_file, port.to_string())?;
-    std::thread::spawn(move || accept_loop(listener, &on_request));
+    std::thread::spawn(move || accept_loop(listener, mode, &on_request));
     Ok(())
 }
 
-fn accept_loop(listener: TcpListener, on_request: &impl Fn(Option<PathBuf>)) {
+fn accept_loop(listener: TcpListener, mode: RequestMode, on_request: &impl Fn(Option<PathBuf>)) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        handle_connection(stream, on_request);
+        handle_connection(stream, mode, on_request);
     }
 }
 
-fn handle_connection(mut stream: TcpStream, on_request: &impl Fn(Option<PathBuf>)) {
+fn handle_connection(
+    mut stream: TcpStream,
+    mode: RequestMode,
+    on_request: &impl Fn(Option<PathBuf>),
+) {
     if stream
         .set_read_timeout(Some(IO_TIMEOUT))
         .and(stream.set_write_timeout(Some(IO_TIMEOUT)))
@@ -206,7 +303,7 @@ fn handle_connection(mut stream: TcpStream, on_request: &impl Fn(Option<PathBuf>
     {
         return;
     }
-    let reply = match read_and_validate(&stream) {
+    let reply = match read_and_validate(&stream, mode) {
         Ok(request) => {
             on_request(request);
             "ok\n".to_string()
@@ -216,11 +313,12 @@ fn handle_connection(mut stream: TcpStream, on_request: &impl Fn(Option<PathBuf>
     let _ = stream.write_all(reply.as_bytes());
 }
 
-/// 读取一行请求并校验：空行表示仅聚焦；非空必须是绝对路径且仍为目录。
+/// 读取一行请求并校验：空行表示仅聚焦；本地模式要求非空必须是绝对路径且仍为目录；
+/// 远端模式（目标专属端口文件）只拒绝控制字符，路径存在性由远端 daemon 判定。
 /// 第二行（新客户端才有）是发送方合并后 PATH：合入本进程后再校验首行，
 /// 让常驻首实例也能找到第二实例侧的 brew 路径；旧客户端无第二行，
 /// 短超时后按无 PATH 处理，首行语义不变。
-fn read_and_validate(stream: &TcpStream) -> Result<Option<PathBuf>, String> {
+fn read_and_validate(stream: &TcpStream, mode: RequestMode) -> Result<Option<PathBuf>, String> {
     let line = read_line(stream, MAX_REQUEST_BYTES).ok_or("request read failed")?;
     let _ = stream.set_read_timeout(Some(FORWARDED_PATH_TIMEOUT));
     let forwarded = read_line(stream, MAX_REQUEST_BYTES);
@@ -235,6 +333,15 @@ fn read_and_validate(stream: &TcpStream) -> Result<Option<PathBuf>, String> {
     }
     if line.is_empty() {
         return Ok(None);
+    }
+    if mode == RequestMode::Remote {
+        if line
+            .chars()
+            .any(|c| matches!(c, '\n' | '\r' | '\0') || c.is_control())
+        {
+            return Err("remote path contains control characters".to_string());
+        }
+        return Ok(Some(PathBuf::from(line)));
     }
     let path = PathBuf::from(line);
     if !path.is_absolute() {
@@ -452,4 +559,59 @@ mod tests {
 
     // 兼容说明：viewer 端口文件名（git.port / note.port / instance.port）由
     // port_file_path 系函数名保证，不再用快照断言锁文件名。
+
+    #[test]
+    fn target_port_files_are_stable_and_isolated() {
+        let local_git = git_port_file_for(None);
+        let local_note = note_port_file_for(None);
+        assert_eq!(local_git, git_port_file_path());
+        assert_eq!(local_note, note_port_file_path());
+        let a = git_port_file_for(Some("mac:aaaa"));
+        let a_again = git_port_file_for(Some("mac:aaaa"));
+        let b = git_port_file_for(Some("mac:bbbb"));
+        let other = git_port_file_for(Some("linux:aaaa"));
+        assert_eq!(a, a_again);
+        assert_ne!(a, local_git);
+        assert_ne!(a, b);
+        assert_ne!(a, other);
+        assert_ne!(
+            git_port_file_for(Some("mac:aaaa")),
+            note_port_file_for(Some("mac:aaaa"))
+        );
+    }
+
+    #[test]
+    fn remote_serve_accepts_path_missing_on_client_and_isolates_from_local_port() {
+        let root = test_dir("remote-roundtrip");
+        let port_file_local = root.join("git-remote-test.port");
+        let (sender, receiver) = mpsc::channel();
+        serve_git_at(port_file_local.clone(), true, move |path| {
+            sender.send(path).expect("test receiver should be alive");
+        })
+        .expect("remote test server should start");
+
+        // 远端路径在客户端本机不存在、也不是本机绝对目录：仍应被转发/接受。
+        let remote_path = "/remote/device/does-not-exist";
+        assert_eq!(
+            try_forward_git_remote(&port_file_local, remote_path),
+            ForwardOutcome::Forwarded
+        );
+        assert_eq!(
+            receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("request should arrive"),
+            PathBuf::from(remote_path)
+        );
+        // 另一目标的端口文件（不同哈希/本地 git.port）不会投递到这个实例。
+        assert_eq!(
+            try_forward_git_remote(&root.join("git-remote-other.port"), remote_path),
+            ForwardOutcome::NoInstance
+        );
+        // 控制字符在发送侧就被拒绝。
+        assert!(matches!(
+            try_forward_git_remote(&port_file_local, "/re\npo"),
+            ForwardOutcome::Rejected(_)
+        ));
+        std::fs::remove_dir_all(&root).expect("test directory should be removed");
+    }
 }

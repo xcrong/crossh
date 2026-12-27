@@ -2,6 +2,32 @@
 
 use std::path::{Path, PathBuf};
 
+/// 远端路径校验：只拒绝空串与控制字符；存在性/绝对性由仓库所在端判定。
+/// 客户端不得对远端路径做本机 `is_absolute` / `is_dir` / `canonicalize`。
+pub fn validate_remote_path(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("remote path must not be empty".to_string());
+    }
+    if path
+        .chars()
+        .any(|c| matches!(c, '\n' | '\r' | '\0') || c.is_control())
+    {
+        return Err("remote path contains control characters".to_string());
+    }
+    Ok(())
+}
+
+/// 远端绑定名校验：非空、无控制字符、首尾无空白（命令行/单实例转发共享）。
+pub fn validate_binding_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.trim() != name {
+        return Err("remote binding name must not be empty or padded".to_string());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("remote binding name contains control characters".to_string());
+    }
+    Ok(())
+}
+
 /// 在当前可执行文件旁查找同伴二进制，找不到时回退为按名称执行（交给 PATH）。
 ///
 /// 发布包会把所有二进制放在同一目录（app bundle `MacOS/`、Linux tar 根目录、

@@ -146,7 +146,7 @@ pub fn git_result(output: std::process::Output) -> Result<(), GitError> {
     } else {
         stderr
     };
-    Err(GitError::CommandFailed(message))
+    Err(GitError::CommandFailed(redact_credentials(&message)))
 }
 
 pub fn git_stdout(output: std::process::Output) -> Result<Vec<u8>, GitError> {
@@ -159,11 +159,56 @@ pub fn git_stdout(output: std::process::Output) -> Result<Vec<u8>, GitError> {
 
 pub fn command_error(status: std::process::ExitStatus, stderr: &[u8]) -> GitError {
     let stderr = String::from_utf8_lossy(stderr).trim().to_string();
-    GitError::CommandFailed(if stderr.is_empty() {
+    let message = if stderr.is_empty() {
         format!("git 命令失败：{status}")
     } else {
         stderr
-    })
+    };
+    GitError::CommandFailed(redact_credentials(&message))
+}
+
+/// 凭据脱敏唯一入口：本地与远端 Git 错误共用。
+///
+/// 对错误文本中带 `scheme://` 的 URL：authority 内的任意 userinfo（`user:pass@`
+/// 或 `token@`）折叠为 `***`，查询串/片段整体折叠为 `?***` / `#***`；
+/// 无 userinfo/query 的普通 URL 保持不变。
+pub fn redact_credentials(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut cursor = 0;
+    while let Some(relative) = message[cursor..].find("://") {
+        let auth_start = cursor + relative + 3;
+        out.push_str(&message[cursor..auth_start]);
+        let rest = &message[auth_start..];
+        let auth_len = rest
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '/' | '?' | '#' | '\'' | '"' | '<' | '>' | ')' | ']')
+            })
+            .unwrap_or(rest.len());
+        let authority = &rest[..auth_len];
+        if let Some(at) = authority.find('@') {
+            out.push_str("***");
+            out.push_str(&authority[at..]);
+        } else {
+            out.push_str(authority);
+        }
+        let after_auth = auth_start + auth_len;
+        let tail = &message[after_auth..];
+        let url_end_len = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | ')' | ']'))
+            .unwrap_or(tail.len());
+        let url_tail = &tail[..url_end_len];
+        if let Some(mark) = url_tail.find(['?', '#']) {
+            out.push_str(&url_tail[..mark]);
+            out.push_str(&url_tail[mark..mark + 1]);
+            out.push_str("***");
+        } else {
+            out.push_str(url_tail);
+        }
+        cursor = after_auth + url_end_len;
+    }
+    out.push_str(&message[cursor..]);
+    out
 }
 
 /// Shared `field` helper: trims `\r`/`\n` on both ends.
@@ -171,4 +216,58 @@ pub fn field(value: &[u8]) -> String {
     String::from_utf8_lossy(value)
         .trim_matches(['\r', '\n'])
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_credentials_but_keeps_other_text() {
+        let message = "fatal: unable to access 'http://user:s3cret@host/repo.git/': error";
+        let redacted = redact_credentials(message);
+        assert!(!redacted.contains("s3cret"));
+        assert!(redacted.contains("http://***@host"));
+        // 没有 `user:pass@` 的普通 URL 保持原样（路径中的 @ 不是 userinfo）。
+        assert_eq!(redact_credentials("http://host/repo"), "http://host/repo");
+        assert_eq!(
+            redact_credentials("http://host/user@host"),
+            "http://host/user@host"
+        );
+    }
+
+    #[test]
+    fn redacts_query_tokens_and_userinfo_without_colon() {
+        let cases = [
+            (
+                "fatal: unable to access 'https://host/repo.git?access_token=SECRET': failed",
+                "https://host/repo.git?***",
+            ),
+            (
+                "fatal: unable to access 'https://tokenvalue@host/repo.git': failed",
+                "https://***@host/repo.git",
+            ),
+            (
+                "fatal: unable to access 'https://host/repo.git#token=SECRET': failed",
+                "https://host/repo.git#***",
+            ),
+        ];
+        for (message, expected) in cases {
+            let redacted = redact_credentials(message);
+            assert!(!redacted.contains("SECRET"), "secret leaked: {redacted}");
+            assert!(
+                !redacted.contains("tokenvalue"),
+                "userinfo leaked: {redacted}"
+            );
+            assert!(redacted.contains(expected), "got: {redacted}");
+        }
+        // 多个 URL 都要处理。
+        let redacted = redact_credentials(
+            "failed 'https://a.example/x?access_token=one' and 'https://two@b.example/y'",
+        );
+        assert!(!redacted.contains("one"));
+        assert!(!redacted.contains("two@"));
+        assert!(redacted.contains("https://a.example/x?***"));
+        assert!(redacted.contains("https://***@b.example/y"));
+    }
 }

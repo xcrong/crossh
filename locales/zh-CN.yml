@@ -318,6 +318,7 @@ git:
   worktrees_lock: 加锁
   worktrees_unlock: 解锁
   worktrees_missing: 工作树路径不存在，已刷新列表
+  worktrees_check_failed: "检查工作树路径失败：%{error}"
   staged_changes: 已暂存更改
   changes: 更改
   no_history: 暂无提交
@@ -495,6 +496,16 @@ link_preview:
 
 note:
   title: 笔记
+  remote:
+    title: 笔记 — %{binding}
+    connecting: 正在连接远端笔记库…
+    loading: 正在加载远端笔记…
+    load_failed: "远端笔记加载失败：%{error}"
+    save_failed: "远端笔记保存失败：%{error}"
+    restore_failed: "远端笔记恢复失败：%{error}"
+    pin_failed: "远端笔记置顶失败：%{error}"
+    connection_failed: "远端笔记连接失败：%{error}"
+    store_open: "远端笔记库打开失败：%{error}"
   list:
     empty: 无笔记，新建试试
     no_matches: 无匹配，新建试试
@@ -546,6 +557,8 @@ note:
     query_failed: 查询失败，显示旧数据
     delete_failed: 删除失败，请重试
     undo_failed: 撤销失败，该笔记已不存在
+    restore_failed: "撤销失败：%{error}"
+    pin_failed: "置顶失败：%{error}"
     restored_hidden: 已恢复，可在清空搜索后查看
     recovered_backup: 笔记库损坏，旧库已备份到 %{path}
     store_unavailable: 笔记库不可用，当前修改无法保存；请恢复笔记库后重试

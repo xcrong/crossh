@@ -1582,6 +1582,7 @@ version = "0.61.0"
 dependencies = [
  "crossh-core",
  "crossh-editor",
+ "crossh-session",
  "crossh-shortcuts",
  "crossh-ui",
  "crossh-ui-component",
@@ -1589,6 +1590,7 @@ dependencies = [
  "gpui_platform",
  "log",
  "rust-i18n",
+ "serde_json",
 ]
 
 [[package]]
@@ -1611,6 +1613,7 @@ dependencies = [
  "crossh-core",
  "crossh-editor",
  "crossh-note",
+ "crossh-session",
  "crossh-shortcuts",
  "crossh-ui",
  "crossh-ui-component",
@@ -1618,6 +1621,7 @@ dependencies = [
  "gpui_platform",
  "log",
  "rust-i18n",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1626,6 +1630,7 @@ name = "crossh-session"
 version = "0.61.0"
 dependencies = [
  "crossh-core",
+ "crossh-note",
  "dirs 6.0.0",
  "dunce",
  "getrandom 0.4.3",

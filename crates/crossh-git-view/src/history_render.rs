@@ -15,7 +15,8 @@ use crossh_editor::{Scrollbar, ScrollbarMode};
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Badge, BadgeTone, Button, ButtonSize, ButtonVariant, Hint, ListStatus, filter_row,
-    filter_text_input, list_pane, list_state_body, pane_toolbar, scroll_y, selectable_row,
+    filter_text_input, list_pane, list_state_body_preserving_stale, pane_toolbar, scroll_y,
+    selectable_row,
 };
 
 use super::history::{HistoryDetailState, HistoryFileDiffState, HistoryListState, HistoryRow};
@@ -97,7 +98,8 @@ impl GitWindow {
             }
             HistoryListState::Ready => ListStatus::Ready,
         };
-        let body = list_state_body(list_state, || {
+        let has_stale_rows = !rows.is_empty();
+        let body = list_state_body_preserving_stale(list_state, has_stale_rows, || {
             let count = rows.len();
             uniform_list(
                 if compact {

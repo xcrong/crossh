@@ -5,10 +5,13 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::git::GitError;
 use crate::git::command::{run_git_path, run_git_paths};
+use crate::git::types::validate_repo_relative_path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConflictResolution {
     Ours,
     Theirs,
@@ -20,9 +23,8 @@ pub fn resolve_conflict(
     path: &str,
     resolution: ConflictResolution,
 ) -> Result<(), GitError> {
-    if path.is_empty() || path == "." {
-        return Err(GitError::CommandFailed("冲突路径无效".to_string()));
-    }
+    validate_repo_relative_path(path)
+        .map_err(|_| GitError::CommandFailed("冲突路径无效".to_string()))?;
     if matches!(
         resolution,
         ConflictResolution::Ours | ConflictResolution::Theirs
@@ -104,6 +106,9 @@ mod tests {
         fs::write(dir.join("note.txt"), "changed\n").unwrap();
         assert!(resolve_conflict(&dir, "", ConflictResolution::Ours).is_err());
         assert!(resolve_conflict(&dir, ".", ConflictResolution::Theirs).is_err());
+        assert!(resolve_conflict(&dir, "../outside", ConflictResolution::Ours).is_err());
+        assert!(resolve_conflict(&dir, ".git/config", ConflictResolution::Ours).is_err());
+        assert!(resolve_conflict(&dir, "/etc/passwd", ConflictResolution::Ours).is_err());
     }
 
     fn repository() -> std::path::PathBuf {

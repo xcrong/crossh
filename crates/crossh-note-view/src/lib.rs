@@ -113,7 +113,12 @@ mod format;
 mod markdown;
 mod nav;
 mod window;
-pub use window::open_note_window;
+pub use window::{open_note_window, open_note_window_with_backend};
+
+/// 远端 Note Viewer 窗口标题：带绑定名，区分本机与不同远端目标窗口。
+pub fn remote_window_title(binding: &str) -> String {
+    rust_i18n::t!("note.remote.title", binding = binding).to_string()
+}
 
 /// 测试用的期望文案。
 ///

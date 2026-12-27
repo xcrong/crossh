@@ -3,11 +3,16 @@ use std::path::Path;
 use crate::git::command::git_output_limited;
 use crate::git::types::{
     ChangeStatus, DiffLine, DiffLineKind, FileChange, FileDiff, GitError, MAX_DIFF_BYTES,
-    MAX_DIFF_LINES,
+    MAX_DIFF_LINES, validate_file_change_paths,
 };
+
+fn invalid_path(reason: &'static str) -> GitError {
+    GitError::CommandFailed(reason.to_string())
+}
 
 /// 读取某个文件（按暂存态）的统一 diff。
 pub fn diff(cwd: &Path, entry: &FileChange, staged: bool) -> Result<Option<FileDiff>, GitError> {
+    validate_file_change_paths(entry).map_err(invalid_path)?;
     if entry.status == ChangeStatus::Untracked {
         return untracked_diff(cwd, entry);
     }
@@ -56,10 +61,18 @@ fn untracked_diff(cwd: &Path, entry: &FileChange) -> Result<Option<FileDiff>, Gi
     if !path.is_file() {
         return Ok(None);
     }
-    if std::fs::metadata(&path)?.len() > MAX_DIFF_BYTES {
+    // 符号链接/父目录链接不得把读取带出仓库根；只读取规范化后仍在仓库内的文件。
+    let root = dunce::canonicalize(cwd)
+        .map_err(|_| GitError::CommandFailed("仓库路径无效".to_string()))?;
+    let real = dunce::canonicalize(&path)
+        .map_err(|_| GitError::CommandFailed("文件路径无效".to_string()))?;
+    if !real.starts_with(&root) {
+        return Err(GitError::CommandFailed("文件路径越出仓库范围".to_string()));
+    }
+    if std::fs::metadata(&real)?.len() > MAX_DIFF_BYTES {
         return Err(GitError::DiffTooLarge);
     }
-    let bytes = std::fs::read(&path)?;
+    let bytes = std::fs::read(&real)?;
     let Ok(text) = String::from_utf8(bytes) else {
         return Ok(Some(FileDiff {
             binary: true,

@@ -34,7 +34,7 @@
 2. **daemon 无状态代理 Git，笔记以 daemon 侧 `note.db` 为权威源。**
    Git 请求按分支调用现有 `crossh-core` 函数（`git_status::inspect`、`git::scan_changes/diff/stage/...`、`git_history`、`git_branch`、`git_stash`、`git_remote`、`git_worktree`、`git_conflict`），daemon 不缓存仓库数据；笔记请求调用 daemon 侧共享的单个 `NoteStore`（单飞懒打开 `open_default()`，复用现有 schema/WAL/busy_timeout/软删语义），首开失败不缓存、下次请求重试。
    对现有结果类型补齐 `serde` 派生并以结构化结果传输。在 `crossh-core` 抽取公共凭据脱敏函数并在所有 Git `CommandFailed` 出口统一应用（本地与远端共用，删除 worktree 私有副本），daemon 错误映射复用之；笔记失败 MUST 原样保留既有稳定错误码（`empty_content`、`content_too_large`、`not_found` 等），人类文案可另附，不能只返回字符串。`GitSession` / Note UI 不需要知道线缆类型。
-   笔记写请求在 daemon 侧由独立写队列/锁串行化并复用 `NoteStore` 内互斥；`purge_deleted` 由打开笔记视图的客户端在 attach 时发一条带保留期的请求（与本地 `SOFT_DELETE_RETENTION_SECS` 对齐），失败只 warn；`NoteStore.recovered_from` 随 store-open 状态回传，远端 Viewer 复用现有备份恢复提示。create/update 请求携带客户端生成的 `op_id`，daemon 对最近成功的 `op_id` 返回同一结果（内存 LRU，重启丢失，只用于断线重试去重），保证保存超时重试不重复创建；该保证限定为同一 daemon 进程未重启（daemon 重启后的重试按新请求处理，见 Risks）。
+   笔记写请求在 daemon 侧由独立写队列/锁串行化并复用 `NoteStore` 内互斥；`purge_deleted` 由打开笔记视图的客户端在 attach 时发一条带保留期的请求（与本地 `SOFT_DELETE_RETENTION_SECS` 对齐），失败只 warn；`NoteStore.recovered_from` 随 store-open 状态回传，远端 Viewer 复用现有备份恢复提示。create/update 请求携带客户端生成的 `op_id`，daemon 对最近成功的 `op_id` 返回同一结果（按操作类型隔离、有界内存 LRU：最多 256 条 / 16 MiB，超限按 LRU 淘汰，重启丢失，只用于断线重试去重），保证保存超时重试不重复创建；该保证限定为同一 daemon 进程未重启且结果尚未被淘汰（daemon 重启或 LRU 淘汰后的重试按新请求处理，见 Risks）。
    备选：daemon 缓存 Git 结果——远端工作树随时被 shell/外部进程改变，缓存会产生陈旧数据且需要失效协议；不做。
 
 3. **RPC 放在独立数据连接上，服务端阻塞工作卸载到 blocking 线程池。**
@@ -73,7 +73,7 @@
 - [远端查看器子进程泄露令牌或日志泄露路径/正文] → 命令行只传 binding name；`RemoteBinding`/`DaemonAddr` 手写脱敏 `Debug`；错误文案与日志不打印 token/pairing URI/笔记正文/完整请求载荷；既有配对测试与日志断言扩到新路径。
 - [旧 daemon 跳过未知帧导致新客户端超时] → 旧 daemon 的 `read_frame` 跳过未知 kind 不回复、不断连；客户端仅按协商能力发帧，未协商时保持禁用；超时作为可见失败，测试覆盖旧/新组合与未知 kind 跳过。
 - [在 GUI 进程里直接切数据源导致本地模式回归] → `DataTarget::Local` 继续走原函数/原 `NoteStore`，新增回归测试断言本地路径不经过 `DataClient`、不依赖能力标志；远端状态/同步/抓取全部走 backend，禁止对远端 cwd 调本机 Git。
-- [daemon 在 create 已提交但回执前重启] → `op_id` 幂等表仅在内存，重启后丢失，重试按新请求再创建一条；`remote-note` spec 已把不重复保证限定为同一 daemon 进程未重启。持久化去重需改 `note.db` schema，本期不做（`ponytail:` 记录升级路径）。
+- [daemon 在 create 已提交但回执前重启，或幂等结果被有界 LRU 淘汰] → `op_id` 幂等表仅在内存且最多保留 256 条 / 16 MiB，重启或淘汰后重试按新请求再创建一条；`remote-note` spec 已把不重复保证限定为同一 daemon 进程未重启且幂等结果未淘汰。持久化去重需改 `note.db` schema，本期不做（`ponytail:` 记录升级路径）。
 
 ## Migration Plan
 

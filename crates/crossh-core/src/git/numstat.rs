@@ -113,7 +113,13 @@ pub fn count_new_file_lines(bytes: &[u8]) -> usize {
 /// 大文件也不设上限，保持口径简单可预测。
 pub fn untracked_file_insertions(cwd: &Path, raw_path: &[u8]) -> usize {
     let full = join_raw_path(cwd, raw_path);
-    let Ok(bytes) = std::fs::read(&full) else {
+    let (Ok(root), Ok(real)) = (dunce::canonicalize(cwd), dunce::canonicalize(&full)) else {
+        return 0;
+    };
+    if !real.starts_with(&root) {
+        return 0;
+    }
+    let Ok(bytes) = std::fs::read(&real) else {
         return 0;
     };
     count_new_file_lines(&bytes)

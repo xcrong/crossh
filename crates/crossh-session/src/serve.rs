@@ -52,6 +52,8 @@ fn server_capabilities() -> Vec<String> {
         capabilities::OBSERVER_LOCAL_LAYOUT,
         capabilities::READONLY_BADGE,
         capabilities::REATTACH_NUDGE_V1,
+        capabilities::GIT_V1,
+        capabilities::NOTE_V1,
     ]
     .into_iter()
     .map(str::to_string)
@@ -126,6 +128,7 @@ struct WorkspaceRuntime {
     commands: mpsc::UnboundedSender<WorkspaceCommand>,
     snapshots: watch::Receiver<Arc<WorkspaceSnapshot>>,
     mirror: OwnershipMirror,
+    data: Arc<crate::serve_data::DataService>,
 }
 
 /// 从 feed 刷新元数据的 cwd/程序状态（`ls`/应答前调用）。
@@ -141,7 +144,7 @@ fn refresh_meta(entry: &mut SessionEntry) {
 
 /// 连接读写半端：回环明文与 LAN TLS 共用同一套帧路由。
 type ConnReader = tokio::io::ReadHalf<ServerStream>;
-type ConnWriter = tokio::io::WriteHalf<ServerStream>;
+pub(crate) type ConnWriter = tokio::io::WriteHalf<ServerStream>;
 
 async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<(MessageKind, Vec<u8>)> {
     // 新客户端的未来帧旧 daemon 跳过（与客户端侧对称容错）。
@@ -169,7 +172,7 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<(MessageKind,
     }
 }
 
-async fn send_frame<W: AsyncWrite + Unpin>(
+pub(crate) async fn send_frame<W: AsyncWrite + Unpin>(
     w: &Arc<Mutex<W>>,
     kind: MessageKind,
     payload: &[u8],
@@ -179,7 +182,7 @@ async fn send_frame<W: AsyncWrite + Unpin>(
     w.write_all(&frame).await
 }
 
-fn err_payload(code: &'static str, message: impl Into<String>) -> Vec<u8> {
+pub(crate) fn err_payload(code: &'static str, message: impl Into<String>) -> Vec<u8> {
     serde_json::to_vec(&ErrorPayload {
         code: code.to_string(),
         message: message.into(),
@@ -216,6 +219,7 @@ pub async fn run(
         commands: handle.commands,
         snapshots: handle.snapshots,
         mirror,
+        data: Arc::new(crate::serve_data::DataService::new()),
     };
     // 自己的认领地址：退出时只删“仍是自己”的端口文件，
     // 避免 6s flush 窗口内新 daemon 已认领时误删新主人的文件。
@@ -539,6 +543,17 @@ async fn handle_conn(
         .capabilities
         .iter()
         .any(|cap| cap == capabilities::REATTACH_NUDGE_V1);
+    let git_enabled = accepted
+        .capabilities
+        .iter()
+        .any(|cap| cap == capabilities::GIT_V1);
+    let note_enabled = accepted
+        .capabilities
+        .iter()
+        .any(|cap| cap == capabilities::NOTE_V1);
+    let data_slots = Arc::new(tokio::sync::Semaphore::new(
+        crate::serve_data::MAX_INFLIGHT_DATA_REQUESTS,
+    ));
 
     let mut state = DaemonConn {
         client_id,
@@ -557,17 +572,19 @@ async fn handle_conn(
                 return Ok(());
             }
         };
-        match kind {
-            MessageKind::List => handle_list(&writer, &sessions, &runtime).await?,
+        // 任一帧处理失败(包括写回执时 broken pipe)都要先完成连接解绑清理，
+        // 不能因为 `?` 提前返回而遗留 attached 会话/forwarder。
+        let result: io::Result<()> = match kind {
+            MessageKind::List => handle_list(&writer, &sessions, &runtime).await,
             MessageKind::Create => {
-                handle_create(&mut state, &writer, &sessions, &runtime, &payload).await?;
+                handle_create(&mut state, &writer, &sessions, &runtime, &payload).await
             }
             MessageKind::Attach => {
-                handle_attach(&mut state, &writer, &sessions, &runtime, &payload).await?;
+                handle_attach(&mut state, &writer, &sessions, &runtime, &payload).await
             }
-            MessageKind::Input => handle_input(&state, &writer, &payload).await?,
-            MessageKind::Resize => handle_resize(&state, &runtime, &payload).await?,
-            MessageKind::Close => handle_close(&sessions, &runtime, &payload).await?,
+            MessageKind::Input => handle_input(&state, &writer, &payload).await,
+            MessageKind::Resize => handle_resize(&state, &runtime, &payload).await,
+            MessageKind::Close => handle_close(&sessions, &runtime, &payload).await,
             MessageKind::Shutdown => {
                 if remote {
                     send_frame(
@@ -578,22 +595,47 @@ async fn handle_conn(
                             "shutdown is only allowed from loopback",
                         ),
                     )
-                    .await?;
+                    .await
                 } else {
                     handle_shutdown(&runtime, &own_addr).await;
+                    Ok(())
                 }
             }
-            MessageKind::WorkspaceGet => handle_workspace_get(&writer, &runtime).await?,
+            MessageKind::WorkspaceGet => handle_workspace_get(&writer, &runtime).await,
             MessageKind::WorkspaceAttach => {
-                handle_workspace_attach(&mut state, &writer, &runtime).await?;
+                handle_workspace_attach(&mut state, &writer, &runtime).await
             }
             MessageKind::WorkspaceMutate => {
-                handle_workspace_mutate(&writer, &runtime, &payload).await?;
+                handle_workspace_mutate(&writer, &runtime, &payload).await
             }
             MessageKind::ProgramRecordsGet => {
-                handle_program_records_get(&writer, &sessions, &runtime, &payload).await?;
+                handle_program_records_get(&writer, &sessions, &runtime, &payload).await
             }
-            _ => handle_unknown(&writer).await?,
+            MessageKind::GitRequest => {
+                crate::serve_data::handle_git_frame(
+                    &writer,
+                    &runtime.data,
+                    &payload,
+                    git_enabled,
+                    &data_slots,
+                )
+                .await
+            }
+            MessageKind::NoteRequest => {
+                crate::serve_data::handle_note_frame(
+                    &writer,
+                    &runtime.data,
+                    &payload,
+                    note_enabled,
+                    &data_slots,
+                )
+                .await
+            }
+            _ => handle_unknown(&writer).await,
+        };
+        if let Err(error) = result {
+            state.disconnect(&runtime.commands).await;
+            return Err(error);
         }
     }
 }
@@ -608,10 +650,19 @@ async fn handshake(
 ) -> io::Result<HandshakeOk> {
     let (kind, payload) = read_frame(reader).await?;
     if kind != MessageKind::Hello {
+        // 握手首帧非 Hello：先回固定错误再断开（已认证/未认证都不泄露会话信息）。
+        let body = err_payload("handshake", "expected hello");
+        send_frame(writer, MessageKind::Error, &body).await?;
         return Err(io::Error::new(io::ErrorKind::InvalidData, "expected hello"));
     }
-    let req: HandshakeRequest = serde_json::from_slice(&payload)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad hello"))?;
+    let req: HandshakeRequest = match serde_json::from_slice(&payload) {
+        Ok(req) => req,
+        Err(_) => {
+            let body = err_payload("handshake", "bad hello");
+            send_frame(writer, MessageKind::Error, &body).await?;
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad hello"));
+        }
+    };
     match verify_handshake(
         &req,
         PROTOCOL_VERSION,
@@ -1493,6 +1544,18 @@ mod tests {
                 .iter()
                 .any(|cap| cap == capabilities::REATTACH_NUDGE_V1)
         );
+        for capability in [capabilities::GIT_V1, capabilities::NOTE_V1] {
+            assert!(
+                server_capabilities().iter().any(|cap| cap == capability),
+                "daemon should advertise {capability}"
+            );
+            assert!(
+                crate::client::client_capabilities()
+                    .iter()
+                    .any(|cap| cap == capability),
+                "client should declare {capability}"
+            );
+        }
     }
 
     /// 无能力旧客户端：单流 `Output` 回放，不出现新帧 `Size`，末端 `seq` 不变。

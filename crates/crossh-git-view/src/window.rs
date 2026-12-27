@@ -1,7 +1,7 @@
 //! Git 窗口状态、后台任务与窗口生命周期。
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,31 +15,13 @@ use super::history::{HistoryDetailState, HistoryFileDiffState, HistoryListState}
 use super::session::{ChangeKey, GitOperation, GitSession, OperationState, selected_index};
 #[cfg(feature = "visual-tests")]
 use crossh_core::git::{DiffLine, DiffLineKind, FileDiff};
-use crossh_core::git::{
-    GitSyncOperation, commit, diff, discard_worktree, run_git_sync_blocking, scan_changes, stage,
-    stage_hunk, unstage, unstage_hunk,
-};
-use crossh_core::git_branch::{list_branches, switch_branch as checkout_branch};
-use crossh_core::git_conflict::{ConflictResolution, resolve_conflict};
+use crossh_core::git_conflict::ConflictResolution;
 #[cfg(feature = "visual-tests")]
 use crossh_core::git_history::{CommitDetail, CommitFileChange, CommitSummary};
-use crossh_core::git_history::{list_history, show_commit, show_commit_file};
-use crossh_core::git_remote::{
-    add_remote as add_git_remote, fetch_all_remotes as fetch_all_git_remotes,
-    fetch_remote as fetch_git_remote, list_remotes, remove_remote as remove_git_remote,
-};
-use crossh_core::git_stash::{
-    apply_stash as apply_git_stash, drop_stash as drop_git_stash, list_stashes,
-    pop_stash as pop_git_stash, push_stash as push_git_stash,
-};
-use crossh_core::git_worktree::{
-    add_worktree as add_git_worktree, list_worktrees, lock_worktree as lock_git_worktree,
-    prune_worktrees as prune_git_worktrees, remove_worktree as remove_git_worktree,
-    unlock_worktree as unlock_git_worktree,
-};
 use crossh_core::i18n;
 use crossh_core::terminal::path_display_name;
 use crossh_core::text_editing::TextEditingState;
+use crossh_session::data::{DataTarget, GitBackend};
 use crossh_ui_component::context_menu::{ContextMenuState, MenuEntry, MenuItem};
 
 pub(super) const GIT_COMPACT_WIDTH: f32 = 840.;
@@ -62,24 +44,6 @@ pub(super) enum CompactPage {
 
 pub(super) fn uses_compact_git_layout(width: f32) -> bool {
     width < GIT_COMPACT_WIDTH
-}
-
-/// Worktree 写操作阻塞执行体：供 `run_operation` 与 `run_worktree_operation` 复用，
-/// 保持 `run_operation` 本体不超 100 行。
-fn run_worktree_blocking(
-    cwd: &std::path::Path,
-    operation: &GitOperation,
-) -> Result<(), crossh_core::git::GitError> {
-    match operation {
-        GitOperation::WorktreeAdd { path, branch } => {
-            add_git_worktree(cwd, path, branch.as_deref())
-        }
-        GitOperation::WorktreeRemove { path, force } => remove_git_worktree(cwd, path, *force),
-        GitOperation::WorktreeLock(path) => lock_git_worktree(cwd, path, None),
-        GitOperation::WorktreeUnlock(path) => unlock_git_worktree(cwd, path),
-        GitOperation::WorktreePrune => prune_git_worktrees(cwd),
-        _ => Ok(()),
-    }
 }
 
 /// `run_operation` 的事后刷新开关：按操作类型决定刷哪些列表，抽出以保持本体不超 100 行。
@@ -120,41 +84,6 @@ fn operation_refresh(operation: &GitOperation) -> OperationRefresh {
                 | GitOperation::WorktreeUnlock(_)
                 | GitOperation::WorktreePrune
         ),
-    }
-}
-
-/// 后台阻塞执行体：把 `match operation` 分支移出 `run_operation`，保持本体不超 100 行。
-/// Worktree 系直接复用 `run_worktree_blocking`。
-fn run_git_blocking(
-    cwd: &std::path::Path,
-    operation: &GitOperation,
-) -> Result<(), crossh_core::git::GitError> {
-    match operation {
-        GitOperation::Stage(paths) => stage(cwd, paths),
-        GitOperation::Unstage(paths) => unstage(cwd, paths),
-        GitOperation::Discard(paths) => discard_worktree(cwd, paths),
-        GitOperation::StageHunk { entry, hunk_index } => stage_hunk(cwd, entry, *hunk_index),
-        GitOperation::UnstageHunk { entry, hunk_index } => unstage_hunk(cwd, entry, *hunk_index),
-        GitOperation::Commit(message) => commit(cwd, message),
-        GitOperation::Push => run_git_sync_blocking(cwd, GitSyncOperation::Push),
-        GitOperation::Pull => run_git_sync_blocking(cwd, GitSyncOperation::Pull),
-        GitOperation::SwitchBranch(name) => checkout_branch(cwd, name),
-        GitOperation::StashPush => push_git_stash(cwd),
-        GitOperation::StashApply(selector) => apply_git_stash(cwd, selector),
-        GitOperation::StashPop(selector) => pop_git_stash(cwd, selector),
-        GitOperation::StashDrop(selector) => drop_git_stash(cwd, selector),
-        GitOperation::FetchRemote(name) => fetch_git_remote(cwd, name),
-        GitOperation::FetchAllRemotes => fetch_all_git_remotes(cwd),
-        GitOperation::AddRemote { name, url } => add_git_remote(cwd, name, url),
-        GitOperation::RemoveRemote(name) => remove_git_remote(cwd, name),
-        GitOperation::ResolveConflict { path, resolution } => {
-            resolve_conflict(cwd, path, *resolution)
-        }
-        GitOperation::WorktreeAdd { .. }
-        | GitOperation::WorktreeRemove { .. }
-        | GitOperation::WorktreeLock(_)
-        | GitOperation::WorktreeUnlock(_)
-        | GitOperation::WorktreePrune => run_worktree_blocking(cwd, operation),
     }
 }
 
@@ -305,9 +234,20 @@ pub struct GitWindow {
 }
 
 impl GitWindow {
+    #[cfg(feature = "visual-tests")]
     pub(crate) fn new(cwd: PathBuf, cx: &mut Context<Self>) -> Self {
+        let path = cwd.to_string_lossy().into_owned();
+        Self::new_with_backend(cwd, path, GitBackend::local(), cx)
+    }
+
+    fn new_with_backend(
+        cwd: PathBuf,
+        path: String,
+        backend: GitBackend,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut git_window = Self {
-            session: GitSession::new(cwd),
+            session: GitSession::new_with_backend(cwd, path, backend),
             compact_layout: false,
             compact_page: CompactPage::Changes,
             staged_collapsed: false,
@@ -527,12 +467,13 @@ impl GitWindow {
         let Some(request) = self.session.begin_refresh() else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = request.backend.clone();
+        let path = request.path.clone();
 
         cx.spawn(async move |weak, cx| {
             let scan = cx
                 .background_executor()
-                .spawn(async move { scan_changes(&cwd) })
+                .spawn(async move { backend.scan_changes(&path) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 let completion = this.session.apply_scan(request, scan);
@@ -643,21 +584,23 @@ impl GitWindow {
     }
 
     pub(super) fn refresh_history(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(request) = self
-            .session
-            .history
-            .begin_list(self.session.cwd.clone(), force)
-        else {
+        let Some(request) = self.session.history.begin_list(force) else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = self.session.backend.clone();
+        let path = self.session.path.clone();
+        let target = self.session.target().clone();
+        let session_path = self.session.path.clone();
         let limit = request.limit;
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { list_history(&cwd, limit) })
+                .spawn(async move { backend.list_history(&path, limit) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.session.matches_target(&target, &session_path) {
+                    return;
+                }
                 if !this.session.history.apply_list(request, result) {
                     return;
                 }
@@ -675,17 +618,23 @@ impl GitWindow {
     }
 
     fn refresh_history_detail(&mut self, cx: &mut Context<Self>) {
-        let Some(request) = self.session.history.begin_detail(self.session.cwd.clone()) else {
+        let Some(request) = self.session.history.begin_detail() else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = self.session.backend.clone();
+        let path = self.session.path.clone();
+        let target = self.session.target().clone();
+        let session_path = self.session.path.clone();
         let id = request.id.clone();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { show_commit(&cwd, &id) })
+                .spawn(async move { backend.show_commit(&path, &id) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.session.matches_target(&target, &session_path) {
+                    return;
+                }
                 if this.session.history.apply_detail(request, result) {
                     this.refresh_history_file_diff(cx);
                     cx.notify();
@@ -696,20 +645,22 @@ impl GitWindow {
     }
 
     pub(super) fn refresh_branches(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(request) = self
-            .session
-            .branch
-            .begin_list(self.session.cwd.clone(), force)
-        else {
+        let Some(request) = self.session.branch.begin_list(force) else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = self.session.backend.clone();
+        let path = self.session.path.clone();
+        let target = self.session.target().clone();
+        let session_path = self.session.path.clone();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { list_branches(&cwd) })
+                .spawn(async move { backend.list_branches(&path) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.session.matches_target(&target, &session_path) {
+                    return;
+                }
                 if this.session.branch.apply_list(request, result) {
                     cx.notify();
                 }
@@ -719,20 +670,22 @@ impl GitWindow {
     }
 
     pub(super) fn refresh_stashes(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(request) = self
-            .session
-            .stash
-            .begin_list(self.session.cwd.clone(), force)
-        else {
+        let Some(request) = self.session.stash.begin_list(force) else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = self.session.backend.clone();
+        let path = self.session.path.clone();
+        let target = self.session.target().clone();
+        let session_path = self.session.path.clone();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { list_stashes(&cwd) })
+                .spawn(async move { backend.list_stashes(&path) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.session.matches_target(&target, &session_path) {
+                    return;
+                }
                 if this.session.stash.apply_list(request, result) {
                     cx.notify();
                 }
@@ -742,20 +695,22 @@ impl GitWindow {
     }
 
     pub(super) fn refresh_remotes(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(request) = self
-            .session
-            .remote
-            .begin_list(self.session.cwd.clone(), force)
-        else {
+        let Some(request) = self.session.remote.begin_list(force) else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = self.session.backend.clone();
+        let path = self.session.path.clone();
+        let target = self.session.target().clone();
+        let session_path = self.session.path.clone();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { list_remotes(&cwd) })
+                .spawn(async move { backend.list_remotes(&path) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.session.matches_target(&target, &session_path) {
+                    return;
+                }
                 if this.session.remote.apply_list(request, result) {
                     cx.notify();
                 }
@@ -765,20 +720,22 @@ impl GitWindow {
     }
 
     pub(super) fn refresh_worktrees(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(request) = self
-            .session
-            .worktree
-            .begin_list(self.session.cwd.clone(), force)
-        else {
+        let Some(request) = self.session.worktree.begin_list(force) else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = self.session.backend.clone();
+        let path = self.session.path.clone();
+        let target = self.session.target().clone();
+        let session_path = self.session.path.clone();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { list_worktrees(&cwd) })
+                .spawn(async move { backend.list_worktrees(&path) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.session.matches_target(&target, &session_path) {
+                    return;
+                }
                 if this.session.worktree.apply_list(request, result) {
                     if let Some(path) = this.pending_worktree_select.take()
                         && this
@@ -864,14 +821,56 @@ impl GitWindow {
     }
 
     pub(super) fn open_worktree(&mut self, path: String, cx: &mut Context<Self>) {
-        if !std::path::Path::new(&path).exists() {
-            self.session.operation =
-                OperationState::Error(crossh_core::i18n::text("git.worktrees_missing"));
-            self.refresh_worktrees(true, cx);
-            cx.notify();
-            return;
-        }
-        open_git_window(std::path::PathBuf::from(path), cx);
+        let backend = self.session.backend.clone();
+        let open_backend = backend.clone();
+        let target = self.session.target().clone();
+        let session_path = self.session.path.clone();
+        let exists_path = path.clone();
+        cx.spawn(async move |weak, cx| {
+            let exists = cx
+                .background_executor()
+                .spawn(async move { backend.worktree_exists(&exists_path) })
+                .await;
+            let should_open = weak
+                .update(cx, |this, cx| {
+                    if !this.session.matches_target(&target, &session_path) {
+                        return false;
+                    }
+                    match exists {
+                        Ok(true) => true,
+                        Ok(false) => {
+                            this.session.operation = OperationState::Error(
+                                crossh_core::i18n::text("git.worktrees_missing"),
+                            );
+                            this.refresh_worktrees(true, cx);
+                            cx.notify();
+                            false
+                        }
+                        Err(error) => {
+                            this.session.operation = OperationState::Error(
+                                rust_i18n::t!("git.worktrees_check_failed", error = error)
+                                    .to_string(),
+                            );
+                            cx.notify();
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if should_open {
+                // 开窗/切换路径会扫描并更新 GitWindow 实体；必须在当前 update 租借结束后
+                // 再进行，否则 GPUI 重入读取实体 panic。
+                cx.update(|cx| {
+                    open_git_window_with_backend(
+                        std::path::PathBuf::from(&path),
+                        path.clone(),
+                        open_backend,
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     pub(super) fn open_selected_worktree(&mut self, cx: &mut Context<Self>) {
@@ -950,20 +949,21 @@ impl GitWindow {
             return;
         }
         let dirty_path = path.clone();
-        let cwd = self.session.cwd.clone();
+        let backend = self.session.backend.clone();
+        let target = self.session.target().clone();
+        let session_path = self.session.path.clone();
         cx.spawn(async move |weak, cx| {
             let dirty = cx
                 .background_executor()
-                .spawn(async move {
-                    crossh_core::git_worktree::is_worktree_dirty(std::path::Path::new(&dirty_path))
-                        .unwrap_or(true)
-                })
+                .spawn(async move { backend.is_worktree_dirty(&dirty_path).unwrap_or(true) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.session.matches_target(&target, &session_path) {
+                    return;
+                }
                 this.pending_worktree_remove = Some(PendingWorktreeRemove { path, dirty });
                 cx.notify();
             });
-            let _ = cwd;
         })
         .detach();
     }
@@ -1120,25 +1120,27 @@ impl GitWindow {
     }
 
     fn refresh_history_file_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(request) = self
-            .session
-            .history
-            .begin_file_diff(self.session.cwd.clone())
-        else {
+        let Some(request) = self.session.history.begin_file_diff() else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = self.session.backend.clone();
+        let repo_path = self.session.path.clone();
+        let session_path = self.session.path.clone();
+        let target = self.session.target().clone();
         let commit_id = request.commit_id.clone();
         let path = request.path.clone();
         let old_path = request.old_path.clone();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(
-                    async move { show_commit_file(&cwd, &commit_id, &path, old_path.as_deref()) },
-                )
+                .spawn(async move {
+                    backend.show_commit_file(&repo_path, &commit_id, &path, old_path.as_deref())
+                })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if !this.session.matches_target(&target, &session_path) {
+                    return;
+                }
                 if this.session.history.apply_file_diff(&request, result) {
                     cx.notify();
                 }
@@ -1304,13 +1306,14 @@ impl GitWindow {
         let Some(request) = self.session.begin_diff() else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = request.backend.clone();
+        let path = request.path.clone();
         let entry = request.entry.clone();
 
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { diff(&cwd, &entry, entry.staged) })
+                .spawn(async move { backend.diff(&path, &entry, entry.staged) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.session.apply_diff(request, result) {
@@ -1552,7 +1555,8 @@ impl GitWindow {
         else {
             return;
         };
-        let cwd = request.cwd.clone();
+        let backend = request.backend.clone();
+        let path = request.path.clone();
         let operation = request.operation.clone();
         let refresh = operation_refresh(&operation);
         cx.notify();
@@ -1560,7 +1564,7 @@ impl GitWindow {
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { run_git_blocking(&cwd, &operation) })
+                .spawn(async move { backend.execute(&path, &operation) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 let is_remote_add = matches!(request.operation, GitOperation::AddRemote { .. });
@@ -1715,16 +1719,33 @@ impl GitWindow {
     }
 }
 
-/// 打开或聚焦 Git 窗口；切换目录时复用现有窗口。
+/// 打开或聚焦本地 Git 窗口；切换目录时复用现有窗口。
 pub fn open_git_window(cwd: PathBuf, cx: &mut App) {
-    if let Some(window) = cx
-        .windows()
-        .iter()
-        .find_map(|handle| handle.downcast::<GitWindow>())
-    {
+    let path = cwd.to_string_lossy().into_owned();
+    open_git_window_with_backend(cwd, path, GitBackend::local(), cx);
+}
+
+/// 打开或聚焦指定目标的 Git 窗口：目标身份（绑定名 + 指纹）不同绝不复用旧窗口。
+pub fn open_git_window_with_backend(cwd: PathBuf, path: String, backend: GitBackend, cx: &mut App) {
+    let target = backend.target().clone();
+    let mut matching = None;
+    for handle in cx.windows() {
+        if let Some(window) = handle.downcast::<GitWindow>() {
+            let same_target = window
+                .read_with(cx, |this, _| this.session.target() == &target)
+                .unwrap_or(false);
+            if same_target {
+                matching = Some(window);
+                break;
+            }
+        }
+    }
+    if let Some(window) = matching {
+        let title = git_window_title(&cwd, backend.target());
         let _ = window.update(cx, |this, window, cx| {
-            if this.session.cwd != cwd {
-                this.session = GitSession::new(cwd);
+            window.set_window_title(&title);
+            if this.session.cwd != cwd || this.session.path != path {
+                this.session.switch_target(cwd, path, backend);
                 // 切换目录回到 Changes 页：compact_page 在宽布局也决定 is_*_page，
                 // 不重置会命中 stale 分支、漏刷当前页。
                 this.compact_page = CompactPage::Changes;
@@ -1748,13 +1769,21 @@ pub fn open_git_window(cwd: PathBuf, cx: &mut App) {
     }
 
     if cx.windows().is_empty() {
-        create_git_window(cwd, cx);
+        create_git_window(cwd, path, backend, cx);
     } else {
-        cx.defer(move |cx| create_git_window(cwd, cx));
+        cx.defer(move |cx| create_git_window(cwd, path, backend, cx));
     }
 }
 
-fn create_git_window(cwd: PathBuf, cx: &mut App) {
+fn git_window_title(cwd: &Path, target: &DataTarget) -> String {
+    let base_title = path_display_name(cwd);
+    match target.remote_name() {
+        Some(name) => format!("{base_title} — {name}"),
+        None => base_title.to_string(),
+    }
+}
+
+fn create_git_window(cwd: PathBuf, path: String, backend: GitBackend, cx: &mut App) {
     let bounds = Bounds::centered(
         None,
         Size {
@@ -1763,10 +1792,11 @@ fn create_git_window(cwd: PathBuf, cx: &mut App) {
         },
         cx,
     );
+    let title = git_window_title(&cwd, backend.target());
     let opening = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some(path_display_name(&cwd).into()),
+                title: Some(title.into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1776,7 +1806,9 @@ fn create_git_window(cwd: PathBuf, cx: &mut App) {
             }),
             ..Default::default()
         },
-        move |_window, cx| cx.new(|cx| GitWindow::new(cwd.clone(), cx)),
+        move |_window, cx| {
+            cx.new(|cx| GitWindow::new_with_backend(cwd.clone(), path.clone(), backend.clone(), cx))
+        },
     );
     cx.spawn(async move |cx| {
         if let Err(error) = opening.await {
@@ -1788,3 +1820,6 @@ fn create_git_window(cwd: PathBuf, cx: &mut App) {
     })
     .detach();
 }
+
+#[cfg(test)]
+mod tests;

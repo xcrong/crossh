@@ -4,13 +4,28 @@ use std::process::Stdio;
 
 use crate::git::command::{git_command, git_output_limited, git_result, run_git, run_git_paths};
 use crate::git::diff::{diff_args, select_hunk_patch};
-use crate::git::types::{ChangeStatus, FileChange, GitError, MAX_DIFF_BYTES};
+use crate::git::types::{
+    ChangeStatus, FileChange, GitError, MAX_DIFF_BYTES, validate_file_change_paths,
+    validate_repo_relative_path,
+};
+
+fn invalid_repo_path(reason: &'static str) -> GitError {
+    GitError::CommandFailed(reason.to_string())
+}
+
+fn validate_paths(paths: &[String]) -> Result<(), GitError> {
+    for path in paths {
+        validate_repo_relative_path(path).map_err(invalid_repo_path)?;
+    }
+    Ok(())
+}
 
 /// 将指定工作区路径加入暂存区。
 pub fn stage(cwd: &Path, paths: &[String]) -> Result<(), GitError> {
     if paths.is_empty() {
         return Ok(());
     }
+    validate_paths(paths)?;
     run_git_paths(cwd, &["add", "-A", "--"], paths)
 }
 
@@ -19,6 +34,7 @@ pub fn unstage(cwd: &Path, paths: &[String]) -> Result<(), GitError> {
     if paths.is_empty() {
         return Ok(());
     }
+    validate_paths(paths)?;
     let has_head = git_command(cwd)
         .args(["rev-parse", "--verify", "HEAD"])
         .output()?
@@ -59,6 +75,8 @@ pub fn discard_worktree(cwd: &Path, paths: &[String]) -> Result<(), GitError> {
     if paths.is_empty() {
         return Ok(());
     }
+    // 先整体校验路径，避免部分删除后才发现越界/`.git` 请求。
+    validate_paths(paths)?;
     // 混合批次（已跟踪 + 未跟踪）下，批量 restore 会因未跟踪路径而整体失败，
     // 因此逐路径处理，确保已跟踪文件的还原不受未跟踪文件影响。
     for path in paths {
@@ -73,11 +91,24 @@ pub fn discard_worktree(cwd: &Path, paths: &[String]) -> Result<(), GitError> {
             if !full.exists() {
                 continue;
             }
-            // `git clean` 对被忽略的未跟踪文件可能不生效，回退到直接文件系统删除。
-            let fs_result = if full.is_dir() {
+            // 直接删除前再确认父目录规范化后仍在仓库根内；`git clean` 对 `.git`/
+            // 忽略目录不生效时也不能越过仓库边界。
+            let root = dunce::canonicalize(cwd).map_err(|_| invalid_repo_path("仓库路径无效"))?;
+            let parent = full.parent().unwrap_or(cwd);
+            let real_parent =
+                dunce::canonicalize(parent).map_err(|_| invalid_repo_path("文件路径无效"))?;
+            if !real_parent.starts_with(&root) {
+                return Err(invalid_repo_path("文件路径越出仓库范围"));
+            }
+            let metadata = std::fs::symlink_metadata(&full)?;
+            // `git clean` 对被忽略的未跟踪文件可能不生效，回退到直接文件系统删除；
+            // 符号链接只删除链接本身，绝不跟随目标目录。
+            let fs_result = if metadata.file_type().is_symlink() || metadata.is_file() {
+                std::fs::remove_file(&full)
+            } else if metadata.is_dir() {
                 std::fs::remove_dir_all(&full)
             } else {
-                std::fs::remove_file(&full)
+                continue;
             };
             if fs_result.is_ok() && !full.exists() {
                 continue;
@@ -166,6 +197,7 @@ fn apply_hunk(
     staged_diff: bool,
     hunk_index: usize,
 ) -> Result<(), GitError> {
+    validate_file_change_paths(entry).map_err(invalid_repo_path)?;
     if matches!(
         entry.status,
         ChangeStatus::Untracked | ChangeStatus::Conflict
@@ -197,4 +229,65 @@ fn apply_hunk(
         .expect("git apply stdin must be piped")
         .write_all(&patch)?;
     git_result(child.wait_with_output()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::process::Command;
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@crossh.local"]);
+        run(&["config", "user.name", "Crossh Test"]);
+        fs::write(dir.path().join("a.txt"), "base\n").unwrap();
+        run(&["add", "a.txt"]);
+        run(&["commit", "-qm", "initial"]);
+        dir
+    }
+
+    #[test]
+    fn discard_rejects_git_metadata_and_outside_paths_without_deleting() {
+        let dir = repo();
+        for bad in [
+            ".git",
+            ".git/config",
+            "../outside",
+            "/etc/passwd",
+            "a/../b",
+            "C:\\Windows\\win.ini",
+        ] {
+            assert!(
+                discard_worktree(dir.path(), &[bad.to_string()]).is_err(),
+                "必须拒绝: {bad}"
+            );
+        }
+        assert!(dir.path().join(".git").is_dir(), ".git 不得被删除");
+        assert!(dir.path().join("a.txt").is_file());
+
+        fs::write(dir.path().join("untracked.txt"), "temp\n").unwrap();
+        discard_worktree(dir.path(), &["untracked.txt".to_string()]).unwrap();
+        assert!(!dir.path().join("untracked.txt").exists());
+    }
+
+    #[test]
+    fn stage_and_unstage_reject_escape_paths() {
+        let dir = repo();
+        assert!(stage(dir.path(), &["../outside".to_string()]).is_err());
+        assert!(stage(dir.path(), &[".git/config".to_string()]).is_err());
+        assert!(unstage(dir.path(), &["/etc/passwd".to_string()]).is_err());
+        assert!(unstage(dir.path(), &[".git".to_string()]).is_err());
+        assert!(dir.path().join(".git").is_dir());
+    }
 }

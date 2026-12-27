@@ -7,6 +7,10 @@
 use super::*;
 use crate::test_support::expected;
 use crossh_note::Note;
+
+mod remote_actions;
+mod search_pointer;
+mod targets;
 use crossh_ui::widgets::text_width;
 use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext,
@@ -369,6 +373,11 @@ fn note_toggle_pin_updates_row_in_place(cx: &mut TestAppContext) {
                 "first",
                 "pin 未选中行不得改编辑器正文"
             );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, _window, _cx| {
             let row = note_window
                 .notes
                 .iter()
@@ -387,7 +396,12 @@ fn note_toggle_pin_updates_row_in_place(cx: &mut TestAppContext) {
                 "库里同步翻转"
             );
             // 再点一次翻回去。
-            note_window.toggle_pin(second.id, cx);
+            note_window.toggle_pin(second.id, _cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, _window, _cx| {
             assert!(
                 !note_window
                     .notes
@@ -448,13 +462,20 @@ fn note_search_reload_is_debounced(cx: &mut TestAppContext) {
     let store = NoteStore::open(dir.path().join("note.db")).unwrap();
     store.create("alpha").unwrap();
 
+    let store = std::sync::Arc::new(store);
     let window = cx.add_window(NoteWindow::new_for_test);
     cx.run_until_parked();
     window
+        .update(cx, |note_window, _window, cx| {
+            note_window.store = Some(store.clone());
+            note_window.backend = Some(NoteBackend::local_shared(store));
+            note_window.reload_notes(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
         .update(cx, |note_window, window, cx| {
-            note_window.store = Some(store);
-            note_window.refresh_list();
-            // 塞入哨兵：同步 reload 会立刻把它清掉。
+            // 塞入哨兵：防抖到期后的 reload 会把它清掉。
             note_window.notes.push(sample_note(-999, "哨兵"));
             note_window.search_query = TextEditingState::new("zzz-无匹配");
             window.focus(&note_window.search_focus, cx);
@@ -670,6 +691,11 @@ fn note_save_stores_content_verbatim(cx: &mut TestAppContext) {
                 .content_state
                 .update(cx, |s, cx| s.set_value_simple(source, cx));
             note_window.save_current(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, window, cx| {
             let id = note_window.selected_id.expect("保存后应拿到笔记 id");
             let saved = note_window
                 .store
@@ -882,6 +908,11 @@ fn note_delete_can_be_undone(cx: &mut TestAppContext) {
             note_window.delete_current(window, cx);
             assert_eq!(note_window.pending_delete_id, Some(a.id));
             note_window.delete_current(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, window, cx| {
             assert_eq!(
                 note_window.pending_restore_id,
                 Some(a.id),
@@ -894,6 +925,11 @@ fn note_delete_can_be_undone(cx: &mut TestAppContext) {
             }
 
             note_window.undo_delete(a.id, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, _window, cx| {
             assert_eq!(note_window.pending_restore_id, None);
             {
                 let store = note_window.store.as_ref().unwrap();
@@ -946,10 +982,9 @@ fn note_close_releases_when_target_deleted_elsewhere(cx: &mut TestAppContext) {
             // 另一个窗口/实例把这篇文章删了：update 从此恒返回 `not_found`。
             note_window.store.as_ref().unwrap().delete(note.id).unwrap();
             note_window.request_close(window, cx);
-            // `not_found` 现在回退成 create，草稿有了去处，不再挂错误。
-            assert_eq!(note_window.persist_error_code, None);
         })
         .unwrap();
+    cx.run_until_parked();
     assert!(
         window.update(cx, |_, _, _| ()).is_err(),
         "笔记已被删除时关窗必须放行，不能把窗口锁成关不掉"
@@ -980,6 +1015,11 @@ fn note_draft_becomes_new_note_when_target_deleted_elsewhere(cx: &mut TestAppCon
             // select_note / new_note / reload_notes 的脏保护会全部早退，窗口变只读死局。
             note_window.store.as_ref().unwrap().delete(note.id).unwrap();
             note_window.save_current(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, _window, cx| {
             assert_eq!(
                 note_window.persist_error_code, None,
                 "not_found 应回退为 create，而不是挂错误横幅"
@@ -1049,8 +1089,13 @@ fn note_undo_restore_keeps_selection_when_filtered_out(cx: &mut TestAppContext) 
         note_window.reload_notes(cx);
         note_window.select_note_focused(a.id, window, cx);
         assert_eq!(note_window.selected_id, Some(a.id));
-
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |note_window, window, cx| {
         note_window.undo_delete(hidden.id, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |note_window, _window, cx| {
         // 恢复的笔记被搜索挡在列表外：选中与正文都不得被抢走。
         assert_eq!(
             note_window.selected_id,
@@ -1524,6 +1569,9 @@ fn note_switching_notes_clears_pending_undo(cx: &mut TestAppContext) {
         note_window.select_note_focused(a.id, window, cx);
         note_window.delete_current(window, cx); // 第一次：只标记
         note_window.delete_current(window, cx); // 第二次：真删
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |note_window, _window, _cx| {
         assert_eq!(note_window.pending_restore_id, Some(a.id));
         assert_ne!(
             note_window.selected_id,
@@ -1621,7 +1669,12 @@ fn note_autosave_syncs_snapshot_for_filtered_note(cx: &mut TestAppContext) {
             note_window.select_note_focused(milk.id, window, cx);
             // 搜索词把选中笔记挡在列表外：`notes` 里再没有它。
             note_window.search_query = TextEditingState::new("meeting");
-            note_window.refresh_list();
+            note_window.refresh_list(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |note_window, _window, cx| {
             assert!(note_window.notes.is_empty(), "选中笔记应被搜索过滤掉");
             note_window
                 .content_state
@@ -1743,227 +1796,4 @@ fn note_empty_hint_clears_when_typing_resumes(cx: &mut TestAppContext) {
         cx.debug_bounds("note-empty-hint").is_none(),
         "提示必须随输入消失"
     );
-}
-
-// 回归（评审轮）：`TextInput` 的鼠标选区必须真的接在 GPUI 事件链上——
-// 按下、拖动、双击、三击、Shift+点击都要落成 `search_query` 的光标 / 选区。
-// 下面按阶段拆成 5 个测试，共用同一组坐标与鼠标事件 helper。
-
-/// 每一步先写状态、再画一帧：命中测试读的是上一帧的 hitbox / bounds。
-fn reset_search(view: &Entity<NoteWindow>, cx: &mut VisualTestContext, value: &str) {
-    view.update_in(cx, |note_window, _window, _cx| {
-        note_window.search_query = TextEditingState::new(value);
-    });
-    cx.update(|window, cx| {
-        let _ = window.draw(cx);
-    });
-}
-
-/// 文本起点 + 前缀宽度 → 屏幕坐标（前缀为空即内容区左边界）。
-///
-/// 坐标取搜索框内容区：`debug_bounds` 给的是边框盒，原点右移 `padding_x`
-/// （`filter_text_input` 用 `TextInput` 默认 8px），纵向取中线。落点一律对齐到
-/// `text_width` 量出的前缀宽度（字符边界），只在确定性位置断言。
-/// 注意：聚焦后 caret 自占 2px，会把它之后的文本整体右移；但坐标换算只用前缀宽度
-/// （不含 caret），所以断言仍是确定的字符边界，只是那一下的视觉落点可能偏 2px。
-fn search_point(cx: &mut VisualTestContext, prefix: &str) -> Point<Pixels> {
-    let input = cx
-        .debug_bounds("note-search")
-        .expect("note-search 输入框应已渲染");
-    let width = cx.update(|window, _cx| text_width(window, prefix, px(12.)));
-    point(input.origin.x + px(8.) + width, input.center().y)
-}
-
-fn mouse_down(
-    cx: &mut VisualTestContext,
-    position: Point<Pixels>,
-    click_count: usize,
-    modifiers: Modifiers,
-) {
-    cx.simulate_event(MouseDownEvent {
-        position,
-        button: MouseButton::Left,
-        modifiers,
-        click_count,
-        first_mouse: false,
-    });
-}
-
-fn mouse_up(
-    cx: &mut VisualTestContext,
-    position: Point<Pixels>,
-    click_count: usize,
-    modifiers: Modifiers,
-) {
-    cx.simulate_event(MouseUpEvent {
-        position,
-        button: MouseButton::Left,
-        modifiers,
-        click_count,
-    });
-}
-
-/// 前提：字体给出单调递增的前缀宽度，下面的边界断言都建立在这上面。
-/// 量宽异常（没有可用字体）时先在这里失败，别让人误以为是鼠标链路坏了。
-fn assert_search_font_metrics(cx: &mut VisualTestContext) {
-    let (w_ab, w_abc) = cx.update(|window, _cx| {
-        (
-            text_width(window, "ab", px(12.)),
-            text_width(window, "abc", px(12.)),
-        )
-    });
-    assert!(
-        w_abc > w_ab,
-        "测试字体量宽异常：ab = {w_ab:?}，abc = {w_abc:?}"
-    );
-}
-
-#[gpui::test]
-fn note_search_mouse_click_places_caret(cx: &mut TestAppContext) {
-    let _dir = tempfile::TempDir::new().unwrap();
-    let store = NoteStore::open(_dir.path().join("note.db")).unwrap();
-    let (view, cx) =
-        cx.add_window_view(|window, cx| NoteWindow::with_store_for_test(window, cx, store));
-    cx.run_until_parked();
-    assert_search_font_metrics(cx);
-
-    // 1. 单击：caret 落在 "abc" 之后，松开清掉空锚点。
-    reset_search(&view, cx, "abcdef");
-    let after_abc = search_point(cx, "abc");
-    mouse_down(cx, after_abc, 1, Modifiers::default());
-    mouse_up(cx, after_abc, 1, Modifiers::default());
-    view.update_in(cx, |note_window, _window, _cx| {
-        assert_eq!(
-            note_window.search_query.cursor, 3,
-            "单击位置决定了 caret 必须落在 abc 之后"
-        );
-        assert_eq!(note_window.search_query.anchor, None, "松开后不留空锚点");
-        assert_eq!(note_window.search_query.selection(), None);
-    });
-}
-
-#[gpui::test]
-fn note_search_mouse_drag_selects_range(cx: &mut TestAppContext) {
-    let _dir = tempfile::TempDir::new().unwrap();
-    let store = NoteStore::open(_dir.path().join("note.db")).unwrap();
-    let (view, cx) =
-        cx.add_window_view(|window, cx| NoteWindow::with_store_for_test(window, cx, store));
-    cx.run_until_parked();
-    assert_search_font_metrics(cx);
-
-    // 2. 拖动：从文本起点拖到末尾，须选出整段。
-    reset_search(&view, cx, "abcdef");
-    let start = search_point(cx, "");
-    let end = search_point(cx, "abcdef");
-    mouse_down(cx, start, 1, Modifiers::default());
-    cx.simulate_event(MouseMoveEvent {
-        position: end,
-        pressed_button: Some(MouseButton::Left),
-        modifiers: Modifiers::default(),
-    });
-    mouse_up(cx, end, 1, Modifiers::default());
-    view.update_in(cx, |note_window, _window, _cx| {
-        assert_eq!(
-            note_window.search_query.selection(),
-            Some((0, 6)),
-            "拖动应选出整段文本"
-        );
-        assert_eq!(
-            note_window.search_query.selected_text().as_deref(),
-            Some("abcdef")
-        );
-    });
-}
-
-#[gpui::test]
-fn note_search_mouse_double_click_selects_word(cx: &mut TestAppContext) {
-    let _dir = tempfile::TempDir::new().unwrap();
-    let store = NoteStore::open(_dir.path().join("note.db")).unwrap();
-    let (view, cx) =
-        cx.add_window_view(|window, cx| NoteWindow::with_store_for_test(window, cx, store));
-    cx.run_until_parked();
-    assert_search_font_metrics(cx);
-
-    // 3. 双击词内：选中整个词。
-    reset_search(&view, cx, "foo bar");
-    let inside_foo = search_point(cx, "fo");
-    mouse_down(cx, inside_foo, 2, Modifiers::default());
-    mouse_up(cx, inside_foo, 2, Modifiers::default());
-    view.update_in(cx, |note_window, _window, _cx| {
-        assert_eq!(
-            note_window.search_query.selected_text().as_deref(),
-            Some("foo"),
-            "双击应选中落点所在的词"
-        );
-        assert_eq!(note_window.search_query.selection(), Some((0, 3)));
-    });
-}
-
-#[gpui::test]
-fn note_search_mouse_triple_click_selects_all(cx: &mut TestAppContext) {
-    let _dir = tempfile::TempDir::new().unwrap();
-    let store = NoteStore::open(_dir.path().join("note.db")).unwrap();
-    let (view, cx) =
-        cx.add_window_view(|window, cx| NoteWindow::with_store_for_test(window, cx, store));
-    cx.run_until_parked();
-    assert_search_font_metrics(cx);
-
-    // 4. 三击：全选。
-    reset_search(&view, cx, "foo bar");
-    let inside_foo = search_point(cx, "fo");
-    mouse_down(cx, inside_foo, 3, Modifiers::default());
-    mouse_up(cx, inside_foo, 3, Modifiers::default());
-    view.update_in(cx, |note_window, _window, _cx| {
-        assert_eq!(
-            note_window.search_query.selection(),
-            Some((0, 7)),
-            "三击应全选"
-        );
-    });
-}
-
-#[gpui::test]
-fn note_search_mouse_shift_click_extends_selection(cx: &mut TestAppContext) {
-    let _dir = tempfile::TempDir::new().unwrap();
-    let store = NoteStore::open(_dir.path().join("note.db")).unwrap();
-    let (view, cx) =
-        cx.add_window_view(|window, cx| NoteWindow::with_store_for_test(window, cx, store));
-    cx.run_until_parked();
-    assert_search_font_metrics(cx);
-
-    // 5. Shift+点击：从已有 caret 扩展选区。
-    reset_search(&view, cx, "abcdef");
-    let after_ab = search_point(cx, "ab");
-    mouse_down(cx, after_ab, 1, Modifiers::default());
-    mouse_up(cx, after_ab, 1, Modifiers::default());
-    let after_abcd = search_point(cx, "abcd");
-    mouse_down(
-        cx,
-        after_abcd,
-        1,
-        Modifiers {
-            shift: true,
-            ..Default::default()
-        },
-    );
-    mouse_up(
-        cx,
-        after_abcd,
-        1,
-        Modifiers {
-            shift: true,
-            ..Default::default()
-        },
-    );
-    view.update_in(cx, |note_window, _window, _cx| {
-        assert_eq!(
-            note_window.search_query.selection(),
-            Some((2, 4)),
-            "Shift+点击应从上一个 caret 扩展到点击位置"
-        );
-        assert_eq!(
-            note_window.search_query.selected_text().as_deref(),
-            Some("cd")
-        );
-    });
 }

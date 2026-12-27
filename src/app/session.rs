@@ -40,6 +40,12 @@ pub(crate) fn dispatch_git(
             crossh_core::git_launcher::print_help("crossh git");
             false
         }
+        Ok(crossh_core::git_launcher::GitCliCommand::OpenRemote { .. }) => {
+            eprintln!(
+                "crossh git: --remote-binding is only accepted by the standalone crossh-git viewer"
+            );
+            std::process::exit(2);
+        }
         Err(error) => {
             eprintln!("crossh git: {error}\n");
             crossh_core::git_launcher::print_help("crossh git");
@@ -63,6 +69,12 @@ pub(crate) fn dispatch_note(
         Ok(crossh_core::note_launcher::NoteCliCommand::Help) => {
             crossh_core::note_launcher::print_help("crossh note");
             false
+        }
+        Ok(crossh_core::note_launcher::NoteCliCommand::OpenRemote { .. }) => {
+            eprintln!(
+                "crossh note: --remote-binding is only accepted by the standalone crossh-note viewer"
+            );
+            std::process::exit(2);
         }
         Err(error) => {
             eprintln!("crossh note: {error}\n");

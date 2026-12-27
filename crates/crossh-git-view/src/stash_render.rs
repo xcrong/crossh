@@ -10,7 +10,7 @@ use crossh_core::i18n;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Banner, BannerTone, Button, ButtonSize, ButtonVariant, ListStatus, PaneToolbar, list_pane,
-    list_state_body, pane_operation_error, selectable_row,
+    list_state_body_preserving_stale, pane_operation_error, selectable_row,
 };
 
 use super::nav::NavMove;
@@ -39,7 +39,8 @@ impl GitWindow {
             }
             StashListState::Ready => ListStatus::Ready,
         };
-        let body = list_state_body(list_state, || {
+        let has_stale_rows = !self.session.stash.entries.is_empty();
+        let body = list_state_body_preserving_stale(list_state, has_stale_rows, || {
             let entries = self.session.stash.entries.clone();
             let count = entries.len();
             uniform_list(

@@ -5,10 +5,12 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::git::GitError;
 use crate::git::command::run_git_output;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSummary {
     pub name: String,
     pub fetch_url: Option<String>,

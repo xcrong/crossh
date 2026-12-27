@@ -5,10 +5,12 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::git::GitError;
 use crate::git::command::{field, run_git_output};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StashSummary {
     pub selector: String,
     pub id: String,

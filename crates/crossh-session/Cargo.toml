@@ -5,6 +5,10 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+[features]
+# 仅供其他 crate 的测试/视觉夹具注入确定性传输层；生产构建不启用。
+test-support = []
+
 [lib]
 path = "src/lib.rs"
 
@@ -28,6 +32,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-ut
 toml = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 crossh-core = { path = "../crossh-core" }
+crossh-note = { path = "../crossh-note" }
 portable-pty = "0.9"
 
 [target.'cfg(unix)'.dependencies]

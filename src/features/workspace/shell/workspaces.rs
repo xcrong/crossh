@@ -14,6 +14,8 @@ use std::time::Duration;
 use gpui::{Context, Task};
 
 use crossh_core::i18n;
+use crossh_session::data::{DataClient, DataTarget, GitBackend};
+use crossh_session::handshake::capabilities;
 use crossh_session::remote::{self, RemoteBinding, RemoteConfig};
 use crossh_session::workspace::{PaneId, WorkspaceSnapshot};
 use crossh_session::{DaemonAddr, WorkspaceConnection};
@@ -21,6 +23,7 @@ use crossh_terminal::ConnectionState;
 use crossh_ui::context_menu::ShellMenuAction;
 use crossh_ui_component::context_menu::{MenuEntry, MenuItem};
 
+use crate::features::workspace::git_cache::GitStatusCache;
 use crate::features::workspace::projection;
 use crate::features::workspace::registry::WorkspaceState;
 
@@ -58,6 +61,10 @@ pub(crate) struct WorkspaceSlot {
     pub(crate) binding: Option<RemoteBinding>,
     pub(crate) addr: Option<DaemonAddr>,
     pub(crate) connection: Option<Arc<WorkspaceConnection>>,
+    /// 最近一次成功握手协商出的能力集合；本地槽位不依赖它（始终按本机行为启用）。
+    pub(crate) capabilities: Vec<String>,
+    /// 该远端目标复用的数据连接（状态栏 Git 状态查询等），进程内长连接懒重连。
+    pub(crate) data_client: Option<Arc<DataClient>>,
     pub(crate) retry_requested: Rc<Cell<bool>>,
     pub(crate) task: Option<Task<()>>,
     /// 非活动时状态停靠于此；活动槽位为 None，状态在 AppShell.workspace。
@@ -65,17 +72,57 @@ pub(crate) struct WorkspaceSlot {
 }
 
 impl WorkspaceSlot {
-    fn new(key: WorkspaceKey, binding: Option<RemoteBinding>, active: bool) -> Self {
+    pub(crate) fn new(key: WorkspaceKey, binding: Option<RemoteBinding>, active: bool) -> Self {
         Self {
             uid: NEXT_WORKSPACE_UID.fetch_add(1, Ordering::Relaxed),
             key,
             binding,
             addr: None,
             connection: None,
+            capabilities: Vec::new(),
+            data_client: None,
             retry_requested: Rc::new(Cell::new(false)),
             task: None,
             parked: (!active).then(ParkedWorkspace::default),
         }
+    }
+
+    pub(crate) fn target(&self) -> DataTarget {
+        self.binding
+            .as_ref()
+            .map(DataTarget::from_binding)
+            .unwrap_or(DataTarget::Local)
+    }
+
+    /// 本地槽位始终启用本机能力；远端只在握手共同能力包含指定项时启用。
+    pub(crate) fn supports(&self, capability: &str) -> bool {
+        self.binding.is_none() || self.capabilities.iter().any(|cap| cap == capability)
+    }
+
+    pub(crate) fn apply_capabilities(&mut self, negotiated: &[String]) {
+        self.capabilities = negotiated.to_vec();
+    }
+
+    /// 取槽位对应的 Git 后端：本地走本机函数，远端懒建并复用 DataClient。
+    /// 远端未协商 `git-v1` 返回 None（禁止退回本机 Git）。
+    pub(crate) fn git_backend(&mut self) -> Option<GitBackend> {
+        let Some(binding) = self.binding.clone() else {
+            return Some(GitBackend::local());
+        };
+        if !self
+            .capabilities
+            .iter()
+            .any(|cap| cap == capabilities::GIT_V1)
+        {
+            return None;
+        }
+        if self.data_client.is_none() {
+            self.data_client = Some(Arc::new(DataClient::new(&binding)));
+        }
+        Some(GitBackend::with_client(
+            DataTarget::from_binding(&binding),
+            self.data_client.clone()?,
+        ))
     }
 }
 
@@ -130,6 +177,42 @@ impl AppShell {
 
     pub(crate) fn slot_index(&self, key: &WorkspaceKey) -> Option<usize> {
         self.workspaces.iter().position(|slot| &slot.key == key)
+    }
+
+    /// 当前活动槽位的数据目标身份（本地或绑定名 + 指纹）。
+    pub(crate) fn active_slot_target(&self) -> DataTarget {
+        self.workspaces
+            .get(self.active_workspace)
+            .map(WorkspaceSlot::target)
+            .unwrap_or(DataTarget::Local)
+    }
+
+    pub(crate) fn active_slot_binding_name(&self) -> Option<&str> {
+        self.workspaces
+            .get(self.active_workspace)
+            .and_then(|slot| slot.binding.as_ref())
+            .map(|binding| binding.name.as_str())
+    }
+
+    /// 按槽位协商能力判断入口是否可用：本地槽位恒为 true（不依赖能力标志）。
+    pub(crate) fn active_slot_supports(&self, capability: &str) -> bool {
+        self.workspaces
+            .get(self.active_workspace)
+            .is_some_and(|slot| slot.supports(capability))
+    }
+
+    pub(crate) fn active_slot_supports_git(&self) -> bool {
+        self.active_slot_supports(capabilities::GIT_V1)
+    }
+
+    pub(crate) fn active_slot_supports_note(&self) -> bool {
+        self.active_slot_supports(capabilities::NOTE_V1)
+    }
+
+    /// 取槽位对应的 Git 后端：本地走本机函数，远端懒建并复用 DataClient。
+    /// 远端未协商 `git-v1` 返回 None（禁止退回本机 Git）。
+    pub(crate) fn slot_git_backend(&mut self, index: usize) -> Option<GitBackend> {
+        self.workspaces.get_mut(index)?.git_backend()
     }
 
     pub(crate) fn active_connection(&self) -> Option<Arc<WorkspaceConnection>> {
@@ -235,9 +318,15 @@ impl AppShell {
                 None => WorkspaceSlot::new(key.clone(), binding.clone(), key == active_key),
             };
             if slot.binding != binding {
+                // 绑定（含同名更换指纹）变化：清掉旧目标状态缓存，不复用旧数据。
+                if let Some(old_binding) = slot.binding.as_ref() {
+                    GitStatusCache::remove_target(cx, &DataTarget::from_binding(old_binding));
+                }
                 slot.binding = binding;
                 slot.connection = None;
                 slot.addr = None;
+                slot.capabilities.clear();
+                slot.data_client = None;
                 slot.task = None;
                 slot.retry_requested = Rc::new(Cell::new(false));
                 if key == active_key {
@@ -258,7 +347,12 @@ impl AppShell {
             }
             next.push(slot);
         }
-        // 被移除的槽位随 `old` 一同 drop：后台连接与停靠视图断开，不影响其余 daemon。
+        // 被移除的槽位：清掉其目标缓存，后台连接与停靠视图随旧槽位一同 drop。
+        for removed in &old {
+            if let Some(binding) = removed.binding.as_ref() {
+                GitStatusCache::remove_target(cx, &DataTarget::from_binding(binding));
+            }
+        }
         drop(old);
         self.workspaces = next;
         self.active_workspace = active_index;
@@ -313,9 +407,8 @@ impl AppShell {
         self.status = status_for_connection(&self.workspace.connection);
         self.sync_pane_views(cx);
         self.maybe_refresh_availability(cx);
-        if !self.remote_mode {
-            self.refresh_all_panes(false, cx);
-        }
+        // 切回任意工作区都按活动槽位能力刷新 Git 状态（本地恒可用，远端需 git-v1）。
+        self.refresh_all_panes(false, cx);
         self.refocus_active_terminal(cx);
         cx.notify();
     }
@@ -500,6 +593,7 @@ async fn run_slot_connection(
                         };
                         this.workspaces[idx].addr = Some(addr);
                         this.workspaces[idx].connection = Some(connection.clone());
+                        this.workspaces[idx].apply_capabilities(connection.capabilities());
                         this.apply_slot_snapshot(&task_key, (*snapshot).clone(), cx);
                         this.set_slot_connection_state(
                             &task_key,
@@ -508,6 +602,9 @@ async fn run_slot_connection(
                             cx,
                         );
                         this.workspace_ready = true;
+                        if idx == this.active_workspace {
+                            this.refresh_all_panes(false, cx);
+                        }
                         true
                     })
                     .unwrap_or(false);
@@ -653,6 +750,62 @@ mod tests {
         assert!(slots[0].parked.is_some());
         assert!(slots[1].parked.is_some());
         assert_eq!(slots[2].key, WorkspaceKey::Remote("linux".to_string()));
+    }
+
+    #[test]
+    fn remote_git_backend_requires_negotiated_git_capability() {
+        let binding = binding("mac");
+        let mut remote = WorkspaceSlot::new(
+            WorkspaceKey::Remote("mac".into()),
+            Some(binding.clone()),
+            true,
+        );
+        // 无能力远端既不能拿远端 backend，也不得退回本机 Git。
+        assert!(remote.git_backend().is_none());
+        assert!(remote.data_client.is_none());
+        remote.apply_capabilities(&[capabilities::GIT_V1.to_string()]);
+        let backend = remote
+            .git_backend()
+            .expect("协商 git-v1 后可取远端 backend");
+        assert!(!backend.is_local());
+        assert_eq!(backend.target(), &DataTarget::from_binding(&binding));
+        assert!(remote.data_client.is_some());
+        // 本地槽位不依赖能力，始终拿到本机 backend。
+        let mut local = WorkspaceSlot::new(WorkspaceKey::Local, None, true);
+        assert!(local.git_backend().unwrap().is_local());
+    }
+
+    #[test]
+    fn slot_target_and_capabilities_follow_binding_identity() {
+        let first = binding("mac");
+        let mut slot = WorkspaceSlot::new(
+            WorkspaceKey::Remote("mac".into()),
+            Some(first.clone()),
+            true,
+        );
+        assert_eq!(slot.target(), DataTarget::from_binding(&first));
+        assert!(slot.capabilities.is_empty());
+        slot.capabilities.push(capabilities::GIT_V1.to_string());
+        assert_eq!(slot.capabilities, vec![capabilities::GIT_V1.to_string()]);
+        // 同名绑定更换指纹后目标身份不同。
+        let mut rebound = binding("mac");
+        rebound.fingerprint = "another".to_string();
+        assert_ne!(
+            DataTarget::from_binding(&first),
+            DataTarget::from_binding(&rebound)
+        );
+        let local = WorkspaceSlot::new(WorkspaceKey::Local, None, true);
+        assert_eq!(local.target(), DataTarget::Local);
+        // 本地槽位不依赖协商能力，恒启用 Git / 笔记。
+        assert!(local.supports(capabilities::GIT_V1));
+        assert!(local.supports(capabilities::NOTE_V1));
+        // 远端未协商能力时禁用，协商哪项只开哪项。
+        let mut remote = WorkspaceSlot::new(WorkspaceKey::Remote("mac".into()), Some(first), true);
+        assert!(!remote.supports(capabilities::GIT_V1));
+        assert!(!remote.supports(capabilities::NOTE_V1));
+        remote.capabilities.push(capabilities::GIT_V1.to_string());
+        assert!(remote.supports(capabilities::GIT_V1));
+        assert!(!remote.supports(capabilities::NOTE_V1));
     }
 
     #[test]

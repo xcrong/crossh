@@ -17,7 +17,10 @@ use crossh_core::text_editing::{
 };
 use crossh_editor::Textarea;
 use crossh_editor::input::{InputEvent, Rope, TextareaState};
-use crossh_note::{Note, NoteStore};
+use crossh_note::Note;
+#[cfg(test)]
+use crossh_note::NoteStore;
+use crossh_session::data::{DataTarget, NoteBackend};
 use crossh_ui::widgets::ime_caret_bounds;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
@@ -27,23 +30,23 @@ use crossh_ui_component::{
     filter_text_input, pane_toolbar,
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
-    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    ListSizingBehavior, ParentElement, Pixels, Point, ScrollStrategy, Size,
-    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, UTF16Selection,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions, div, point, px, uniform_list,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Edges, Entity,
+    EntityInputHandler, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ListSizingBehavior, ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled,
+    Subscription, TitlebarOptions, UTF16Selection, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions, div, point, px, uniform_list,
 };
+
+use actions::{InFlightWrite, ListErrorRetry, PendingAction, ReloadFollowup, RetrySave};
 
 use gpui::prelude::FluentBuilder;
 
 use super::context_menu::NoteMenuAction;
-use super::format::{
-    SearchSnippet, format_note_time, note_title, persist_error_message, search_snippet,
-};
+use super::format::{SearchSnippet, format_note_time, note_title, search_snippet};
 use super::markdown::render_markdown;
 use super::nav::{
     LIST_PANE_DEFAULT_WIDTH, LIST_PANE_MIN_WIDTH, NoteNavMove, clamped_list_width_for_viewport,
-    max_list_width_for_viewport, nav_target, uses_compact_note_layout,
+    max_list_width_for_viewport, uses_compact_note_layout,
 };
 #[cfg(test)]
 use super::nav::{LIST_PANE_MAX_WIDTH, clamp_list_pane_width};
@@ -112,11 +115,31 @@ fn sync_editor_theme(cx: &mut App) {
 }
 
 pub struct NoteWindow {
-    store: Option<NoteStore>,
-    // open_default 失败时的原因（store 为 None 时必有值），渲染错误行用。
+    // 数据源：本地包装 NoteStore，远端经 DataClient；测试可保留底层库引用做断言。
+    backend: Option<NoteBackend>,
+    target: DataTarget,
+    window_handle: AnyWindowHandle,
+    #[cfg(test)]
+    pub(super) store: Option<std::sync::Arc<NoteStore>>,
+    // 打开/挂载/清理在途：防重复点击重试并发打开同一库。
+    open_in_flight: bool,
+    // 列表读取代际与写操作版本：丢弃迟到回执，避免旧数据覆盖新编辑/新写入。
+    list_generation: u64,
+    list_in_flight: bool,
+    notes_version: u64,
+    // 同一时刻只允许一个在途写操作；期间的意图排队，成功重放、失败丢弃。
+    write_in_flight: Option<InFlightWrite>,
+    pending_action: Option<PendingAction>,
+    pending_reload_followup: Option<ReloadFollowup>,
+    // 保存意图重试复用 op_id（同目标同内容），内容或目标变化才换新。
+    retry_save: Option<RetrySave>,
+    op_seq: u64,
+    // open_default / 远端 open 失败时的原因，渲染错误行用。
     store_error: Option<String>,
     // 最近一次 list/search 失败的提示；成功后清空，失败时保留旧列表。
     list_error: Option<String>,
+    // 列表错误横幅 Retry 对应的动作（重载 / 重试恢复 / 重试置顶）。
+    list_error_retry: ListErrorRetry,
     // 列表顶部的中性提示（成功语气，如"已恢复，可在清空搜索后查看"）。与
     // `list_error` 同机制、不同语气：撤销恢复的笔记可能被搜索过滤掉而不在列表里，
     // 静默读起来就是"撤销没反应"。下次查询成功（`refresh_list`）时清掉。
@@ -177,37 +200,24 @@ pub struct NoteWindow {
 
 impl NoteWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // 打开失败不再吞掉：记下原因，渲染层给出错误行 + 状态栏标题。
+        // 打开失败不再吞掉：后台打开，记下原因由渲染层给出错误行 + 状态栏标题。
         let mut this = Self::new_uncoupled(window, cx);
-        match NoteStore::open_default() {
-            Ok(store) => this.attach_store(store, cx),
-            Err(e) => {
-                log::warn!("note store open failed: {e}");
-                this.store_error =
-                    Some(rust_i18n::t!("note.error.store_open", error = e).to_string());
-            }
-        }
+        this.start_local_open(cx);
         this
     }
 
-    /// 挂上已打开的库：先播报洗库备份，再清一把过期软删行，最后加载列表。
-    fn attach_store(&mut self, store: NoteStore, cx: &mut Context<Self>) {
-        // 洗过库（损坏库被备份重建）时列表是空的，用户看到的只有“笔记全没了”。
-        // 备份路径是旧数据唯一的线索，必须显式给出。
-        self.recovery_notice = store.recovered_from.as_ref().map(|path| {
-            rust_i18n::t!(
-                "note.error.recovered_backup",
-                path = path.display().to_string()
-            )
-            .to_string()
-        });
-        // 软删行不能永远长下去：每次打开清一把超过保留期的。失败只 warn：
-        // 行留着只是占空间，而打不开库是用户不能工作。
-        if let Err(e) = store.purge_deleted(SOFT_DELETE_RETENTION_SECS) {
-            log::warn!("note purge_deleted failed: {e}");
-        }
-        self.store = Some(store);
-        self.reload_notes(cx);
+    /// 以指定目标与数据后端构造窗口（远端 Note Viewer 或测试传输层）。
+    pub fn new_with_backend(
+        window: &mut Window,
+        backend: NoteBackend,
+        target: DataTarget,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new_uncoupled(window, cx);
+        this.target = target;
+        this.backend = Some(backend);
+        this.start_attach_backend(cx);
+        this
     }
 
     /// 关掉洗库提示。备份路径是旧数据唯一的线索：提示从界面上消失后，
@@ -217,25 +227,6 @@ impl NoteWindow {
             log::warn!("note recovery notice dismissed: {msg}");
         }
         cx.notify();
-    }
-
-    /// 库打开错误横幅的重试：走与 `new` 相同的打开路径，成功即挂库并加载列表。
-    fn retry_open_store(&mut self, cx: &mut Context<Self>) {
-        if self.store.is_some() {
-            return;
-        }
-        match NoteStore::open_default() {
-            Ok(store) => {
-                self.store_error = None;
-                self.attach_store(store, cx);
-            }
-            Err(e) => {
-                log::warn!("note store reopen failed: {e}");
-                self.store_error =
-                    Some(rust_i18n::t!("note.error.store_open", error = e).to_string());
-                cx.notify();
-            }
-        }
     }
 
     /// 测试专用构造：不碰用户真实笔记库。
@@ -253,21 +244,23 @@ impl NoteWindow {
 
     /// 测试专用：直接挂一个已打开的临时库（不碰用户真实笔记库）。
     ///
-    /// 走与 [`NoteWindow::new`] 相同的 `attach_store`，所以洗库提示、过期软删清理、
-    /// 列表加载这些真实路径都能被断言到。
+    /// 走与 [`NoteWindow::new`] 相同的打开/清理/列表加载路径，所以洗库提示、
+    /// 过期软删清理、列表加载这些真实路径都能被断言到。
     #[cfg(test)]
     pub(super) fn with_store_for_test(
         window: &mut Window,
         cx: &mut Context<Self>,
         store: NoteStore,
     ) -> Self {
+        let store = std::sync::Arc::new(store);
         let mut this = Self::new_uncoupled(window, cx);
-        this.attach_store(store, cx);
+        this.store = Some(store.clone());
+        this.backend = Some(NoteBackend::local_shared(store));
+        this.start_attach_backend(cx);
         this
     }
 
-    /// 构造窗口但**不打开笔记库**，`new` 与 `new_for_test` 共用。
-    /// 调用方负责按需挂 store 并决定是否 `reload_notes`。
+    /// 构造窗口但**不打开笔记库**，各构造入口共用。
     fn new_uncoupled(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // 主题静态不变，构造时同步一次即可；本文件无外观切换监听，无需第二写入点。
         sync_editor_theme(cx);
@@ -322,9 +315,23 @@ impl NoteWindow {
         });
 
         let this = Self {
+            backend: None,
+            target: DataTarget::Local,
+            window_handle: window.window_handle(),
+            #[cfg(test)]
             store: None,
+            open_in_flight: false,
+            list_generation: 0,
+            list_in_flight: false,
+            notes_version: 0,
+            write_in_flight: None,
+            pending_action: None,
+            pending_reload_followup: None,
+            retry_save: None,
+            op_seq: 0,
             store_error: None,
             list_error: None,
+            list_error_retry: ListErrorRetry::Reload,
             list_notice: None,
             notes: Vec::new(),
             selected_id: None,
@@ -359,610 +366,6 @@ impl NoteWindow {
         });
         window.focus(&this.content_state.read(cx).focus_handle(cx), cx);
         this
-    }
-
-    /// 只刷新列表，不碰编辑器与选中（内部用，不做脏保护、无递归）。
-    /// 查询失败记一条提示并保留旧列表，不再用 unwrap_or_default 吞掉。
-    fn refresh_list(&mut self) {
-        let Some(store) = &self.store else { return };
-        let query = self.search_query.value.trim().to_string();
-        let result = if query.is_empty() {
-            store.list()
-        } else {
-            store.search(&query)
-        };
-        match result {
-            Ok(notes) => {
-                // 字数旁路缓存的唯一全量写点：渲染每帧要显示「N 字」，不能每次都全量扫正文。
-                self.char_counts = notes
-                    .iter()
-                    .map(|n| (n.id, n.content.chars().count()))
-                    .collect();
-                self.notes = notes;
-                self.list_error = None;
-                // 查询成功即"操作已生效"：顶部中性提示到此为止，不必常驻。
-                self.list_notice = None;
-            }
-            Err(e) => {
-                log::warn!("note query failed: {e}");
-                self.list_error = Some(text("note.error.query_failed"));
-            }
-        }
-    }
-
-    /// 搜索输入变更后的统一出口：防抖代际加一，只有最新一代到期后才查库。
-    /// 键盘输入与 IME 回调都走这里，输入过程中不查库。
-    fn on_search_changed(&mut self, cx: &mut Context<Self>) {
-        self.search_generation = self.search_generation.wrapping_add(1);
-        let generation = self.search_generation;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
-            this.update(cx, |this, cx| {
-                if this.search_generation != generation {
-                    return;
-                }
-                this.reload_notes(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Esc 在搜索框的三家一致语义：有内容则清空并截断（不关窗口）；
-    /// 已空或焦点不在搜索框时返回 `false`，调用方放行冒泡（Note 即关窗口）。
-    fn clear_search_on_escape(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if !self.search_focus.is_focused(window) || self.search_query.value.is_empty() {
-            return false;
-        }
-        self.search_query.clear();
-        self.on_search_changed(cx);
-        cx.notify();
-        true
-    }
-
-    /// 搜索框与侧栏/Git 同一编辑语义：Esc 先清空，其余走共享分发；
-    /// 处理后经防抖查库并截断冒泡，未处理（如 Up/Down 切列表）直接放行。
-    fn handle_search_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let ks = &event.keystroke;
-        if ks.key == "escape" {
-            if self.clear_search_on_escape(window, cx) {
-                cx.stop_propagation();
-            }
-            return;
-        }
-        let primary = ks.modifiers.control || ks.modifiers.platform;
-        let paste_text = if primary && ks.key == "v" {
-            cx.read_from_clipboard()
-                .and_then(|item| item.text().map(|s| s.to_string()))
-        } else {
-            None
-        };
-        let editing_ks = EditingKeystroke {
-            key: ks.key.clone(),
-            key_char: ks.key_char.clone(),
-            control: ks.modifiers.control,
-            platform: ks.modifiers.platform,
-            shift: ks.modifiers.shift,
-        };
-        let result =
-            handle_text_editing_key(&mut self.search_query, &editing_ks, paste_text.as_deref());
-        if let Some(text) = result.copy_text {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-        if result.handled {
-            self.on_search_changed(cx);
-            cx.notify();
-            cx.stop_propagation();
-        }
-    }
-
-    /// 搜索框鼠标选区：查询文本未变，只更新光标/选区并重绘。
-    fn handle_search_pointer(
-        &mut self,
-        event: &TextPointerEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if apply_pointer_selection(&mut self.search_query, event) {
-            cx.notify();
-        }
-    }
-
-    /// 脏时先落库的最 boring 实现：空内容视为无须保存；
-    /// 无库时无法落库但不阻塞切换；落库失败返回 false，调用方放弃切换。
-    /// 成功时不刷新列表（调用方统一 refresh，避免递归）。
-    fn persist_if_dirty(&mut self, cx: &mut Context<Self>) -> bool {
-        // 「删空已有笔记后按 ⌘S」挂上的横幅只解释那一次动作：用户 ⌘Z 撤销回原文后
-        // `is_dirty` 已为 false，落库这几行一次都不会再走，横幅就会永久贴在编辑区上方。
-        // ⌘Z 同样会触发 autosave 并经过这里，所以在最前面清。
-        // 只清 `empty_content`：其它错误码是真实的写入失败，结果还没变（正文仍是那份
-        // 存不进去的草稿），清掉就等于把失败信号吞了。
-        if self.persist_error_code.as_deref() == Some("empty_content")
-            && !self.is_clearing_existing_note(cx)
-        {
-            self.persist_error = None;
-            self.persist_error_code = None;
-        }
-        if !self.is_dirty(cx) {
-            return true;
-        }
-        // 落库是唯一需要 owned `String` 的地方（存储层签名是 `&str`）；判空与会话内
-        // 比较都走借用的 `text()`，见 `is_dirty`。
-        // 落库用**原文**：存储层已按原文保存，这里再 trim 会把 Markdown
-        // 缩进代码块的首行缩进和结尾空行吃掉——用户每按一次保存就丢一部分内容。
-        // trim 只能用来判「这算不算空」。
-        let raw = self.content_state.read(cx).text().to_string();
-        if raw.chars().all(char::is_whitespace) {
-            return true;
-        }
-        // `store` 是 `self` 字段的借用，先在块内用完，后面才能改 `self` 的其它字段。
-        let result = {
-            let Some(store) = self.store.as_ref() else {
-                return true;
-            };
-            match self.selected_id {
-                // 直接按 id 更新，不受搜索过滤影响（被过滤掉的选中项也能存）。
-                Some(id) => match store.update(id, &raw) {
-                    // 目标行被外部删除/软删后 update 恒返回 `not_found`。就此失败的话，
-                    // `select_note` / `new_note` / `reload_notes` 的脏保护会全部早退：
-                    // 切不了笔记、建不了新笔记、"未保存"常驻，草稿的出路只剩关窗丢掉。
-                    // 回退为 create 把草稿存成新笔记，收尾逻辑与 `Ok` 分支相同。
-                    Err(e) if e == "not_found" => store.create(&raw),
-                    other => other,
-                },
-                None => store.create(&raw),
-            }
-        };
-        self.apply_persist_result(result, cx)
-    }
-
-    /// 落库结果归集：成功则清错误、把落库后的 `Note` 并回内存列表；失败则挂错误横幅。
-    fn apply_persist_result(&mut self, result: Result<Note, String>, cx: &App) -> bool {
-        match result {
-            Ok(note) => {
-                self.persist_error = None;
-                self.persist_error_code = None;
-                self.selected_id = Some(note.id);
-                self.upsert_note_in_place(note);
-                // 库里刚写进去的就是编辑器里这一份：基准同步过去，保存后立刻不脏。
-                // 不跟新的话，被搜索过滤掉的笔记（不在 `notes` 里）会永远是「未保存」。
-                self.snapshot_loaded(cx);
-                true
-            }
-            Err(e) => {
-                log::warn!("note persist failed: {e}");
-                self.persist_error = Some(persist_error_message(&e));
-                self.persist_error_code = Some(e);
-                false
-            }
-        }
-    }
-
-    /// 把落库后的 `Note` 并回内存列表，**故意不动排序**：
-    ///
-    /// - 已有的行就地换 content/updated_at、保持列表位置。`list()` 按 `updated_at`
-    ///   排序，自动保存每 800ms 成功一次就 `refresh_list` 的话，正在编辑的那行会不断
-    ///   跳到列表顶部、光标下的行跑掉。代价：排序与「刚刚/N 分钟前」的显示滞后到下次
-    ///   刷新（切笔记 / ⌘S / 搜索）才更新——打字时不跳行比相对时间实时更值钱。
-    /// - 新建的行（首次自动保存一篇草稿）按 `list()` 的排序
-    ///   （pinned DESC, updated_at DESC, id DESC）插到对应位置，否则它压根不出现在列表里。
-    fn upsert_note_in_place(&mut self, note: Note) {
-        // 字数缓存的单条写点（见 `char_counts` 的不变量）。
-        self.char_counts
-            .insert(note.id, note.content.chars().count());
-        if let Some(existing) = self.notes.iter_mut().find(|n| n.id == note.id) {
-            existing.content = note.content;
-            existing.updated_at = note.updated_at;
-            existing.pinned = note.pinned;
-            return;
-        }
-        // 首次自动保存（create）会多出一条新笔记。搜索词生效时不能插进本地列表：
-        // 它会作为一条**不匹配当前过滤条件**的行出现在结果里（`save_current` 之后
-        // 会 `refresh_list` 自愈，autosave 不会）。此时不动本地列表，
-        // 下次 `refresh_list` 自然把它带回（匹配该词时）。
-        if !self.search_query.value.trim().is_empty() {
-            return;
-        }
-        let at = self
-            .notes
-            .iter()
-            .position(|n| note_precedes(&note, n))
-            .unwrap_or(self.notes.len());
-        self.notes.insert(at, note);
-    }
-
-    fn reload_notes(&mut self, cx: &mut Context<Self>) {
-        self.refresh_list();
-        // 脏保护：自动选中会覆盖编辑器，先落库；失败则放弃切换、保留草稿。
-        if self.is_dirty(cx) && !self.persist_if_dirty(cx) {
-            cx.notify();
-            return;
-        }
-        // 落库可能产生新 id（create），再刷一次拿到最新列表。
-        self.refresh_list();
-        let still_exists = self
-            .selected_id
-            .is_some_and(|id| self.notes.iter().any(|n| n.id == id));
-        if !still_exists {
-            // 到这里已不脏（本来不脏，或刚保存成功），可安全覆盖编辑器。
-            self.selected_id = None;
-        }
-        if self.selected_id.is_none() && !self.notes.is_empty() {
-            let first = self.notes[0].clone();
-            // 这里**不能**复用 `select_note`：它的脏保护会看到 `selected_id` 已被
-            // `refresh_list` 清成 `None`、编辑器里还留着上一篇的正文，于是判脏、
-            // 走 `persist_if_dirty` 的 `None => store.create(raw)` 分支，把上一篇
-            // （刚被搜索过滤掉、列表里已看不见）`create` 成一条重复笔记。
-            // 草稿在上面的 persist 里已按 id 落库，此处直接就地载入即可。
-            // 与 `select_note` 一致：切换选中即清掉「待确认删除」标记，否则标记会跨自动
-            // 选中保留（用户刚标记删除 A、随后列表又自动选回 A），下一次点删除跳过二次确认。
-            self.pending_delete_id = None;
-            self.selected_id = Some(first.id);
-            self.reset_find(cx);
-            self.content_state.update(cx, |s, cx| {
-                s.set_value_simple(first.content.clone(), cx);
-            });
-            self.snapshot_loaded(cx);
-            self.preview = false;
-        } else if self.selected_id.is_none() {
-            self.reset_find(cx);
-            self.content_state.update(cx, |s, cx| {
-                s.set_value_simple("", cx);
-            });
-            self.snapshot_loaded(cx);
-        }
-        cx.notify();
-    }
-
-    fn select_note(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.selected_id == Some(id) {
-            return;
-        }
-        // 脏保护：切换前先落库，失败则放弃切换。
-        // 注意：这里不刷新列表——刷新会冲掉搜索过滤出的当前视图；
-        // create 产生的新条目由调用处的 reload 统一带回（与旧行为一致）。
-        if self.is_dirty(cx) && !self.persist_if_dirty(cx) {
-            return;
-        }
-        self.pending_delete_id = None;
-        // 失同步护栏：id 不在本地列表时**清空选中并返回**，绝不先把 `selected_id`
-        // 设成它。否则选中项指向一条不在 `notes` 里的笔记、编辑器还留着上一篇正文，
-        // `is_dirty` 退化成"非空即脏"，autosave 就会把上一篇的正文写进这个 id
-        // ——"把 A 的内容写进 B"。
-        let Some(note) = self.notes.iter().find(|n| n.id == id).cloned() else {
-            self.selected_id = None;
-            // `selected_id` 清空后 `loaded` 也必须跟着作废（`snapshot_loaded` 在无选中时
-            // 写 `None`），否则 `is_dirty` 依赖的「两者只成对同步」在这里被打破。
-            self.snapshot_loaded(cx);
-            cx.notify();
-            return;
-        };
-        self.selected_id = Some(id);
-        // 撤销目标只在「刚刚删过」这一上下文里成立：用户已经切到别的笔记，状态栏不该
-        // 跳几十分钟还挂着「已删除 · 可撤销」和一个撤销按钮。
-        // 位置在切换**成功之后**：上面那条护栏是切换失败（id 已失同步），此时用户
-        // 并没有离开当前笔记，撤销入口不该被误清。
-        self.pending_restore_id = None;
-        self.reset_find(cx);
-        self.content_state
-            .update(cx, |s, cx| s.set_value_simple(note.content.clone(), cx));
-        self.snapshot_loaded(cx);
-        self.preview = false;
-        cx.notify();
-    }
-
-    fn select_note_focused(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_note(id, cx);
-        // 紧凑布局里列表占着整宽：选中成功就关列表回到编辑器，否则用户选完看不到正文。
-        // 脏保护失败（选中未变）时不关，避免把人留在无事可做的空列表上。
-        if self.compact_layout && self.selected_id == Some(id) {
-            self.compact_list_open = false;
-        }
-        window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
-    }
-
-    /// 紧凑布局下切换列表的可见性（状态栏按钮）；宽布局下按钮不渲染，此处也无操作。
-    fn toggle_compact_list(&mut self, cx: &mut Context<Self>) {
-        if self.compact_layout {
-            self.compact_list_open = !self.compact_list_open;
-            cx.notify();
-        }
-    }
-
-    /// 当前帧列表实际占宽：紧凑且未展开时为 0（编辑器占整宽），其余按视口钳制。
-    pub(super) fn visible_list_width(&self, viewport_width: f32) -> f32 {
-        if self.compact_layout && !self.compact_list_open {
-            0.
-        } else {
-            clamped_list_width_for_viewport(self.list_width.get(), viewport_width)
-        }
-    }
-
-    /// 跳到指定行：复用 `select_note` 的脏保护，成功后把选中行滚进可视区再聚焦编辑器。
-    /// 脏保护拒绝切换时不滚动——要滚的是仍在编辑器里的那篇，不是被拒的目标行。
-    fn move_to_index(&mut self, next: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(note) = self.notes.get(next) else {
-            return;
-        };
-        let id = note.id;
-        self.select_note(id, cx);
-        if self.selected_id == Some(id) {
-            self.list_scroll
-                .scroll_to_item(next, ScrollStrategy::Nearest);
-        }
-        window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
-    }
-
-    /// 键盘导航：按 delta 移动选中（越界钳制），复用 select_note 的脏保护，
-    /// 切换后聚焦编辑器，空列表直接忽略。
-    fn move_selection(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_selection_by(NoteNavMove::from_direction(delta), window, cx);
-    }
-
-    /// 键盘导航（PageUp/PageDown/Home/End）：目标下标由 `nav::nav_target` 纯计算。
-    fn move_selection_by(&mut self, mv: NoteNavMove, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self
-            .selected_id
-            .and_then(|id| self.notes.iter().position(|n| n.id == id));
-        let Some(next) = nav_target(current, self.notes.len(), mv) else {
-            return;
-        };
-        self.move_to_index(next, window, cx);
-    }
-
-    /// Escape 的分发顺序：先关右键菜单（共享菜单组件自己也会处理 Esc，两条路径都收敛到
-    /// `close_context_menu` 的 `take()`，重复执行是无操作），再退预览，最后才走关窗脏检查。
-    /// 菜单开着时按 Esc 绝不能关窗——菜单项还没选，关窗等于把刚点的操作吞掉。
-    fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.is_some() {
-            self.close_context_menu(cx);
-            return;
-        }
-        if self.preview {
-            self.toggle_preview(window, cx);
-        } else {
-            self.request_close(window, cx);
-        }
-    }
-
-    fn save_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 把一篇已有笔记的正文删空后按 ⌘S：判空会直接 return、保存按钮也是灰的、
-        // 自动保存又静默，主动保存就是用户唯一能问「为什么没存」的地方，必须给解释。
-        // 不写库也不删库：库里的正文原样保留，用户还能改主意。
-        if self.is_clearing_existing_note(cx) {
-            self.persist_error = Some(persist_error_message("empty_content"));
-            self.persist_error_code = Some("empty_content".to_string());
-            cx.notify();
-            return;
-        }
-        // 判空借用 `&Rope`；落库用原文（见 `persist_if_dirty`）。
-        if self
-            .content_state
-            .read(cx)
-            .text()
-            .chars()
-            .all(char::is_whitespace)
-        {
-            return;
-        }
-        if !self.persist_if_dirty(cx) {
-            cx.notify();
-            return;
-        }
-        self.refresh_list();
-        window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// 内容变更后的防抖落库调度。与 `on_search_changed` 同一套写法：
-    /// 代际加一、到期时只有仍是最新一代才落库，连续敲键只保留最后一次。
-    fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
-        self.autosave_generation = self.autosave_generation.wrapping_add(1);
-        let generation = self.autosave_generation;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(AUTOSAVE_DEBOUNCE).await;
-            this.update(cx, |this, cx| {
-                if this.autosave_generation != generation {
-                    return;
-                }
-                this.autosave(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// 防抖到期后落库。直接复用 `persist_if_dirty`：
-    /// 不脏 / 空内容 / 无库都直接返回，失败沿用编辑区上方的错误横幅，不另写一套。
-    fn autosave(&mut self, cx: &mut Context<Self>) {
-        if !self.persist_if_dirty(cx) {
-            log::warn!("note autosave failed");
-        }
-        // 不 `refresh_list`：落库结果已由 `upsert_note_in_place` 并回列表，
-        // 列表位置保持不变（原因见 `upsert_note_in_place` 的注释）。
-        cx.notify();
-    }
-
-    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 脏保护：新建前先落库当前草稿，失败则放弃新建。
-        if self.is_dirty(cx) && !self.persist_if_dirty(cx) {
-            return;
-        }
-        self.pending_delete_id = None;
-        self.pending_restore_id = None;
-        self.selected_id = None;
-        self.reset_find(cx);
-        self.content_state.update(cx, |s, cx| {
-            s.set_value_simple("", cx);
-        });
-        self.snapshot_loaded(cx);
-        self.preview = false;
-        self.refresh_list();
-        window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_id else { return };
-        if self.pending_delete_id != Some(id) {
-            // 第一次：只标记并提示，第二次才真删（无弹窗，用按钮状态表达）。
-            self.pending_delete_id = Some(id);
-            cx.notify();
-            return;
-        }
-        self.pending_delete_id = None;
-        if let Some(store) = &self.store {
-            match store.delete(id) {
-                Ok(()) => {
-                    // 存储层是软删：留一个撤销入口，否则接口行既不可达也永远不会被回收。
-                    // 只保留一层（新的删除覆盖上一个目标），够兜住“手滑按了两次”。
-                    self.pending_restore_id = Some(id);
-                }
-                // `not_found` 表示这行已被别处删掉（或已软删）——用户要的结果已经达成。
-                // 若就此挂错早退，列表里那行还会留在内存里，用户再点两次得到同一个错，
-                // 窗口看起来永远删不掉。所以当成功处理，走与 `Ok` 相同的 reload 收尾。
-                // 撤销目标照旧记下：目标若是别处软删的，restore 能正常拉回来；
-                // 真被物理清理了，`undo_delete` 已有一条 graceful 的失败提示。
-                Err(e) if e == "not_found" => {
-                    self.pending_restore_id = Some(id);
-                }
-                Err(e) => {
-                    log::warn!("note delete failed: {e}");
-                    self.list_error = Some(text("note.error.delete_failed"));
-                    cx.notify();
-                    return;
-                }
-            }
-        }
-        self.selected_id = None;
-        // 先清空编辑器再 reload，否则旧内容会被脏保护当成草稿复活成新笔记。
-        self.reset_find(cx);
-        self.content_state.update(cx, |s, cx| {
-            s.set_value_simple("", cx);
-        });
-        // 编辑器已清空，基准随之作废：留着旧正文当基准会拿它跟空白比较。
-        self.snapshot_loaded(cx);
-        self.reload_notes(cx);
-        if !self.notes.is_empty() {
-            window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
-        }
-    }
-
-    /// 撤销上一次软删：恢复后重新加载；只有被恢复的笔记**确实在列表里可见**时
-    /// 才选中并聚焦它。
-    fn undo_delete(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let result = self.store.as_ref().map(|store| store.restore(id));
-        match result {
-            Some(Ok(())) => {
-                self.pending_restore_id = None;
-                self.reload_notes(cx);
-                if self.notes.iter().any(|n| n.id == id) {
-                    self.select_note_focused(id, window, cx);
-                } else {
-                    // 搜索过滤把恢复的笔记挡在列表外：不能借机把用户从正在编辑的
-                    // 笔记上拉走（选中与焦点都保持原样），也不能静默——撤销按钮与
-                    // "已删除 · 可撤销"会同时消失，用户读到的是"撤销没反应"。
-                    // 故只给一条中性提示，指向重新看见它的办法。
-                    self.list_notice = Some(text("note.error.restored_hidden"));
-                }
-                cx.notify();
-            }
-            Some(Err(e)) => {
-                log::warn!("note restore failed: {e}");
-                // 目标已被物理清理（超出保留期）或在别处已恢复：撤销目标失效。
-                self.pending_restore_id = None;
-                self.reload_notes(cx);
-                // reload 成功会清空 list_error，所以提示要在 reload 之后写。
-                self.list_error = Some(text("note.error.undo_failed"));
-                cx.notify();
-            }
-            None => {}
-        }
-    }
-
-    /// 请求关窗（Escape / ⌘W 共用的出口）。
-    ///
-    /// 关窗即自动落库，因此不存在"忘了保存"的路径：
-    /// - 不脏 → 直接关。
-    /// - 脏且落库成功 → 关。
-    /// - 把一篇已有笔记删空 → 等价「取消删除」：库里原文原样保留、不写库也不删库
-    ///   （`persist_if_dirty` 在空白处早退），因此直接关。这是有意为之：删空不当作
-    ///   「删掉这篇笔记」，用户仍能重新打开原文。
-    /// - 脏但落不了库（无库 / 写入失败）→ **不关**，把原因渲染在编辑区上方，
-    ///   草稿留在编辑器里。关窗会让进程退出（QuitMode::LastWindowClosed），
-    ///   草稿将永久丢失，所以必须拦下。
-    /// - 例外：失败原因是 `not_found`（该笔记已被另一个窗口/实例删掉）→ 放行。
-    ///   此时草稿在那条记录上**再也存不进去**，拦下只会让用户永远关不掉窗口，
-    ///   只能强杀进程——关不掉本身就成了丢稿的原因。
-    ///   这一支现在只是纯兜底：`persist_if_dirty` 已把 `not_found` 回退成 create，
-    ///   正常路径下不会再拿到这个错误码。
-    ///
-    /// 无库时 `persist_if_dirty` 返回 true 是切换路径的有意语义（不阻塞浏览），
-    /// 这里必须区别对待。
-    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_dirty(cx) && self.store.is_none() {
-            self.persist_error = Some(text("note.error.store_unavailable"));
-            cx.notify();
-            return;
-        }
-        if self.persist_if_dirty(cx) {
-            window.remove_window();
-            return;
-        }
-        if self.persist_error_code.as_deref() == Some("not_found") {
-            log::warn!("closing note window: draft has nowhere to go (target note was deleted)");
-            window.remove_window();
-            return;
-        }
-        cx.notify();
-    }
-
-    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = !self.preview;
-        if self.preview {
-            // 预览是只读视图，查找会话留着只会白占高亮，故一并关掉。
-            if self.find_open {
-                self.reset_find(cx);
-            }
-        } else {
-            window.focus(&self.content_state.read(cx).focus_handle(cx), cx);
-        }
-        cx.notify();
-    }
-
-    /// 置顶切换只改这一行：就地翻转 `pinned`，不全量 reload（那会打断正在编辑的草稿
-    /// 的脏保护与列表位置），也不抢焦点（点的是未选中行时，用户正文编辑不应被打断）。
-    /// 代价是列表排序滞后到下次刷新，与 `upsert_note_in_place` 同一取舍。
-    fn toggle_pin(&mut self, id: i64, cx: &mut Context<Self>) {
-        let Some(pinned) = self
-            .notes
-            .iter()
-            .find(|n| n.id == id)
-            .map(|note| note.pinned)
-        else {
-            return;
-        };
-        let Some(store) = &self.store else {
-            return;
-        };
-        match store.set_pinned(id, !pinned) {
-            Ok(()) => {
-                if let Some(note) = self.notes.iter_mut().find(|n| n.id == id) {
-                    note.pinned = !pinned;
-                }
-            }
-            Err(e) => {
-                log::warn!("note persist failed: {e}");
-                self.persist_error = Some(persist_error_message(&e));
-                self.persist_error_code = Some(e);
-            }
-        }
-        cx.notify();
     }
 
     /// 记录编辑器当前载入的正文快照（判脏基准），归属当前选中项；无选中则作废。
@@ -1046,6 +449,14 @@ impl NoteWindow {
         // 笔记库打不开时 notes 为空，在标题处直接给出简化原因。
         if self.store_error.is_some() {
             return text("note.status.no_store");
+        }
+        if !self.target.is_local() {
+            if self.open_in_flight {
+                return text("note.remote.connecting");
+            }
+            if self.list_in_flight && self.notes.is_empty() {
+                return text("note.remote.loading");
+            }
         }
         if let Some(id) = self.selected_id
             && let Some(note) = self.notes.iter().find(|n| n.id == id)
@@ -1268,7 +679,7 @@ impl NoteWindow {
                             .size(ButtonSize::Small)
                             .variant(ButtonVariant::Secondary)
                             .label(text("note.action.retry"))
-                            .on_click(cx.listener(|this, _, _, cx| this.reload_notes(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_list_error(cx))),
                     )
                     .action(Self::banner_dismiss_button(
                         "note-list-error-dismiss",
@@ -1276,6 +687,7 @@ impl NoteWindow {
                         cx,
                         |this, cx| {
                             this.list_error = None;
+                            this.list_error_retry = ListErrorRetry::Reload;
                             cx.notify();
                         },
                     ))
@@ -1814,21 +1226,68 @@ impl gpui::Render for NoteWindow {
 }
 
 pub fn open_note_window(cx: &mut App) {
-    if let Some(window) = cx.windows().iter().find_map(|h| h.downcast::<NoteWindow>()) {
+    let title = text("note.title");
+    if let Some(window) = find_note_window(cx, &DataTarget::Local) {
         let _ = window.update(cx, |note, window, cx| {
+            window.set_window_title(title.as_ref());
             window.activate_window();
             window.focus(&note.content_state.read(cx).focus_handle(cx), cx);
         });
         return;
     }
     if cx.windows().is_empty() {
-        create_note_window(cx);
+        create_note_window(cx, None, title);
     } else {
-        cx.defer(create_note_window);
+        cx.defer(move |cx| create_note_window(cx, None, title));
     }
 }
 
-fn create_note_window(cx: &mut App) {
+/// 打开或聚焦指定目标的 Note 窗口：目标身份（绑定名 + 指纹）不同绝不复用已有窗口。
+pub fn open_note_window_with_backend(
+    cx: &mut App,
+    backend: NoteBackend,
+    target: DataTarget,
+    title: String,
+) {
+    if let Some(window) = find_note_window(cx, &target) {
+        let _ = window.update(cx, |note, window, cx| {
+            window.set_window_title(&title);
+            window.activate_window();
+            window.focus(&note.content_state.read(cx).focus_handle(cx), cx);
+        });
+        return;
+    }
+    let creation = Some((backend, target));
+    if cx.windows().is_empty() {
+        create_note_window_with_backend(cx, creation, title);
+    } else {
+        cx.defer(move |cx| create_note_window_with_backend(cx, creation, title));
+    }
+}
+
+fn find_note_window(cx: &mut App, target: &DataTarget) -> Option<gpui::WindowHandle<NoteWindow>> {
+    for handle in cx.windows() {
+        if let Some(window) = handle.downcast::<NoteWindow>() {
+            let matches = window
+                .read_with(cx, |note, _| &note.target == target)
+                .unwrap_or(false);
+            if matches {
+                return Some(window);
+            }
+        }
+    }
+    None
+}
+
+fn create_note_window(cx: &mut App, creation: Option<(NoteBackend, DataTarget)>, title: String) {
+    create_note_window_with_backend(cx, creation, title);
+}
+
+fn create_note_window_with_backend(
+    cx: &mut App,
+    creation: Option<(NoteBackend, DataTarget)>,
+    title: String,
+) {
     let bounds = Bounds::centered(
         None,
         Size {
@@ -1840,7 +1299,7 @@ fn create_note_window(cx: &mut App) {
     let opening = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some(text("note.title").into()),
+                title: Some(title.into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1850,7 +1309,21 @@ fn create_note_window(cx: &mut App) {
             }),
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| NoteWindow::new(window, cx)),
+        move |window, cx| {
+            let note = cx.new(|cx| match creation {
+                Some((backend, target)) => {
+                    NoteWindow::new_with_backend(window, backend, target, cx)
+                }
+                None => NoteWindow::new(window, cx),
+            });
+            // 系统标题栏关闭按钮也走脏草稿/在途写检查，不能绕过 `request_close`。
+            let weak = note.downgrade();
+            window.on_window_should_close(cx, move |_window, cx| {
+                weak.update(cx, |this, cx| this.should_close_window(cx))
+                    .unwrap_or(true)
+            });
+            note
+        },
     );
     cx.spawn(async move |cx| {
         let handle = match opening.await {
@@ -1869,6 +1342,7 @@ fn create_note_window(cx: &mut App) {
     .detach();
 }
 
+mod actions;
 mod status_bar;
 
 #[cfg(test)]

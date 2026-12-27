@@ -54,3 +54,29 @@ Switching workspaces swaps the active snapshot and parked terminal-view state wi
 tearing down other daemons' connections or sessions. Workspace snapshots include the
 runtime `attached_clients` count (the number of GUI workspace connections attached to
 that daemon), which the workspace switcher and connection indicator display.
+
+## Remote Data Target Identity
+
+Remote targets are identified by `DataTarget`: `Local`, or `Remote { name, fingerprint }`
+where `fingerprint` is the daemon TLS certificate fingerprint (`crates/crossh-session/src/data/mod.rs`).
+Path strings alone, binding names alone, and stale caches from a rebound name cannot merge
+local, two different remotes, or a remote whose fingerprint changed.
+
+- The standalone viewers derive isolated single-instance port files from the target:
+  local keeps `git.port` / `note.port`; remote uses hashes of `name:fingerprint`
+  (`git-remote-<fnv64>.port` / `note-remote-<fnv64>.port`). Viewer processes receive only
+  the binding name (plus the remote path for Git) and read credentials from saved config;
+  tokens never enter argv or logs.
+- `crossh-session::data::DataClient` owns TLS + token handshake, negotiated capabilities
+  (`git-v1`, `note-v1`), request multiplexing by `request_id`, chunk reassembly (64 MiB
+  general / 256 MiB note list and search), timeouts (30 s Git reads, 5 min Git writes,
+  15 s notes), and lazy reconnect after disconnect/timeout.
+- `GitBackend` / `NoteBackend` are the sole data boundary for the GUI. Local variants call
+  `crossh-core` / `crossh-note` directly; remote variants call the daemon through
+  `DataClient` and never fall back to local repositories or a local note database.
+  The daemon (`serve_data`) gates requests on authenticated connections that negotiated
+  the matching capability, serializes Git writes and note writes, and keeps note `op_id`
+  deduplication only for the daemon process lifetime.
+- Workspace slots store their negotiated capabilities and a lazily connected data client;
+  Git status caches and viewer/note windows are keyed by target identity, while local
+  mode remains independent of remote capability negotiation.

@@ -1,7 +1,5 @@
 //! Git Branch 的无 UI 状态和异步请求上下文。
 
-use std::path::PathBuf;
-
 use crossh_core::git::GitError;
 use crossh_core::git_branch::BranchSummary;
 
@@ -29,7 +27,6 @@ pub(super) struct BranchState {
 
 pub(super) struct BranchListRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
 }
 
 impl Default for BranchState {
@@ -44,7 +41,10 @@ impl Default for BranchState {
 }
 
 impl BranchState {
-    pub(super) fn begin_list(&mut self, cwd: PathBuf, force: bool) -> Option<BranchListRequest> {
+    pub(super) fn carry_generations_from(&mut self, previous: &Self) {
+        self.list_generation = previous.list_generation.wrapping_add(1);
+    }
+    pub(super) fn begin_list(&mut self, force: bool) -> Option<BranchListRequest> {
         if self.list_state.is_loading() && !force {
             return None;
         }
@@ -52,7 +52,6 @@ impl BranchState {
         self.list_state = BranchListState::Loading;
         Some(BranchListRequest {
             generation: self.list_generation,
-            cwd,
         })
     }
 
@@ -108,7 +107,6 @@ impl BranchState {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -129,13 +127,13 @@ mod tests {
         let mut state = BranchState::default();
         let main = branch("main", true);
         let feature = branch("feature/history", false);
-        let request = state.begin_list(PathBuf::from("/repo"), false).unwrap();
+        let request = state.begin_list(false).unwrap();
         state.apply_list(request, Ok(vec![main.clone(), feature.clone()]));
 
         assert_eq!(state.selected.as_deref(), Some("main"));
         assert!(state.select(feature.name.clone()));
 
-        let request = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let request = state.begin_list(true).unwrap();
         state.apply_list(request, Ok(vec![main, feature]));
 
         assert_eq!(state.selected.as_deref(), Some("feature/history"));
@@ -144,8 +142,8 @@ mod tests {
     #[test]
     fn stale_list_result_cannot_replace_newer_generation() {
         let mut state = BranchState::default();
-        let first = state.begin_list(PathBuf::from("/repo"), false).unwrap();
-        let second = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let first = state.begin_list(false).unwrap();
+        let second = state.begin_list(true).unwrap();
 
         assert!(!state.apply_list(first, Ok(vec![branch("old", true)])));
         assert!(state.apply_list(second, Ok(vec![branch("new", true)])));

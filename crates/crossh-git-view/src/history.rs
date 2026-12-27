@@ -1,7 +1,6 @@
 //! Git History 的无 UI 状态和异步请求上下文。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use crossh_core::git::{FileDiff, GitError};
 use crossh_core::git_history::{
@@ -72,18 +71,15 @@ pub(super) struct HistoryState {
 
 pub(super) struct HistoryListRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
     pub(super) limit: usize,
 }
 
 pub(super) struct HistoryDetailRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
     pub(super) id: String,
 }
 
 pub(super) struct HistoryFileDiffRequest {
-    pub(super) cwd: PathBuf,
     pub(super) commit_id: String,
     pub(super) path: String,
     pub(super) old_path: Option<String>,
@@ -108,7 +104,11 @@ impl Default for HistoryState {
 }
 
 impl HistoryState {
-    pub(super) fn begin_list(&mut self, cwd: PathBuf, force: bool) -> Option<HistoryListRequest> {
+    pub(super) fn carry_generations_from(&mut self, previous: &Self) {
+        self.list_generation = previous.list_generation.wrapping_add(1);
+        self.detail_generation = previous.detail_generation.wrapping_add(1);
+    }
+    pub(super) fn begin_list(&mut self, force: bool) -> Option<HistoryListRequest> {
         if self.list_state.is_loading() && !force {
             return None;
         }
@@ -116,7 +116,6 @@ impl HistoryState {
         self.list_state = HistoryListState::Loading;
         Some(HistoryListRequest {
             generation: self.list_generation,
-            cwd,
             limit: DEFAULT_HISTORY_LIMIT,
         })
     }
@@ -249,13 +248,12 @@ impl HistoryState {
                 .any(|reference| matches(&reference.name))
     }
 
-    pub(super) fn begin_detail(&mut self, cwd: PathBuf) -> Option<HistoryDetailRequest> {
+    pub(super) fn begin_detail(&mut self) -> Option<HistoryDetailRequest> {
         let id = self.selected.clone()?;
         self.detail_generation = self.detail_generation.wrapping_add(1);
         self.detail = HistoryDetailState::Loading(id.clone());
         Some(HistoryDetailRequest {
             generation: self.detail_generation,
-            cwd,
             id,
         })
     }
@@ -308,7 +306,7 @@ impl HistoryState {
         true
     }
 
-    pub(super) fn begin_file_diff(&mut self, cwd: PathBuf) -> Option<HistoryFileDiffRequest> {
+    pub(super) fn begin_file_diff(&mut self) -> Option<HistoryFileDiffRequest> {
         let commit_id = self.selected.clone()?;
         let path = self.selected_file.clone()?;
         let HistoryDetailState::Ready(detail) = &self.detail else {
@@ -329,7 +327,6 @@ impl HistoryState {
         self.file_diffs
             .insert(path.clone(), HistoryFileDiffState::Loading);
         Some(HistoryFileDiffRequest {
-            cwd,
             commit_id,
             path,
             old_path,
@@ -365,7 +362,6 @@ impl HistoryState {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
     use crossh_core::git_history_graph::layout_history;
@@ -386,7 +382,7 @@ mod tests {
         let mut state = HistoryState::default();
         let first = summary("1111111111111111111111111111111111111111");
         let second = summary("2222222222222222222222222222222222222222");
-        let request = state.begin_list(PathBuf::from("/repo"), false).unwrap();
+        let request = state.begin_list(false).unwrap();
         state.apply_list(
             request,
             Ok(HistorySnapshot {
@@ -398,7 +394,7 @@ mod tests {
         assert_eq!(state.selected.as_deref(), Some(first.id.as_str()));
 
         state.select(second.id.clone());
-        let request = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let request = state.begin_list(true).unwrap();
         state.apply_list(
             request,
             Ok(HistorySnapshot {
@@ -418,7 +414,7 @@ mod tests {
         state.entries = vec![first.clone(), second.clone()];
         state.graph = layout_history(&state.entries);
         state.selected = Some(first.id.clone());
-        let request = state.begin_detail(PathBuf::from("/repo")).unwrap();
+        let request = state.begin_detail().unwrap();
         state.select(second.id.clone());
 
         assert!(!state.apply_detail(
@@ -475,17 +471,15 @@ mod tests {
         state.entries = vec![summary(id)];
         state.graph = layout_history(&state.entries);
         state.selected = Some(id.to_string());
-        let request = state.begin_detail(PathBuf::from("/repo")).unwrap();
+        let request = state.begin_detail().unwrap();
         assert!(state.apply_detail(request, Ok(detail_with_files(id, &["a.txt", "b.txt"]))));
 
         assert_eq!(state.selected_file.as_deref(), Some("a.txt"));
 
-        let diff_request = state
-            .begin_file_diff(PathBuf::from("/repo"))
-            .expect("first file starts loading");
+        let diff_request = state.begin_file_diff().expect("first file starts loading");
         assert_eq!(diff_request.path, "a.txt");
         // Loading 中重复请求直接复用，不再发起。
-        assert!(state.begin_file_diff(PathBuf::from("/repo")).is_none());
+        assert!(state.begin_file_diff().is_none());
 
         assert!(state.apply_file_diff(&diff_request, Ok(Some(FileDiff::default()))));
         assert!(matches!(
@@ -493,7 +487,7 @@ mod tests {
             Some(HistoryFileDiffState::Ready(_))
         ));
         // 缓存命中不再发起请求。
-        assert!(state.begin_file_diff(PathBuf::from("/repo")).is_none());
+        assert!(state.begin_file_diff().is_none());
     }
 
     #[test]
@@ -504,9 +498,9 @@ mod tests {
         state.entries = vec![summary(first), summary(second)];
         state.graph = layout_history(&state.entries);
         state.selected = Some(first.to_string());
-        let detail_request = state.begin_detail(PathBuf::from("/repo")).unwrap();
+        let detail_request = state.begin_detail().unwrap();
         assert!(state.apply_detail(detail_request, Ok(detail_with_files(first, &["a.txt"]))));
-        let diff_request = state.begin_file_diff(PathBuf::from("/repo")).unwrap();
+        let diff_request = state.begin_file_diff().unwrap();
 
         state.select(second.to_string());
         assert_eq!(state.selected_file, None);
@@ -521,7 +515,7 @@ mod tests {
         state.entries = vec![summary(id)];
         state.graph = layout_history(&state.entries);
         state.selected = Some(id.to_string());
-        let request = state.begin_detail(PathBuf::from("/repo")).unwrap();
+        let request = state.begin_detail().unwrap();
         assert!(state.apply_detail(request, Ok(detail_with_files(id, &["a.txt", "b.txt"]))));
 
         assert_eq!(state.selected_file.as_deref(), Some("a.txt"));

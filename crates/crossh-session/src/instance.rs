@@ -49,12 +49,27 @@ pub fn daemon_port_file_path() -> PathBuf {
 /// 端口文件内容：`{port}\n{token}\n`。令牌只从文件读取，不落日志。
 ///
 /// `host` 与 `tls_fingerprint` 仅用于远端直连；本机发现恒为 `127.0.0.1` + `None`。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DaemonAddr {
     pub host: String,
     pub port: u16,
     pub token: String,
     pub tls_fingerprint: Option<String>,
+}
+
+impl std::fmt::Debug for DaemonAddr {
+    /// 手写脱敏：token 与指纹不进入日志。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonAddr")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("token", &"<redacted>")
+            .field(
+                "tls_fingerprint",
+                &self.tls_fingerprint.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl DaemonAddr {

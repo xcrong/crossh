@@ -1,7 +1,5 @@
 //! Git Worktree 的无 UI 状态和异步请求上下文。
 
-use std::path::PathBuf;
-
 use crossh_core::git::GitError;
 use crossh_core::git_worktree::WorktreeSummary;
 
@@ -29,7 +27,6 @@ pub(super) struct WorktreeState {
 
 pub(super) struct WorktreeListRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
 }
 
 impl Default for WorktreeState {
@@ -44,7 +41,10 @@ impl Default for WorktreeState {
 }
 
 impl WorktreeState {
-    pub(super) fn begin_list(&mut self, cwd: PathBuf, force: bool) -> Option<WorktreeListRequest> {
+    pub(super) fn carry_generations_from(&mut self, previous: &Self) {
+        self.list_generation = previous.list_generation.wrapping_add(1);
+    }
+    pub(super) fn begin_list(&mut self, force: bool) -> Option<WorktreeListRequest> {
         if self.list_state.is_loading() && !force {
             return None;
         }
@@ -52,7 +52,6 @@ impl WorktreeState {
         self.list_state = WorktreeListState::Loading;
         Some(WorktreeListRequest {
             generation: self.list_generation,
-            cwd,
         })
     }
 
@@ -108,7 +107,6 @@ impl WorktreeState {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -130,7 +128,7 @@ mod tests {
     #[test]
     fn list_defaults_to_main_and_preserves_existing_selection() {
         let mut state = WorktreeState::default();
-        let request = state.begin_list(PathBuf::from("/repo"), false).unwrap();
+        let request = state.begin_list(false).unwrap();
         state.apply_list(
             request,
             Ok(vec![
@@ -142,7 +140,7 @@ mod tests {
         assert_eq!(state.selected.as_deref(), Some("/repo"));
         assert!(state.select("/repo/linked".to_string()));
 
-        let request = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let request = state.begin_list(true).unwrap();
         state.apply_list(
             request,
             Ok(vec![
@@ -157,8 +155,8 @@ mod tests {
     #[test]
     fn stale_list_result_cannot_replace_newer_generation() {
         let mut state = WorktreeState::default();
-        let first = state.begin_list(PathBuf::from("/repo"), false).unwrap();
-        let second = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let first = state.begin_list(false).unwrap();
+        let second = state.begin_list(true).unwrap();
 
         assert!(!state.apply_list(first, Ok(vec![worktree("/old", true)])));
         assert!(state.apply_list(second, Ok(vec![worktree("/new", true)])));

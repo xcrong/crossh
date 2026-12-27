@@ -27,14 +27,33 @@ pub mod capabilities {
     /// 不支持的对端：新 daemon 配旧 GUI 靠跳过未知帧单流显示；
     /// 新 GUI 配旧 daemon 按旧单流解析且不抖（无自愈，需按键）；旧+旧保持现状。
     pub const REATTACH_NUDGE_V1: &str = "reattach-nudge-v1";
+    /// 远端 Git 数据与操作 RPC（`GitRequest`/`GitReply`）。
+    /// 不支持的对端：客户端不发送 Git 请求并保持远端 Git 入口隐藏/禁用，
+    /// 不回退访问本机仓库；daemon 对未协商连接的 Git 帧回固定能力错误。
+    pub const GIT_V1: &str = "git-v1";
+    /// 远端笔记库 RPC（`NoteRequest`/`NoteReply`）。
+    /// 不支持的对端：客户端不发送笔记请求并保持远端笔记入口隐藏/禁用，
+    /// 不回退访问本机笔记库；daemon 对未协商连接的笔记帧回固定能力错误。
+    pub const NOTE_V1: &str = "note-v1";
 }
 
 /// 握手请求载荷（`MessageKind::Hello` 的 JSON）。
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HandshakeRequest {
     pub version: u32,
     pub capabilities: Vec<String>,
     pub token: String,
+}
+
+impl std::fmt::Debug for HandshakeRequest {
+    /// 手写脱敏：握手令牌不进入调试输出。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandshakeRequest")
+            .field("version", &self.version)
+            .field("capabilities", &self.capabilities)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// 握手成功应答（`MessageKind::Welcome` 的 JSON）。

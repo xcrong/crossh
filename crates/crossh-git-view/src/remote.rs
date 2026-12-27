@@ -1,7 +1,5 @@
 //! Git Remote 的无 UI 状态和异步请求上下文。
 
-use std::path::PathBuf;
-
 use crossh_core::git::GitError;
 use crossh_core::git_remote::RemoteSummary;
 
@@ -29,7 +27,6 @@ pub(super) struct RemoteState {
 
 pub(super) struct RemoteListRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
 }
 
 impl Default for RemoteState {
@@ -44,7 +41,10 @@ impl Default for RemoteState {
 }
 
 impl RemoteState {
-    pub(super) fn begin_list(&mut self, cwd: PathBuf, force: bool) -> Option<RemoteListRequest> {
+    pub(super) fn carry_generations_from(&mut self, previous: &Self) {
+        self.list_generation = previous.list_generation.wrapping_add(1);
+    }
+    pub(super) fn begin_list(&mut self, force: bool) -> Option<RemoteListRequest> {
         if self.list_state.is_loading() && !force {
             return None;
         }
@@ -52,7 +52,6 @@ impl RemoteState {
         self.list_state = RemoteListState::Loading;
         Some(RemoteListRequest {
             generation: self.list_generation,
-            cwd,
         })
     }
 
@@ -102,7 +101,6 @@ impl RemoteState {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -117,13 +115,13 @@ mod tests {
     #[test]
     fn list_preserves_existing_selection() {
         let mut state = RemoteState::default();
-        let request = state.begin_list(PathBuf::from("/repo"), false).unwrap();
+        let request = state.begin_list(false).unwrap();
         state.apply_list(request, Ok(vec![remote("origin"), remote("upstream")]));
 
         assert_eq!(state.selected.as_deref(), Some("origin"));
         assert!(state.select("upstream".to_string()));
 
-        let request = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let request = state.begin_list(true).unwrap();
         state.apply_list(request, Ok(vec![remote("origin"), remote("upstream")]));
 
         assert_eq!(state.selected.as_deref(), Some("upstream"));
@@ -132,8 +130,8 @@ mod tests {
     #[test]
     fn stale_list_result_cannot_replace_newer_generation() {
         let mut state = RemoteState::default();
-        let first = state.begin_list(PathBuf::from("/repo"), false).unwrap();
-        let second = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let first = state.begin_list(false).unwrap();
+        let second = state.begin_list(true).unwrap();
 
         assert!(!state.apply_list(first, Ok(vec![remote("old")])));
         assert!(state.apply_list(second, Ok(vec![remote("new")])));

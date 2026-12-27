@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::git::command::{PORCELAIN_STATUS_ARGS, split_fields, split_nul, try_git_output};
 use crate::git::numstat::{line_totals, numstat_map, untracked_file_insertions};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GitStatus {
     pub branch: String,
     /// HEAD commit 短 hash（7 位）；空仓库等取不到时为空。

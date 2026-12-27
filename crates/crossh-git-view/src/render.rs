@@ -19,8 +19,8 @@ use crossh_ui_component::context_menu::render_context_menu;
 use crossh_ui_component::{
     Badge, BadgeTone, Banner, BannerLayout, BannerTone, Button, ButtonSize, ButtonVariant,
     CountBadge, Hint, ListStatus, SplitResizer, StatusBar, TabItem, TabStrip, clamp_panel_width,
-    filter_row, filter_text_input, git_line_metric, git_status_metrics, list_pane, list_state_body,
-    pane_operation_error, pane_toolbar, scroll_y, selectable_row,
+    filter_row, filter_text_input, git_line_metric, git_status_metrics, list_pane,
+    list_state_body_preserving_stale, pane_operation_error, pane_toolbar, scroll_y, selectable_row,
 };
 
 use super::nav::{NavMove, wrap_may_clip};
@@ -475,7 +475,8 @@ impl GitWindow {
         } else {
             ListStatus::Ready
         };
-        let changes_body = list_state_body(list_state, || {
+        let has_stale_rows = !filtered_changes.is_empty();
+        let changes_body = list_state_body_preserving_stale(list_state, has_stale_rows, || {
             let items = change_list_items(
                 &filtered_changes,
                 self.staged_collapsed,

@@ -168,4 +168,4 @@ mod window;
 mod worktree;
 mod worktree_render;
 
-pub use window::open_git_window;
+pub use window::{open_git_window, open_git_window_with_backend};

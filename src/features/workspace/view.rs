@@ -711,18 +711,31 @@ fn render_status_left_pane(
         target_group = target_group
             .child(render_open_in_editor_button(pane.cwd.clone(), shell, cx))
             .child(render_status_path(pane.cwd.clone(), cx));
-        if !shell.remote_mode
-            && let Some(status) = shell.workspace.git_status.get(&pane.id)
-        {
-            let sync = shell.git_sync.get(&pane.id);
-            target_group = target_group.child(render_git_status(
-                status,
-                pane.id,
-                pane.cwd.clone(),
-                sync,
-                compact,
-                cx,
-            ));
+        if shell.active_slot_supports_git() {
+            let binding = shell.active_slot_binding_name().map(str::to_string);
+            let git_error = shell.workspace.git_status_error.get(&pane.id).cloned();
+            if let Some(status) = shell.workspace.git_status.get(&pane.id) {
+                let sync = shell.git_sync.get(&pane.id);
+                target_group = target_group.child(render_git_status(
+                    status,
+                    pane.id,
+                    pane.cwd.clone(),
+                    GitStatusDecoration {
+                        binding,
+                        error: git_error,
+                    },
+                    sync,
+                    compact,
+                    cx,
+                ));
+            } else if let Some(error) = git_error {
+                target_group = target_group.child(render_git_error_button(
+                    pane.cwd.clone(),
+                    binding,
+                    error,
+                    cx,
+                ));
+            }
         }
         left = left.child(status_divider()).child(target_group);
     }
@@ -801,38 +814,49 @@ fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Di
     }
     right = right.child(status_divider());
     if !shell.remote_mode {
-        right = right
-            .child(
-                Button::new("status-system-monitor")
-                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                    .variant(ButtonVariant::Ghost)
-                    .selected(shell.system_monitor.visible)
-                    .icon(icons::icon(icons::IconName::Activity, 14.).text_color(
-                        if shell.system_monitor.visible {
-                            theme::accent()
-                        } else {
-                            theme::muted_text()
-                        },
-                    ))
-                    .tooltip(i18n::text("tooltip.system_monitor"))
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.toggle_system_monitor(cx);
-                    })),
-            )
-            .child(
-                Button::new("status-note")
-                    .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
-                    .variant(ButtonVariant::Ghost)
-                    .icon(
-                        icons::icon(icons::IconName::FileText, 14.).text_color(theme::muted_text()),
-                    )
-                    .tooltip(i18n::text("tooltip.note"))
-                    .on_click(cx.listener(|_, _ev, _window, _cx| {
-                        if let Err(error) = crossh_core::note_launcher::spawn_note_process() {
-                            log::warn!("spawn note failed: {error}");
+        right = right.child(
+            Button::new("status-system-monitor")
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+                .variant(ButtonVariant::Ghost)
+                .selected(shell.system_monitor.visible)
+                .icon(icons::icon(icons::IconName::Activity, 14.).text_color(
+                    if shell.system_monitor.visible {
+                        theme::accent()
+                    } else {
+                        theme::muted_text()
+                    },
+                ))
+                .tooltip(i18n::text("tooltip.system_monitor"))
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.toggle_system_monitor(cx);
+                })),
+        );
+    }
+    if shell.active_slot_supports_note() {
+        let note_binding = shell.active_slot_binding_name().map(str::to_string);
+        right = right.child(
+            Button::new("status-note")
+                .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
+                .variant(ButtonVariant::Ghost)
+                .icon(icons::icon(icons::IconName::FileText, 14.).text_color(theme::muted_text()))
+                .tooltip(i18n::text("tooltip.note"))
+                .on_click(cx.listener(move |this, _ev, _window, _cx| {
+                    if !this.active_slot_supports_note()
+                        || this.active_slot_binding_name() != note_binding.as_deref()
+                    {
+                        return;
+                    }
+                    let result = match &note_binding {
+                        Some(binding) => {
+                            crossh_core::note_launcher::spawn_note_process_remote(binding)
                         }
-                    })),
-            );
+                        None => crossh_core::note_launcher::spawn_note_process(),
+                    };
+                    if let Err(error) = result {
+                        log::warn!("spawn note failed: {error}");
+                    }
+                })),
+        );
     }
     right.child(render_update_indicator(shell, cx))
 }
@@ -1071,15 +1095,80 @@ fn render_status_bar_toggle(
         .into_any_element()
 }
 
+fn launch_git_viewer(binding: Option<&str>, cwd: &Path) -> std::io::Result<()> {
+    match binding {
+        Some(binding) => {
+            crossh_core::git_launcher::spawn_git_process_remote(binding, &cwd.to_string_lossy())
+        }
+        None => crossh_core::git_launcher::spawn_git_process(cwd),
+    }
+}
+
+fn render_git_error_button(
+    cwd: PathBuf,
+    binding: Option<String>,
+    error: String,
+    cx: &mut Context<AppShell>,
+) -> AnyElement {
+    let click_cwd = cwd;
+    let title = format!("{}: {error}", i18n::text("git.title"));
+    div()
+        .id("status-git-error")
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(theme::RADIUS_SM))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::raised()))
+        .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(title.clone())).into())
+        .child(icons::icon(icons::IconName::CircleX, 12.).text_color(theme::danger()))
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(160.))
+                .truncate()
+                .text_color(theme::danger())
+                .child(SharedString::from(error.clone())),
+        )
+        .on_click(cx.listener(move |this, _ev, _window, _cx| {
+            if !this.active_slot_supports_git()
+                || this.active_slot_binding_name() != binding.as_deref()
+            {
+                return;
+            }
+            if let Err(error) = launch_git_viewer(binding.as_deref(), &click_cwd) {
+                log::error!(
+                    "failed to start crossh-git for {}: {error}",
+                    click_cwd.display()
+                );
+            }
+        }))
+        .into_any_element()
+}
+
+struct GitStatusDecoration {
+    binding: Option<String>,
+    error: Option<String>,
+}
+
 fn render_git_status(
     status: &GitStatus,
     pane_id: PaneId,
     cwd: PathBuf,
+    decoration: GitStatusDecoration,
     sync: Option<&GitSyncState>,
     compact: bool,
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
+    let GitStatusDecoration { binding, error } = decoration;
     let click_cwd = cwd;
+    let tooltip_text = match &error {
+        Some(error) => format!("{}: {error}", i18n::text("git.title")),
+        None => i18n::text("git.title"),
+    };
     let mut git = div()
         .id("status-git")
         .flex_none()
@@ -1091,10 +1180,7 @@ fn render_git_status(
         .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
         .hover(|s| s.bg(theme::raised()))
-        .tooltip(|_window, cx| {
-            cx.new(|_| Tooltip::new(crossh_core::i18n::text("git.title")))
-                .into()
-        })
+        .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip_text.clone())).into())
         .child(icons::icon(icons::IconName::GitBranch, 13.).text_color(theme::accent()))
         .child(
             div()
@@ -1104,11 +1190,18 @@ fn render_git_status(
                 .text_color(theme::text())
                 .child(SharedString::from(status.branch.clone())),
         )
+        .children(
+            error
+                .is_some()
+                .then(|| icons::icon(icons::IconName::CircleX, 12.).text_color(theme::danger())),
+        )
         .on_click(cx.listener(move |this, _ev, _window, _cx| {
-            if this.remote_mode {
+            if !this.active_slot_supports_git()
+                || this.active_slot_binding_name() != binding.as_deref()
+            {
                 return;
             }
-            if let Err(error) = crossh_core::git_launcher::spawn_git_process(&click_cwd) {
+            if let Err(error) = launch_git_viewer(binding.as_deref(), &click_cwd) {
                 log::error!(
                     "failed to start crossh-git for {}: {error}",
                     click_cwd.display()

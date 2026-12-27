@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crossh_core::git::{ChangeScan, FileChange, FileDiff, GitError};
-use crossh_core::git_conflict::ConflictResolution;
 use crossh_core::git_status::GitStatus;
 use crossh_core::terminal::path_display_name;
+use crossh_session::data::{DataTarget, GitBackend};
 
 use super::branch::BranchState;
 use super::history::HistoryState;
@@ -137,53 +137,13 @@ fn operation_affects_path(operation: &GitOperation, path: &str) -> bool {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum GitOperation {
-    Stage(Vec<String>),
-    Unstage(Vec<String>),
-    Discard(Vec<String>),
-    StageHunk {
-        entry: FileChange,
-        hunk_index: usize,
-    },
-    UnstageHunk {
-        entry: FileChange,
-        hunk_index: usize,
-    },
-    Commit(String),
-    Push,
-    Pull,
-    SwitchBranch(String),
-    StashPush,
-    StashApply(String),
-    StashPop(String),
-    StashDrop(String),
-    FetchRemote(String),
-    FetchAllRemotes,
-    AddRemote {
-        name: String,
-        url: String,
-    },
-    RemoveRemote(String),
-    WorktreeAdd {
-        path: String,
-        branch: Option<String>,
-    },
-    WorktreeRemove {
-        path: String,
-        force: bool,
-    },
-    WorktreeLock(String),
-    WorktreeUnlock(String),
-    WorktreePrune,
-    ResolveConflict {
-        path: String,
-        resolution: ConflictResolution,
-    },
-}
+pub(super) type GitOperation = crossh_session::data_protocol::GitOperation;
 
 pub(super) struct GitSession {
     pub(super) cwd: PathBuf,
+    /// 仓库所在端的原始路径字符串（远端不经过本机路径规范化）。
+    pub(super) path: String,
+    pub(super) backend: GitBackend,
     pub(super) label: String,
     pub(super) changes: Vec<FileChange>,
     pub(super) status: Option<GitStatus>,
@@ -208,21 +168,24 @@ pub(super) struct GitSession {
 
 pub(super) struct RefreshRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
+    pub(super) backend: GitBackend,
+    pub(super) path: String,
     pub(super) previous_index: Option<usize>,
     pub(super) was_initial_loading: bool,
 }
 
 pub(super) struct DiffRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
+    pub(super) backend: GitBackend,
+    pub(super) path: String,
     pub(super) key: ChangeKey,
     pub(super) entry: FileChange,
 }
 
 pub(super) struct OperationRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
+    pub(super) backend: GitBackend,
+    pub(super) path: String,
     pub(super) operation: GitOperation,
     pub(super) desired_selection: Option<ChangeKey>,
     pub(super) desired_selected_changes: BTreeSet<ChangeKey>,
@@ -241,10 +204,18 @@ pub(super) struct OperationCompletion {
 }
 
 impl GitSession {
+    #[cfg(test)]
     pub(super) fn new(cwd: PathBuf) -> Self {
+        let path = cwd.to_string_lossy().into_owned();
+        Self::new_with_backend(cwd, path, GitBackend::local())
+    }
+
+    pub(super) fn new_with_backend(cwd: PathBuf, path: String, backend: GitBackend) -> Self {
         Self {
             label: path_display_name(&cwd),
             cwd,
+            path,
+            backend,
             changes: Vec::new(),
             status: None,
             selected: None,
@@ -266,6 +237,25 @@ impl GitSession {
         }
     }
 
+    pub(super) fn switch_target(&mut self, cwd: PathBuf, path: String, backend: GitBackend) {
+        // 代际计数跨会话单调前进：切走再切回同一 target/path 时，旧请求仍带旧代际，
+        // 不能被新会话当作当前请求接受。
+        let mut next = Self::new_with_backend(cwd, path, backend);
+        next.list_generation = self.list_generation.wrapping_add(1);
+        next.diff_generation = self.diff_generation.wrapping_add(1);
+        next.operation_generation = self.operation_generation.wrapping_add(1);
+        next.branch.carry_generations_from(&self.branch);
+        next.history.carry_generations_from(&self.history);
+        next.remote.carry_generations_from(&self.remote);
+        next.stash.carry_generations_from(&self.stash);
+        next.worktree.carry_generations_from(&self.worktree);
+        *self = next;
+    }
+
+    pub(super) fn matches_target(&self, target: &DataTarget, path: &str) -> bool {
+        self.backend.target() == target && self.path == path
+    }
+
     pub(super) fn begin_refresh(&mut self) -> Option<RefreshRequest> {
         if !self.refresh.request() {
             return None;
@@ -278,7 +268,8 @@ impl GitSession {
 
         Some(RefreshRequest {
             generation,
-            cwd: self.cwd.clone(),
+            backend: self.backend.clone(),
+            path: self.path.clone(),
             previous_index,
             was_initial_loading,
         })
@@ -289,14 +280,18 @@ impl GitSession {
         request: RefreshRequest,
         scan: Result<ChangeScan, GitError>,
     ) -> RefreshCompletion {
-        let refresh_again = self.refresh.finish();
-        if self.list_generation != request.generation {
+        // 目标/路径或代际已变化（含切走再切回同路径）：旧请求不得触碰新会话状态。
+        if request.backend.target() != self.backend.target()
+            || request.path != self.path
+            || self.list_generation != request.generation
+        {
             return RefreshCompletion {
-                refresh_again,
+                refresh_again: false,
                 reload_diff: false,
                 state_changed: false,
             };
         }
+        let refresh_again = self.refresh.finish();
 
         let mut state_changed = request.was_initial_loading;
         let mut reload_diff = false;
@@ -475,10 +470,15 @@ impl GitSession {
 
         Some(DiffRequest {
             generation,
-            cwd: self.cwd.clone(),
+            backend: self.backend.clone(),
+            path: self.path.clone(),
             key,
             entry,
         })
+    }
+
+    pub(super) fn target(&self) -> &DataTarget {
+        self.backend.target()
     }
 
     pub(super) fn apply_diff(
@@ -486,13 +486,15 @@ impl GitSession {
         request: DiffRequest,
         result: Result<Option<FileDiff>, GitError>,
     ) -> bool {
-        if self.diff_in_flight.as_ref() == Some(&request.key) {
-            self.diff_in_flight = None;
-        }
-        if self.diff_generation != request.generation
+        if request.backend.target() != self.backend.target()
+            || request.path != self.path
+            || self.diff_generation != request.generation
             || self.selected.as_ref() != Some(&request.key)
         {
             return false;
+        }
+        if self.diff_in_flight.as_ref() == Some(&request.key) {
+            self.diff_in_flight = None;
         }
         let next = match result {
             Ok(file_diff) => DiffState::Ready(request.key, file_diff),
@@ -520,7 +522,8 @@ impl GitSession {
         let desired_selected_changes = self.selected_changes_after_operation(&operation);
         Some(OperationRequest {
             generation: self.operation_generation,
-            cwd: self.cwd.clone(),
+            backend: self.backend.clone(),
+            path: self.path.clone(),
             operation,
             desired_selection,
             desired_selected_changes,
@@ -560,6 +563,12 @@ impl GitSession {
         request: OperationRequest,
         result: Result<(), GitError>,
     ) -> OperationCompletion {
+        if request.backend.target() != self.backend.target() || request.path != self.path {
+            return OperationCompletion {
+                accepted: false,
+                clear_message: false,
+            };
+        }
         if self.operation_generation != request.generation {
             return OperationCompletion {
                 accepted: false,
@@ -589,6 +598,9 @@ impl GitSession {
         }
     }
 }
+
+#[cfg(test)]
+mod data_tests;
 
 #[cfg(test)]
 mod tests {
@@ -621,7 +633,8 @@ mod tests {
             .begin_refresh()
             .expect("the first refresh should start");
         assert_eq!(first.generation, 1);
-        assert_eq!(first.cwd, PathBuf::from("/tmp/repository"));
+        assert_eq!(first.path, "/tmp/repository");
+        assert!(first.backend.is_local());
         assert!(session.refresh.in_flight());
         assert!(session.initial_loading);
         assert!(session.begin_refresh().is_none());
@@ -995,6 +1008,46 @@ mod tests {
             vec!["other.rs".to_string(), "same.rs".to_string()]
         );
         assert_eq!(session.selected_count(), 3);
+    }
+
+    #[test]
+    fn failed_scan_keeps_last_successful_changes_status_and_selection() {
+        let mut session = GitSession::new(PathBuf::from("/tmp/repository"));
+        let first = session.begin_refresh().unwrap();
+        let initial_change = change("a.rs", false);
+        let status = GitStatus {
+            branch: "main".to_string(),
+            commit: "abc1234".to_string(),
+            ..Default::default()
+        };
+        assert!(
+            session
+                .apply_scan(
+                    first,
+                    Ok(ChangeScan {
+                        changes: vec![initial_change.clone()],
+                        status: Some(status.clone()),
+                    }),
+                )
+                .state_changed
+        );
+        session.select(ChangeKey::from(&initial_change), false, false);
+        let second = session.begin_refresh().unwrap();
+        let completion = session.apply_scan(
+            second,
+            Err(crossh_core::git::GitError::CommandFailed(
+                "connection lost".to_string(),
+            )),
+        );
+        assert!(completion.state_changed);
+        assert_eq!(session.changes, vec![initial_change.clone()]);
+        assert_eq!(session.status, Some(status));
+        assert_eq!(
+            session.selected.as_ref(),
+            Some(&ChangeKey::from(&initial_change))
+        );
+        assert_eq!(session.load_error.as_deref(), Some("connection lost"));
+        assert!(!session.initial_loading);
     }
 
     #[test]

@@ -49,13 +49,25 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// 配对串：`crossh-remote://<host>:<port>#<64hex-fingerprint>@<64hex-token>`。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pairing {
     pub host: String,
     pub port: u16,
     /// 服务端 TLS 证书 DER 的 SHA-256。
     pub fingerprint: String,
     pub token: String,
+}
+
+impl fmt::Debug for Pairing {
+    /// 手写脱敏：配对串含令牌，Debug 不打印原文。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pairing")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("fingerprint", &"<redacted>")
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,13 +139,26 @@ fn is_sha256_hex(s: &str) -> bool {
 }
 
 /// 客户端保存的远端绑定。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteBinding {
     pub name: String,
     pub host: String,
     pub port: u16,
     pub fingerprint: String,
     pub token: String,
+}
+
+impl fmt::Debug for RemoteBinding {
+    /// 手写脱敏：token 与指纹不进入日志。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoteBinding")
+            .field("name", &self.name)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("fingerprint", &"<redacted>")
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 impl RemoteBinding {
@@ -185,6 +210,10 @@ impl RemoteConfig {
         } else {
             self.remotes.push(binding);
         }
+    }
+
+    pub fn find(&self, name: &str) -> Option<&RemoteBinding> {
+        self.remotes.iter().find(|binding| binding.name == name)
     }
 
     pub fn remove(&mut self, name: &str) -> bool {
@@ -240,14 +269,41 @@ pub fn is_remote_mode() -> bool {
     configured_addr().is_some()
 }
 
+/// 从给定配置解析绑定；找不到时返回给查看器 CLI 的稳定错误文本。
+pub fn resolve_binding(config: &RemoteConfig, name: &str) -> Result<RemoteBinding, String> {
+    config
+        .find(name)
+        .cloned()
+        .ok_or_else(|| format!("unknown remote binding: {name}"))
+}
+
+/// 按绑定名读取已保存的远端绑定（查看器进程只接收绑定名，自行读取凭证）。
+pub fn find_binding(name: &str) -> Option<RemoteBinding> {
+    let cfg = load_config()?;
+    cfg.find(name).cloned()
+}
+
 /// daemon 侧局域网凭证（由 `crossh daemon remote on` 生成、daemon 监听使用）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonCredentials {
     pub enabled: bool,
     pub port: u16,
     pub token: String,
     pub cert_der_hex: String,
     pub key_der_hex: String,
+}
+
+impl fmt::Debug for DaemonCredentials {
+    /// 手写脱敏：令牌、证书与私钥十六进制不进入调试输出。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaemonCredentials")
+            .field("enabled", &self.enabled)
+            .field("port", &self.port)
+            .field("token", &"<redacted>")
+            .field("cert_der_hex", &"<redacted>")
+            .field("key_der_hex", &"<redacted>")
+            .finish()
+    }
 }
 
 pub fn daemon_remote_dir(root: &Path) -> PathBuf {
@@ -348,9 +404,16 @@ impl DaemonCredentials {
 }
 
 /// 证书指纹固定校验器：忽略有效期与主机名，只比对证书的 SHA-256。
-#[derive(Debug)]
 struct PinnedCertVerifier {
     fingerprint: String,
+}
+
+impl fmt::Debug for PinnedCertVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PinnedCertVerifier")
+            .field("fingerprint", &"<redacted>")
+            .finish()
+    }
 }
 
 impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
@@ -703,13 +766,13 @@ pub fn preferred_lan_host_in(root: &Path) -> String {
 /// 至少返回一项（无可用网卡时退回默认路由或 `127.0.0.1`）。
 pub fn detect_lan_hosts() -> Vec<LanHost> {
     let mut hosts = platform_lan_hosts();
-    if hosts.is_empty() {
-        if let Some(host) = route_lan_host() {
-            hosts.push(LanHost {
-                host,
-                interface: String::new(),
-            });
-        }
+    if hosts.is_empty()
+        && let Some(host) = route_lan_host()
+    {
+        hosts.push(LanHost {
+            host,
+            interface: String::new(),
+        });
     }
     if hosts.is_empty() {
         hosts.push(LanHost {
@@ -976,6 +1039,70 @@ mod tests {
     }
 
     #[test]
+    fn config_find_reports_missing_binding() {
+        let mut cfg = RemoteConfig::default();
+        assert!(cfg.find("mac").is_none());
+        let pairing = Pairing {
+            host: "192.168.0.101".into(),
+            port: 42731,
+            fingerprint: new_token(),
+            token: new_token(),
+        };
+        cfg.add(RemoteBinding::from_pairing("mac".into(), &pairing));
+        assert_eq!(cfg.find("mac").map(|b| b.name.as_str()), Some("mac"));
+        assert!(cfg.find("missing").is_none());
+    }
+
+    #[test]
+    fn debug_output_redacts_tokens_and_fingerprints() {
+        let fingerprint = "a".repeat(64);
+        let token = "b".repeat(64);
+        let addr = DaemonAddr {
+            host: "192.168.0.101".into(),
+            port: 42731,
+            token: token.clone(),
+            tls_fingerprint: Some(fingerprint.clone()),
+        };
+        let pairing = Pairing {
+            host: "192.168.0.101".into(),
+            port: 42731,
+            fingerprint: fingerprint.clone(),
+            token: token.clone(),
+        };
+        let binding = RemoteBinding::from_pairing("mac".into(), &pairing);
+        let credentials = DaemonCredentials {
+            enabled: true,
+            port: 42731,
+            token: token.clone(),
+            cert_der_hex: "cert-secret".to_string(),
+            key_der_hex: "key-secret".to_string(),
+        };
+        let hello = crate::handshake::HandshakeRequest {
+            version: 1,
+            capabilities: vec![],
+            token: token.clone(),
+        };
+        let target = crate::data::DataTarget::Remote {
+            name: "mac".to_string(),
+            fingerprint: fingerprint.clone(),
+        };
+        for text in [
+            format!("{addr:?}"),
+            format!("{pairing:?}"),
+            format!("{binding:?}"),
+            format!("{credentials:?}"),
+            format!("{hello:?}"),
+            format!("{target:?}"),
+        ] {
+            assert!(text.contains("<redacted>"), "expected placeholder: {text}");
+            assert!(!text.contains(&token), "token leaked: {text}");
+            assert!(!text.contains(&fingerprint), "fingerprint leaked: {text}");
+            assert!(!text.contains("cert-secret"), "certificate leaked: {text}");
+            assert!(!text.contains("key-secret"), "private key leaked: {text}");
+        }
+    }
+
+    #[test]
     fn config_roundtrip_and_active_selection() {
         let dir = std::env::temp_dir().join(format!("crossh-remote-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -988,6 +1115,7 @@ mod tests {
         let mut cfg = RemoteConfig::default();
         assert_eq!(cfg.active_addr(), None);
         cfg.add(RemoteBinding::from_pairing("mac".into(), &pairing));
+        assert_eq!(cfg.find("mac"), Some(cfg.remotes.first().unwrap()));
         cfg.active = Some("mac".into());
         assert_eq!(cfg.active_addr(), Some(pairing.addr()));
         save_config_in(&dir, &cfg).unwrap();

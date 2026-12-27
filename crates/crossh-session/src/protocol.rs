@@ -65,6 +65,14 @@ pub enum MessageKind {
     ProgramRecordsGet = 23,
     /// Inbox 全量应答（JSON `ProgramRecords`）。
     ProgramRecords = 24,
+    /// Git 数据请求（JSON `GitRequest`；仅在双方协商 `git-v1` 后发送）。
+    GitRequest = 25,
+    /// Git 应答分片（JSON `DataReplyChunk`）。
+    GitReply = 26,
+    /// 笔记数据请求（JSON `NoteRequest`；仅在双方协商 `note-v1` 后发送）。
+    NoteRequest = 27,
+    /// 笔记应答分片（JSON `DataReplyChunk`）。
+    NoteReply = 28,
     /// 未知帧占位：解码把一切未识别 kind 折到这里，读帧循环跳过。
     /// 永不编码（`as u8 = 255` 仅占位）；旧端靠它容错新帧。
     Unknown = 255,
@@ -97,6 +105,10 @@ impl MessageKind {
             22 => Some(Self::Size),
             23 => Some(Self::ProgramRecordsGet),
             24 => Some(Self::ProgramRecords),
+            25 => Some(Self::GitRequest),
+            26 => Some(Self::GitReply),
+            27 => Some(Self::NoteRequest),
+            28 => Some(Self::NoteReply),
             255 => Some(Self::Unknown),
             _ => None,
         }

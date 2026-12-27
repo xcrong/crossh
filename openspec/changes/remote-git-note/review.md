@@ -149,3 +149,47 @@
 
 - 三路评审均给出「带条件通过」建议，无 P0 阻塞项；核心方向（结构化 RPC + 能力协商 + 本地/远端 backend 隔离 + 笔记 daemon 权威源）成立。
 - 评审期间未修改任何项目代码或规划产物；`openspec validate remote-git-note --strict` 当前通过，但系统性地解决上述条件后应再次运行。
+
+## 实现阶段独立复核与关闭（2026-12-27）
+
+实现完成后进行三路独立只读复核（安全/协议、规格覆盖、架构+协议）；复核发现的问题已全部关闭，最终结论维持**通过**。以下为逐项修复与验证证据：
+
+### 安全与协议类
+
+- 凭据脱敏从仅 `user:pass@` 扩展为折叠 scheme URL 的 userinfo（含 token-only）与 query/fragment，并在本地/远端 Git `CommandFailed` 出口复用：`crates/crossh-core/src/git/command.rs:175`（测试 `redacts_credentials_but_keeps_other_text`、`redacts_query_tokens_and_userinfo_without_colon`）。
+- `op_id` 幂等缓存按操作类型隔离（Create/Update 键不互串）、限制 256 条 / 16 MiB 并 LRU 淘汰：`crates/crossh-session/src/serve_data.rs:44,94`（测试 `note_op_id_cache_scopes_kind_and_rejects_invalid_ids`、`op_cache_bounds_entry_count_and_total_bytes`）；同步对齐 `specs/remote-note/spec.md:55,70-74`、`design.md:37,76` 与 `tasks.md:35`，明确淘汰或重启后不保证去重。
+- 远端 Git/Note 请求的嵌套仓库相对路径在客户端与 daemon 均校验（Diff 的 `FileChange`、ShowCommitFile、Stage/Discard/Hunk/ResolveConflict 等）：`crates/crossh-session/src/data_protocol.rs:260`、`crates/crossh-session/src/data/git.rs:103`（集成测试覆盖伪造 `/etc/passwd` 与 `.git` Discard 返回 `bad_request`）。
+- 含凭据/握手结构的 `Debug` 手写脱敏（`DaemonCredentials`/`PinnedCertVerifier`/`HandshakeRequest`/`DataTarget`）：测试 `debug_output_redacts_tokens_and_fingerprints` 扩展覆盖。
+- `NoteBackend::create/update` 在封帧前按 `MAX_CONTENT_BYTES` 预检并返回 `content_too_large`，避免超长正文撑爆 `MAX_FRAME` 断开共享连接：`crates/crossh-session/src/data/note.rs:152,167`（真实 daemon 集成测试断言错误码且后续请求复用连接继续成功）。
+- `serve.rs` 帧处理统一收口为 `let result: io::Result<()>`，任一写回执/处理错误先 `state.disconnect(&runtime.commands)` 再返回，不跳过解绑与 forwarder 清理：`crates/crossh-session/src/serve.rs:577-639`。
+
+### 规格覆盖复核条件（C1–C4）
+
+- **C1 笔记失败重试状态**：`WriteKind` 携带目标 id/置顶意图，`ListErrorRetry` 覆盖 `Delete/Restore/Pin`；恢复失败保留 `pending_restore_id`（仅 `not_found` 清除并显示真实撤销失败文案），置顶失败显示置顶专属错误并重试相同 `set_pinned` 意图，删除失败重试同一删除；系统标题栏关闭接入 `window.on_window_should_close` 并走 `prepare_close/should_close_window` 保存脏草稿：`crates/crossh-note-view/src/window/actions.rs:23,94,945,1226`、`window.rs:1319`（测试 `note_remote_restore_failure_keeps_undo_and_retry_restores`、`note_remote_pin_failure_shows_pin_error_and_retry_pins`、`note_remote_delete_failure_keeps_state_and_undo_restores`、`note_remote_system_close_guard_saves_dirty_draft`）。
+- **C2 `op_id` 契约一致**：已按上节同步 spec/design/tasks；实现与测试明确 LRU 上限与淘汰语义。
+- **C3 验收测试补齐**：
+  - 1.1 Git 结果类型 serde 往返：`crates/crossh-session/src/data_protocol.rs:351` `git_result_types_roundtrip_json`；真实 daemon 集成补齐 `ShowCommitFile`、非空 stash/remote 往返。
+  - 1.2 分片部分缓冲超时后清理并重连：`crates/crossh-session/src/data/client.rs:847` `partial_chunk_buffer_is_discarded_after_timeout_before_reconnect`。
+  - 2.2 Worktrees 窗口级测试：`git_window_open_worktree_remote_success_switches_without_reentrant_panic`、`git_window_open_missing_remote_worktree_errors_and_refreshes_list`、`git_window_open_worktree_rpc_error_is_not_reported_as_missing`、`git_window_open_missing_local_worktree_stays_on_error`。
+  - 2.3 能力接线：`WorkspaceConnection::connect_to` 保存协商能力（`crates/crossh-session/src/client.rs:1234` `connect_to_retains_negotiated_capabilities`）；`WorkspaceSlot::apply_capabilities/git_backend`（`src/features/workspace/shell/workspaces.rs:102,108`，测试 `remote_git_backend_requires_negotiated_git_capability`）；`PaletteAvailability::for_slot` 直接读取真实槽位（`src/features/workspace/command_palette.rs:91`，测试 `palette_availability_uses_real_slot_capabilities`），无能力远端返回 None 且不构造/调用本机 Git。
+  - 4.1 查看器未知/缺少绑定错误：`resolve_binding`（`crates/crossh-session/src/remote.rs:273`）接入两查看器二进制，`crossh-git`/`crossh-note` 各自单元测试未知绑定与已配置身份。
+  - 5.1 集成覆盖：真实 daemon 测试安装日志捕获器并断言日志不含 token/笔记正文；两独立 `DataClient` 并发更新与更新/删除竞争；第二个同名不同指纹 daemon 与同一远端路径隔离；本机与远端同仓库路径隔离。见 `crates/crossh-session/tests/remote_data.rs`。
+- **C4 行为对齐**：`open_worktree` 区分 `Ok(true)`/`Ok(false)`/`Err`，连接错误显示 `git.worktrees_check_failed` 而非路径不存在且不刷新列表；Git Viewer 读失败通过 `list_state_body_preserving_stale`（`crates/crossh-ui-component/src/list_state.rs:28`）在错误提示下继续渲染最后一次成功行（测试 `error_with_stale_rows_keeps_rows_rendered`）；系统标题栏关闭已按上文接入。
+
+### 架构与协议复核
+
+- **P0 Git Viewer 打开 worktree 重入崩溃**：`open_worktree`（`crates/crossh-git-view/src/window.rs:823`）在实体 `update` 租借结束后经 `AsyncApp::update` 调用 `open_git_window_with_backend`，不再在 `weak.update` 内重入读取同一实体；新增远端成功窗口测试覆盖实际切换路径且不 panic。
+- **P1 同路径切走再切回旧代际污染**：`switch_target`（`crates/crossh-git-view/src/session.rs:240`）跨会话单调推进主/子状态代际计数（`carry_generations_from`）；`apply_scan/apply_diff` 先校验代际再触碰 `refresh`/`diff_in_flight`；测试 `switch_away_and_back_to_same_path_rejects_old_inflight_responses` 覆盖扫描、diff、operation 与五类子列表旧回执。
+- **P2 worktree 存在性一致**：新增 `crossh_core::git_worktree::is_worktree_directory`（`git_worktree.rs:128`）统一覆盖普通 `.git` 目录、linked `.git` 文件、裸仓库（`HEAD`+`objects`+`refs`），拒绝普通目录；本地 `GitBackend` 与 daemon `serve_data` 共用；core 单测与真实 daemon 集成同时覆盖普通目录、裸仓库与本地/远端一致性。
+- **P2 Unix 冒号文件名**：`validate_repo_relative_path`（`crates/crossh-core/src/git/types.rs:60`）仅在 Windows 或 `C:/`、`C:\` 形态拒绝盘符，Unix 上 `a:note.txt` 合法；测试 `colon_filenames_are_valid_on_unix`。
+- **P2 列表失败隐藏旧数据**：见上文 `list_state_body_preserving_stale` 与组件渲染测试。
+
+### 实现阶段验证结果（当前树）
+
+- `cargo fmt --all -- --check` → 通过。
+- `scripts/check-architecture.sh` → `architecture checks passed`。
+- `openspec validate remote-git-note --strict` → `Change 'remote-git-note' is valid`。
+- `cargo clippy -p crossh-core -p crossh-session -p crossh-git-view -p crossh-note-view -p crossh-ui-component --all-targets -- -D warnings --force-warn clippy::too_many_lines` 与 `cargo clippy -p crossh --all-targets -- ...`：无错误；仅有既往/测试函数长度 `too_many_lines` force-warning（`serve.rs::handle_conn` 101 行等）。
+- 定向测试（全部通过，未跑 `cargo test --workspace` 全量）：`crossh-core --lib` 206、`crossh-session --lib` 153、`crossh-session --test remote_data` 1、`crossh-git-view --lib` 43、`crossh-note-view --lib` 74、`crossh-ui-component --lib` 15、`--bin crossh` 105、`--bin crossh-git` 2、`--bin crossh-note` 2。
+- 本地为 Linux x86_64，仅执行上述本地检查；macOS arm64 门禁与 Windows/Linux CI 专项行为按 `AGENTS.md` 交由 `.github/workflows/ci.yml` 的 `macos-quality`、`windows-check`、`linux-check` 作业覆盖（Windows/Linux `cargo test -p crossh-session` 会运行新增 `remote_data` 集成测试）。
+- 实现阶段复核条件（SpecCoverage C1–C4、ArchProtocol 必须修复项）已全部关闭；最终 verdict：**通过**。

@@ -14,6 +14,7 @@ pub mod types;
 use self::diff::parse_diff;
 #[cfg(test)]
 use self::numstat::numstat_map;
+pub use command::redact_credentials;
 pub use diff::diff;
 pub use ops::{
     GitSyncOperation, commit, discard_worktree, pull, push, run_git_sync_blocking, stage,
@@ -22,7 +23,7 @@ pub use ops::{
 pub use scan::scan_changes;
 pub use types::{
     ChangeScan, ChangeStatus, DiffLine, DiffLineKind, FileChange, FileDiff, GitError,
-    MAX_DIFF_BYTES, MAX_DIFF_LINES,
+    MAX_DIFF_BYTES, MAX_DIFF_LINES, validate_file_change_paths, validate_repo_relative_path,
 };
 
 #[cfg(test)]
@@ -41,6 +42,42 @@ mod tests {
         assert_eq!(map.get(b"new name".as_slice()), Some(&(0, 0)));
         assert_eq!(map.get(b"b.bin".as_slice()), Some(&(0, 0)));
         assert_eq!(map.get(b"mvsim.txt".as_slice()), None);
+    }
+
+    #[test]
+    fn diff_rejects_escape_paths_and_external_symlinks() {
+        let entry = |path: &str| FileChange {
+            path: path.to_string(),
+            orig_path: None,
+            status: ChangeStatus::Untracked,
+            staged: false,
+            insertions: 1,
+            deletions: 0,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [
+            "/etc/passwd",
+            "../outside",
+            ".git/config",
+            "a/../b",
+            "C:\\Windows\\win.ini",
+        ] {
+            assert!(
+                diff(dir.path(), &entry(bad), false).is_err(),
+                "diff 必须拒绝越界路径: {bad}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("secret.txt");
+            std::fs::write(&secret, "top secret\n").unwrap();
+            std::os::unix::fs::symlink(&secret, dir.path().join("link")).unwrap();
+            assert!(
+                diff(dir.path(), &entry("link"), false).is_err(),
+                "符号链接不得把 untracked diff 带出仓库"
+            );
+        }
     }
 
     #[test]

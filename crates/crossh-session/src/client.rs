@@ -151,13 +151,15 @@ fn spawn_detached() -> io::Result<()> {
 }
 
 /// 客户端声明的能力（与 daemon 的交集才是生效能力）。
-fn client_capabilities() -> Vec<String> {
+pub(crate) fn client_capabilities() -> Vec<String> {
     [
         capabilities::WORKSPACE_V1,
         capabilities::REPLAY_MARK,
         capabilities::OBSERVER_LOCAL_LAYOUT,
         capabilities::READONLY_BADGE,
         capabilities::REATTACH_NUDGE_V1,
+        capabilities::GIT_V1,
+        capabilities::NOTE_V1,
     ]
     .into_iter()
     .map(str::to_string)
@@ -840,6 +842,8 @@ pub struct WorkspaceConnection {
     snapshots: watch::Receiver<Arc<WorkspaceSnapshot>>,
     next_id: AtomicU64,
     reader_task: tokio::task::JoinHandle<()>,
+    /// 握手协商出的生效能力交集；远端 Git / 笔记入口按它门控。
+    capabilities: Vec<String>,
 }
 
 impl Drop for WorkspaceConnection {
@@ -869,6 +873,8 @@ impl WorkspaceConnection {
         if kind != MessageKind::Welcome {
             return Err(client_error(&payload));
         }
+        let welcome: HandshakeOk = serde_json::from_slice(&payload)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad welcome"))?;
         send_frame(&mut writer, MessageKind::WorkspaceAttach, &[]).await?;
         let initial: WorkspaceSnapshot = loop {
             let (kind, payload) = read_timeout(&mut reader).await?;
@@ -939,7 +945,17 @@ impl WorkspaceConnection {
             snapshots,
             next_id: AtomicU64::new(1),
             reader_task,
+            capabilities: welcome.capabilities,
         })
+    }
+
+    /// 握手协商出的能力交集（未知能力不会出现在这里）。
+    pub fn capabilities(&self) -> &[String] {
+        &self.capabilities
+    }
+
+    pub fn supports(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|cap| cap == capability)
     }
 
     pub fn snapshots(&self) -> watch::Receiver<Arc<WorkspaceSnapshot>> {
@@ -1212,6 +1228,53 @@ mod tests {
     fn client_declares_reattach_nudge_and_detects_agreement() {
         // 能力声明：新 GUI 必带 `reattach-nudge-v1`。
         assert!(client_capabilities().contains(&capabilities::REATTACH_NUDGE_V1.to_string()));
+    }
+
+    #[tokio::test]
+    async fn connect_to_retains_negotiated_capabilities() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let expected = vec![
+            capabilities::GIT_V1.to_string(),
+            capabilities::NOTE_V1.to_string(),
+        ];
+        let server_caps = expected.clone();
+        let server = tokio::spawn(async move {
+            let (conn, _) = listener.accept().await.unwrap();
+            let (mut r, mut w) = conn.into_split();
+            let (kind, _) = read_frame(&mut r).await.unwrap();
+            assert_eq!(kind, MessageKind::Hello);
+            let ok = HandshakeOk {
+                version: PROTOCOL_VERSION,
+                capabilities: server_caps,
+                client_id: 1,
+            };
+            send_frame(&mut w, MessageKind::Welcome, &json(&ok))
+                .await
+                .unwrap();
+            let (kind, _) = read_frame(&mut r).await.unwrap();
+            assert_eq!(kind, MessageKind::WorkspaceAttach);
+            let snapshot = WorkspaceSnapshot {
+                revision: 0,
+                active_project: None,
+                projects: vec![],
+                storage_error: None,
+                attached_clients: 1,
+            };
+            send_frame(&mut w, MessageKind::WorkspaceSnapshot, &json(&snapshot))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let conn = WorkspaceConnection::connect_to(DaemonAddr::local(port, "tok"))
+            .await
+            .unwrap();
+        assert_eq!(conn.capabilities(), expected.as_slice());
+        assert!(conn.supports(capabilities::GIT_V1));
+        assert!(conn.supports(capabilities::NOTE_V1));
+        assert!(!conn.supports("unknown-v1"));
+        drop(conn);
+        server.await.unwrap();
     }
 
     #[tokio::test]

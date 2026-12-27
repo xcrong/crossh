@@ -29,9 +29,7 @@ use crate::features::workspace::view::{
 use crossh_core::editor_launcher;
 /// 工作区侧栏/状态栏复用 core 的同步操作类型（唯一定义见 `crossh_core::git`），
 /// `view.rs` 经本模块路径引用，保持调用点不动。
-pub(crate) use crossh_core::git::{GitSyncOperation, run_git_sync_blocking};
-use crossh_core::git_remote::fetch_all_remotes;
-use crossh_core::git_status::inspect;
+pub(crate) use crossh_core::git::GitSyncOperation;
 use crossh_core::i18n::{self, LanguagePreference};
 use crossh_core::system_stats::{SystemMonitorState, SystemSampler};
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
@@ -44,7 +42,7 @@ use crossh_ui::theme;
 use crossh_ui_component::context_menu::{ContextMenuState, MenuEntry, render_context_menu};
 use crossh_ui_component::{TextPointerEvent, TextPointerPhase};
 
-use super::git_cache::GitStatusCache;
+use super::git_cache::{GitStatusCache, GitStatusKey};
 use super::local_paths::{current_local_cwd, normalize_local_cwd};
 
 mod compose;
@@ -798,29 +796,44 @@ impl AppShell {
             Some(cx.observe_global::<GitStatusCache>(|this, cx| this.apply_git_cache(cx)));
     }
 
-    /// 把共享缓存落到本窗同 cwd 的所有 pane；无变化不 `notify`。
+    /// 把共享缓存落到本窗同目标同路径的所有 pane；无变化不 `notify`。
+    /// 查询失败保留最近一次成功状态并显示错误。
     fn apply_git_cache(&mut self, cx: &mut Context<Self>) {
-        if self.remote_mode {
-            return;
-        }
+        let target = self.active_slot_target();
         let mut changed = false;
         for pane_id in self.workspace.live_panes() {
             let Some(cwd) = self.pane_cwd(pane_id) else {
                 continue;
             };
-            let key = GitStatusCache::canonical_key(&cwd);
+            let path = cwd.to_string_lossy();
+            let key = GitStatusCache::key(&target, &path);
             let Some(cached) = GitStatusCache::cached(cx, &key) else {
                 continue;
             };
-            if self.workspace.git_status.get(&pane_id) != cached.as_ref() {
-                match cached {
+            let status_changed = self.workspace.git_status.get(&pane_id) != cached.status.as_ref();
+            let error_changed =
+                self.workspace.git_status_error.get(&pane_id) != cached.error.as_ref();
+            if status_changed {
+                match cached.status.as_ref() {
                     Some(status) => {
-                        self.workspace.git_status.insert(pane_id, status);
+                        self.workspace.git_status.insert(pane_id, status.clone());
                     }
                     None => {
                         self.workspace.git_status.remove(&pane_id);
                     }
                 }
+            }
+            if error_changed {
+                match cached.error {
+                    Some(error) => {
+                        self.workspace.git_status_error.insert(pane_id, error);
+                    }
+                    None => {
+                        self.workspace.git_status_error.remove(&pane_id);
+                    }
+                }
+            }
+            if status_changed || error_changed {
                 self.reconcile_git_sync_error(pane_id);
                 changed = true;
             }
@@ -830,47 +843,25 @@ impl AppShell {
         }
     }
 
-    /// 同 cwd 的本窗 pane 共用一次结果：fork 完成后直接扇出，不各自再 fork。
-    fn apply_status_to_same_cwd(
-        &mut self,
-        key: &Path,
-        status: Option<&crossh_core::git_status::GitStatus>,
-    ) -> bool {
-        let mut changed = false;
-        for pane_id in self.workspace.live_panes() {
-            let Some(cwd) = self.pane_cwd(pane_id) else {
-                continue;
-            };
-            if GitStatusCache::canonical_key(&cwd) != key {
-                continue;
-            }
-            if self.workspace.git_status.get(&pane_id) != status {
-                match status {
-                    Some(status) => {
-                        self.workspace.git_status.insert(pane_id, status.clone());
-                    }
-                    None => {
-                        self.workspace.git_status.remove(&pane_id);
-                    }
-                }
-                self.reconcile_git_sync_error(pane_id);
-                changed = true;
-            }
-        }
-        changed
-    }
-
     fn refresh_git_status(&mut self, pane_id: PaneId, clear_stale: bool, cx: &mut Context<Self>) {
-        if self.remote_mode {
+        if !self.active_slot_supports_git() {
             return;
         }
         let Some(cwd) = self.pane_cwd(pane_id) else {
             return;
         };
-        let key = GitStatusCache::canonical_key(&cwd);
+        let target = self.active_slot_target();
+        let path = cwd.to_string_lossy().into_owned();
+        let key: GitStatusKey = GitStatusCache::key(&target, &path);
+        let active = self.active_workspace;
+        let Some(backend) = self.slot_git_backend(active) else {
+            return;
+        };
         // `CwdChanged` 只清本 pane 旧值，不碰共享缓存（其余同仓 pane 仍有效）。
-        let status_cleared = clear_stale && self.workspace.git_status.remove(&pane_id).is_some();
-        // 同 cwd 已有在途请求（本窗另一 pane 或别的窗口）：等广播，不再 fork。
+        let status_cleared = clear_stale
+            && (self.workspace.git_status.remove(&pane_id).is_some()
+                || self.workspace.git_status_error.remove(&pane_id).is_some());
+        // 同目标同路径已有在途请求（本窗另一 pane 或别的窗口）：等广播，不再查询。
         if GitStatusCache::is_in_flight(cx, &key) {
             if status_cleared {
                 cx.notify();
@@ -896,30 +887,31 @@ impl AppShell {
         }
 
         let workspace_key = self.active_workspace_key();
+        let cwd_for_log = cwd.clone();
         cx.spawn(async move |weak, cx| {
             let started = std::time::Instant::now();
-            let cwd_for_log = cwd.clone();
-            let status = cx
+            let path_for_log = cwd_for_log.clone();
+            let result = cx
                 .background_executor()
-                .spawn(async move { inspect(&cwd) })
+                .spawn(async move { backend.status(&path) })
                 .await;
             let elapsed = started.elapsed();
             if elapsed > Duration::from_secs(1) {
                 log::warn!(
                     "git status inspection for {} took {}ms",
-                    cwd_for_log.display(),
+                    path_for_log.display(),
                     elapsed.as_millis()
                 );
             }
             let _ = weak.update(cx, |this, cx| {
                 // 全局缓存必须无条件完成，切走工作区时也不能遗留 in-flight。
-                GitStatusCache::complete(cx, &key, status.clone());
+                GitStatusCache::complete(cx, &key, result);
                 if this.active_workspace_key() != workspace_key {
                     return;
                 }
                 let cwd_unchanged =
                     this.pane_cwd(pane_id).as_deref() == Some(cwd_for_log.as_path());
-                let status_changed = this.apply_status_to_same_cwd(&key, status.as_ref());
+                this.apply_git_cache(cx);
                 let refresh_again = this
                     .workspace
                     .git_refresh
@@ -929,9 +921,7 @@ impl AppShell {
                 if refresh_again {
                     this.refresh_git_status(pane_id, !cwd_unchanged, cx);
                 }
-                if status_changed {
-                    cx.notify();
-                }
+                cx.notify();
             });
         })
         .detach();
@@ -943,10 +933,15 @@ impl AppShell {
         operation: GitSyncOperation,
         cx: &mut Context<Self>,
     ) {
-        if self.remote_mode {
+        if !self.active_slot_supports_git() {
             return;
         }
         let Some(cwd) = self.pane_cwd(pane_id) else {
+            return;
+        };
+        let path = cwd.to_string_lossy().into_owned();
+        let active = self.active_workspace;
+        let Some(backend) = self.slot_git_backend(active) else {
             return;
         };
         if self
@@ -970,7 +965,7 @@ impl AppShell {
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { run_git_sync_blocking(&cwd, operation) })
+                .spawn(async move { backend.execute_sync(&path, operation) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.active_workspace_key() != workspace_key {
@@ -1035,6 +1030,17 @@ impl AppShell {
     }
 
     fn fetch_then_refresh_git_status(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        if !self.active_slot_supports_git() {
+            return;
+        }
+        let Some(cwd) = self.pane_cwd(pane_id) else {
+            return;
+        };
+        let path = cwd.to_string_lossy().into_owned();
+        let active = self.active_workspace;
+        let Some(backend) = self.slot_git_backend(active) else {
+            return;
+        };
         if self
             .git_sync
             .get(&pane_id)
@@ -1047,15 +1053,12 @@ impl AppShell {
             self.refresh_git_status(pane_id, false, cx);
             return;
         }
-        let Some(cwd) = self.pane_cwd(pane_id) else {
-            return;
-        };
-        // ponytail: 按 distinct cwd 调度（见 refresh_all_panes），同仓一次 fetch 即可。
+        // ponytail: 按 distinct (target, path) 调度（见 refresh_all_panes），同仓一次 fetch 即可。
         let workspace_key = self.active_workspace_key();
         cx.spawn(async move |weak, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { fetch_all_remotes(&cwd) })
+                .spawn(async move { backend.fetch_all_remotes(&path) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.active_workspace_key() != workspace_key {
@@ -1074,16 +1077,18 @@ impl AppShell {
     /// 轮询本窗所有存活 pane：按 canonical cwd 去重，同仓多分屏只刷一次；
     /// 跨窗口靠共享缓存的在途合并收敛（tick 相位差可接受）。
     fn refresh_all_panes(&mut self, fetch: bool, cx: &mut Context<Self>) {
-        if self.remote_mode {
+        if !self.active_slot_supports_git() {
             return;
         }
+        let target = self.active_slot_target();
         let mut seen = BTreeSet::new();
         let mut targets = Vec::new();
         for pane_id in self.workspace.live_panes() {
             let Some(cwd) = self.pane_cwd(pane_id) else {
                 continue;
             };
-            if seen.insert(GitStatusCache::canonical_key(&cwd)) {
+            let path = cwd.to_string_lossy().into_owned();
+            if seen.insert(GitStatusCache::key(&target, &path)) {
                 targets.push(pane_id);
             }
         }

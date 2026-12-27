@@ -5,13 +5,16 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::git::GitError;
 use crate::git::command::{field, git_output_limited, run_git_output};
 use crate::git::diff::parse_diff;
 use crate::git::numstat::parse_numstat_vec;
+use crate::git::types::validate_repo_relative_path;
 use crate::git::{FileDiff, MAX_DIFF_BYTES};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitSummary {
     pub id: String,
     pub short_id: String,
@@ -21,7 +24,7 @@ pub struct CommitSummary {
     pub parents: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryRefKind {
     LocalBranch,
     RemoteBranch,
@@ -29,7 +32,7 @@ pub enum HistoryRefKind {
     Head,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryRef {
     pub name: String,
     pub target: String,
@@ -37,13 +40,13 @@ pub struct HistoryRef {
     pub current: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistorySnapshot {
     pub entries: Vec<CommitSummary>,
     pub refs: Vec<HistoryRef>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitFileChange {
     pub path: String,
     pub old_path: Option<String>,
@@ -52,7 +55,7 @@ pub struct CommitFileChange {
     pub binary: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitDetail {
     pub summary: CommitSummary,
     pub body: String,
@@ -142,8 +145,11 @@ pub fn show_commit_file(
     old_path: Option<&str>,
 ) -> Result<Option<FileDiff>, GitError> {
     validate_revision(id)?;
-    if path.is_empty() || old_path.is_some_and(str::is_empty) {
-        return Err(GitError::CommandFailed("文件路径无效".to_string()));
+    validate_repo_relative_path(path)
+        .map_err(|reason| GitError::CommandFailed(reason.to_string()))?;
+    if let Some(old) = old_path {
+        validate_repo_relative_path(old)
+            .map_err(|reason| GitError::CommandFailed(reason.to_string()))?;
     }
     // 重命名需同时给源与目标路径，和工作区 `diff_args` 一致。
     let mut paths = Vec::with_capacity(2);

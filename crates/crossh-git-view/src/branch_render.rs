@@ -13,7 +13,7 @@ use crossh_core::i18n;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Badge, BadgeTone, Button, ButtonSize, ButtonVariant, ListStatus, PaneToolbar, list_pane,
-    list_state_body, pane_operation_error, selectable_row,
+    list_state_body_preserving_stale, pane_operation_error, selectable_row,
 };
 
 use super::branch::BranchListState;
@@ -45,7 +45,8 @@ impl GitWindow {
             }
             BranchListState::Ready => ListStatus::Ready,
         };
-        let body = list_state_body(list_state, || {
+        let has_stale_rows = !self.session.branch.entries.is_empty();
+        let body = list_state_body_preserving_stale(list_state, has_stale_rows, || {
             let entries = self.session.branch.entries.clone();
             let count = entries.len();
             uniform_list(

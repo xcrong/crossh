@@ -11,7 +11,8 @@ use crossh_core::i18n;
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Banner, BannerTone, Button, ButtonSize, ButtonVariant, ListStatus, PaneToolbar, TextInput,
-    labeled_field, list_pane, list_state_body, pane_operation_error, selectable_row,
+    labeled_field, list_pane, list_state_body_preserving_stale, pane_operation_error,
+    selectable_row,
 };
 
 use super::branch_render::COPY_FEEDBACK_DURATION;
@@ -41,7 +42,8 @@ impl GitWindow {
             }
             RemoteListState::Ready => ListStatus::Ready,
         };
-        let body = list_state_body(list_state, || {
+        let has_stale_rows = !self.session.remote.entries.is_empty();
+        let body = list_state_body_preserving_stale(list_state, has_stale_rows, || {
             let entries = self.session.remote.entries.clone();
             let count = entries.len();
             uniform_list(

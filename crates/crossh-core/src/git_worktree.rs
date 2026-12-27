@@ -5,10 +5,12 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::git::GitError;
 use crate::git::command::run_git_output;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeSummary {
     pub path: String,
     pub head: String,
@@ -119,10 +121,23 @@ impl WorktreeBlock {
     }
 }
 
+/// 判断路径是否为可打开的 Git 工作树/仓库目录。
+///
+/// 普通与 linked worktree 根目录都有 `.git`(目录或文件);裸仓库没有 `.git`,
+/// 但具备 `HEAD`、`objects/`、`refs/`。普通非 Git 目录返回 false。
+pub fn is_worktree_directory(path: &Path) -> bool {
+    if !path.is_dir() {
+        return false;
+    }
+    path.join(".git").exists()
+        || (path.join("HEAD").is_file()
+            && path.join("objects").is_dir()
+            && path.join("refs").is_dir())
+}
+
 /// Returns true when the target worktree has uncommitted changes.
 pub fn is_worktree_dirty(worktree: &Path) -> Result<bool, GitError> {
-    let output = run_git_output(worktree, &["status".to_string(), "--porcelain".to_string()])
-        .map_err(sanitize_error)?;
+    let output = run_git_output(worktree, &["status".to_string(), "--porcelain".to_string()])?;
     Ok(!output
         .iter()
         .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')))
@@ -153,9 +168,7 @@ pub fn add_worktree(cwd: &Path, path: &str, branch: Option<&str>) -> Result<(), 
             args.push(path);
         }
     }
-    run_git_output(cwd, &args)
-        .map(|_| ())
-        .map_err(sanitize_error)
+    run_git_output(cwd, &args).map(|_| ())
 }
 
 /// Removes a linked worktree.
@@ -183,9 +196,7 @@ pub fn remove_worktree(cwd: &Path, path: &str, force: bool) -> Result<(), GitErr
     }
     args.push("--".to_string());
     args.push(path);
-    run_git_output(cwd, &args)
-        .map(|_| ())
-        .map_err(sanitize_error)
+    run_git_output(cwd, &args).map(|_| ())
 }
 
 /// Locks a linked worktree, optionally with a reason.
@@ -204,9 +215,7 @@ pub fn lock_worktree(cwd: &Path, path: &str, reason: Option<&str>) -> Result<(),
     }
     args.push("--".to_string());
     args.push(path);
-    run_git_output(cwd, &args)
-        .map(|_| ())
-        .map_err(sanitize_error)
+    run_git_output(cwd, &args).map(|_| ())
 }
 
 /// Unlocks a linked worktree.
@@ -222,14 +231,11 @@ pub fn unlock_worktree(cwd: &Path, path: &str) -> Result<(), GitError> {
         ],
     )
     .map(|_| ())
-    .map_err(sanitize_error)
 }
 
 /// Prunes stale worktree metadata. Locked entries are kept by Git.
 pub fn prune_worktrees(cwd: &Path) -> Result<(), GitError> {
-    run_git_output(cwd, &["worktree".to_string(), "prune".to_string()])
-        .map(|_| ())
-        .map_err(sanitize_error)
+    run_git_output(cwd, &["worktree".to_string(), "prune".to_string()]).map(|_| ())
 }
 
 fn validate_worktree_path(path: &str) -> Result<String, GitError> {
@@ -275,13 +281,6 @@ fn branch_exists(cwd: &Path, name: &str) -> bool {
     .is_ok()
 }
 
-fn sanitize_error(error: GitError) -> GitError {
-    match error {
-        GitError::CommandFailed(message) => GitError::CommandFailed(redact_credentials(&message)),
-        other => other,
-    }
-}
-
 /// macOS 上 `/var` 是到 `/private/var` 的符号链接：`tempdir` 给出前者，
 /// `git worktree list` 给出后者。先直接比，失败再比 canonicalize。
 fn paths_equal(first: &str, second: &str) -> bool {
@@ -292,26 +291,6 @@ fn paths_equal(first: &str, second: &str) -> bool {
         return false;
     };
     a == b
-}
-
-/// ponytail: 凭据脱敏下限——只遮 `://user:pass@` 中间段，其余原文透出。
-fn redact_credentials(message: &str) -> String {
-    let mut result = message.to_string();
-    let mut search_from = 0;
-    while let Some(scheme) = result[search_from..].find("://") {
-        let user_start = search_from + scheme + 3;
-        let Some(at) = result[user_start..].find('@') else {
-            break;
-        };
-        let at = user_start + at;
-        if result[user_start..at].contains(':') {
-            result.replace_range(user_start..at, "***");
-            search_from = user_start + 3;
-        } else {
-            search_from = at + 1;
-        }
-    }
-    result
 }
 
 #[cfg(test)]
@@ -359,11 +338,25 @@ mod tests {
     }
 
     #[test]
-    fn redacts_credentials_but_keeps_other_text() {
-        let message = "fatal: unable to access 'http://user:s3cret@host/repo.git/': error";
-        let redacted = redact_credentials(message);
-        assert!(!redacted.contains("s3cret"));
-        assert!(redacted.contains("http://***@host"));
+    fn worktree_directory_accepts_normal_linked_and_bare_repo_but_not_plain_dir() {
+        let normal = tempfile::tempdir().unwrap();
+        std::fs::create_dir(normal.path().join(".git")).unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        std::fs::write(
+            linked.path().join(".git"),
+            "gitdir: /repo/.git/worktrees/x\n",
+        )
+        .unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        std::fs::write(bare.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir(bare.path().join("objects")).unwrap();
+        std::fs::create_dir(bare.path().join("refs")).unwrap();
+        let plain = tempfile::tempdir().unwrap();
+        assert!(is_worktree_directory(normal.path()));
+        assert!(is_worktree_directory(linked.path()));
+        assert!(is_worktree_directory(bare.path()));
+        assert!(!is_worktree_directory(plain.path()));
+        assert!(!is_worktree_directory(&plain.path().join("missing")));
     }
 
     #[test]

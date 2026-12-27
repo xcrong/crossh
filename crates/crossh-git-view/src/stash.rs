@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use crossh_core::git::GitError;
 use crossh_core::git_stash::StashSummary;
 
@@ -27,7 +25,6 @@ pub(super) struct StashState {
 
 pub(super) struct StashListRequest {
     pub(super) generation: u64,
-    pub(super) cwd: PathBuf,
 }
 
 impl Default for StashState {
@@ -42,7 +39,10 @@ impl Default for StashState {
 }
 
 impl StashState {
-    pub(super) fn begin_list(&mut self, cwd: PathBuf, force: bool) -> Option<StashListRequest> {
+    pub(super) fn carry_generations_from(&mut self, previous: &Self) {
+        self.list_generation = previous.list_generation.wrapping_add(1);
+    }
+    pub(super) fn begin_list(&mut self, force: bool) -> Option<StashListRequest> {
         if self.list_state.is_loading() && !force {
             return None;
         }
@@ -50,7 +50,6 @@ impl StashState {
         self.list_state = StashListState::Loading;
         Some(StashListRequest {
             generation: self.list_generation,
-            cwd,
         })
     }
 
@@ -94,7 +93,6 @@ impl StashState {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -112,13 +110,13 @@ mod tests {
         let mut state = StashState::default();
         let first = stash("stash@{0}");
         let second = stash("stash@{1}");
-        let request = state.begin_list(PathBuf::from("/repo"), false).unwrap();
+        let request = state.begin_list(false).unwrap();
         state.apply_list(request, Ok(vec![first.clone(), second.clone()]));
 
         assert_eq!(state.selected.as_deref(), Some(first.selector.as_str()));
         assert!(state.select(second.selector.clone()));
 
-        let request = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let request = state.begin_list(true).unwrap();
         state.apply_list(request, Ok(vec![first, second.clone()]));
 
         assert_eq!(state.selected.as_deref(), Some(second.selector.as_str()));
@@ -127,8 +125,8 @@ mod tests {
     #[test]
     fn stale_list_result_cannot_replace_newer_generation() {
         let mut state = StashState::default();
-        let first = state.begin_list(PathBuf::from("/repo"), false).unwrap();
-        let second = state.begin_list(PathBuf::from("/repo"), true).unwrap();
+        let first = state.begin_list(false).unwrap();
+        let second = state.begin_list(true).unwrap();
 
         assert!(!state.apply_list(first, Ok(vec![stash("stash@{old}")])));
         assert!(state.apply_list(second, Ok(vec![stash("stash@{new}")])));

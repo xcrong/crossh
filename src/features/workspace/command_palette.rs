@@ -12,11 +12,13 @@ use gpui::{
 
 use crossh_core::i18n;
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
+use crossh_session::handshake::capabilities;
 use crossh_shortcuts::global as app_shortcuts;
 use crossh_ui::{icons, motion, theme};
 use crossh_ui_component::{ModalField, SharedTextState};
 
 use super::AppShell;
+use super::shell::workspaces::WorkspaceSlot;
 
 /// 命令分组：查询为空时作为列表小节标题，声明顺序即展示顺序。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +77,28 @@ pub(crate) enum PaletteCommandKind {
     ZoomWindow,
 }
 
+/// 当前槽位允许的命令能力：本机专用命令看 remote_mode，远端 Git/笔记看协商能力。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PaletteAvailability {
+    pub(crate) open_in_editor: bool,
+    pub(crate) open_git_viewer: bool,
+    pub(crate) open_notes: bool,
+    pub(crate) toggle_scratch: bool,
+}
+
+impl PaletteAvailability {
+    /// 从当前槽位的真实协商能力计算命令可用性；本地槽位恒启用本机能力。
+    pub(crate) fn for_slot(remote_mode: bool, slot: Option<&WorkspaceSlot>) -> Self {
+        let supports = |capability: &str| slot.is_some_and(|slot| slot.supports(capability));
+        Self {
+            open_in_editor: !remote_mode,
+            open_git_viewer: supports(capabilities::GIT_V1),
+            open_notes: supports(capabilities::NOTE_V1),
+            toggle_scratch: !remote_mode,
+        }
+    }
+}
+
 /// 面板状态：输入 + 选中 + 焦点 + 输入框/列表各自滚动。
 pub(crate) struct CommandPaletteState {
     pub query: TextEditingState,
@@ -83,19 +107,19 @@ pub(crate) struct CommandPaletteState {
     /// 输入框横向滚动（ModalField）。列表纵向滚动独立，避免两者互相抢位。
     pub scroll: ScrollHandle,
     pub list_scroll: ScrollHandle,
-    /// 远端模式下过滤本机专用工具命令。
-    pub remote_mode: bool,
+    /// 当前槽位允许的命令集合（按 remote_mode / 协商能力计算）。
+    pub availability: PaletteAvailability,
 }
 
 impl CommandPaletteState {
-    pub(crate) fn new(focus: FocusHandle, remote_mode: bool) -> Self {
+    pub(crate) fn new(focus: FocusHandle, availability: PaletteAvailability) -> Self {
         Self {
             query: TextEditingState::new(String::new()),
             focus,
             selected: 0,
             scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
-            remote_mode,
+            availability,
         }
     }
 
@@ -104,15 +128,12 @@ impl CommandPaletteState {
         let query = self.query.value.trim().to_lowercase();
         let all: Vec<PaletteCommand> = palette_commands()
             .into_iter()
-            .filter(|cmd| {
-                !self.remote_mode
-                    || !matches!(
-                        cmd.kind,
-                        PaletteCommandKind::OpenInEditor
-                            | PaletteCommandKind::OpenGitViewer
-                            | PaletteCommandKind::OpenNotes
-                            | PaletteCommandKind::ToggleScratchTerminal
-                    )
+            .filter(|cmd| match cmd.kind {
+                PaletteCommandKind::OpenInEditor => self.availability.open_in_editor,
+                PaletteCommandKind::OpenGitViewer => self.availability.open_git_viewer,
+                PaletteCommandKind::OpenNotes => self.availability.open_notes,
+                PaletteCommandKind::ToggleScratchTerminal => self.availability.toggle_scratch,
+                _ => true,
             })
             .collect();
         if query.is_empty() {
@@ -419,7 +440,11 @@ impl AppShell {
             self.cancel_default_command(cx);
         }
         let focus = cx.focus_handle();
-        let state = CommandPaletteState::new(focus.clone(), self.remote_mode);
+        let availability = PaletteAvailability::for_slot(
+            self.remote_mode,
+            self.workspaces.get(self.active_workspace),
+        );
+        let state = CommandPaletteState::new(focus.clone(), availability);
         self.command_palette = Some(state);
         window.focus(&focus, cx);
         cx.notify();
@@ -487,10 +512,15 @@ impl AppShell {
                 self.open_focused_project_git_viewer();
             }
             PaletteCommandKind::OpenNotes => {
-                if self.remote_mode {
+                if !self.active_slot_supports_note() {
                     return;
                 }
-                if let Err(error) = crossh_core::note_launcher::spawn_note_process() {
+                let binding = self.active_slot_binding_name().map(str::to_string);
+                let result = match binding.as_deref() {
+                    Some(binding) => crossh_core::note_launcher::spawn_note_process_remote(binding),
+                    None => crossh_core::note_launcher::spawn_note_process(),
+                };
+                if let Err(error) = result {
                     log::warn!("spawn note failed: {error}");
                 }
             }
@@ -522,7 +552,7 @@ impl AppShell {
     }
     /// 在聚焦 pane 的 cwd 打开 Git Viewer；无聚焦 pane 时空操作（复用状态栏 Git 按钮逻辑）。
     fn open_focused_project_git_viewer(&mut self) {
-        if self.remote_mode {
+        if !self.active_slot_supports_git() {
             return;
         }
         let Some(pane_id) = self.workspace.focused_pane() else {
@@ -531,7 +561,15 @@ impl AppShell {
         let Some(cwd) = self.workspace.pane(pane_id).map(|pane| pane.cwd.clone()) else {
             return;
         };
-        if let Err(error) = crossh_core::git_launcher::spawn_git_process(&cwd) {
+        let binding = self.active_slot_binding_name().map(str::to_string);
+        let result = match binding.as_deref() {
+            Some(binding) => {
+                let path = cwd.to_string_lossy();
+                crossh_core::git_launcher::spawn_git_process_remote(binding, &path)
+            }
+            None => crossh_core::git_launcher::spawn_git_process(&cwd),
+        };
+        if let Err(error) = result {
             log::error!("failed to start crossh-git for {}: {error}", cwd.display());
         }
     }
@@ -1061,6 +1099,127 @@ mod tests {
             scratch.shortcut.as_deref(),
             Some(app_shortcuts::TOGGLE_SCRATCH.label())
         );
+    }
+
+    #[test]
+    fn palette_availability_uses_real_slot_capabilities() {
+        let local = WorkspaceSlot::new(
+            super::super::shell::workspaces::WorkspaceKey::Local,
+            None,
+            true,
+        );
+        let local_availability = PaletteAvailability::for_slot(false, Some(&local));
+        assert!(local_availability.open_in_editor);
+        assert!(local_availability.open_git_viewer);
+        assert!(local_availability.open_notes);
+        assert!(local_availability.toggle_scratch);
+
+        let binding = crossh_session::remote::RemoteBinding {
+            name: "mac".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 42731,
+            fingerprint: "f".repeat(64),
+            token: "tok".to_string(),
+        };
+        let mut remote = WorkspaceSlot::new(
+            super::super::shell::workspaces::WorkspaceKey::Remote("mac".to_string()),
+            Some(binding),
+            true,
+        );
+        let none = PaletteAvailability::for_slot(true, Some(&remote));
+        assert!(!none.open_in_editor);
+        assert!(!none.open_git_viewer);
+        assert!(!none.open_notes);
+        assert!(!none.toggle_scratch);
+
+        remote.apply_capabilities(&[capabilities::GIT_V1.to_string()]);
+        let git_only = PaletteAvailability::for_slot(true, Some(&remote));
+        assert!(git_only.open_git_viewer);
+        assert!(!git_only.open_notes);
+        assert!(!git_only.open_in_editor);
+
+        remote.apply_capabilities(&[capabilities::NOTE_V1.to_string()]);
+        let note_only = PaletteAvailability::for_slot(true, Some(&remote));
+        assert!(note_only.open_notes);
+        assert!(!note_only.open_git_viewer);
+        assert!(!note_only.toggle_scratch);
+    }
+
+    #[gpui::test]
+    fn palette_filters_commands_by_slot_capabilities(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let focus = cx.focus_handle();
+            let local = CommandPaletteState::new(
+                focus.clone(),
+                PaletteAvailability {
+                    open_in_editor: true,
+                    open_git_viewer: true,
+                    open_notes: true,
+                    toggle_scratch: true,
+                },
+            );
+            let local_kinds: Vec<PaletteCommandKind> =
+                local.filtered().into_iter().map(|cmd| cmd.kind).collect();
+            for kind in [
+                PaletteCommandKind::OpenInEditor,
+                PaletteCommandKind::OpenGitViewer,
+                PaletteCommandKind::OpenNotes,
+                PaletteCommandKind::ToggleScratchTerminal,
+            ] {
+                assert!(local_kinds.contains(&kind), "本地槽位应启用 {kind:?}");
+            }
+
+            // 远端未协商 git-v1 / note-v1：对应入口隐藏，且本机专用命令不可用。
+            let remote_none =
+                CommandPaletteState::new(focus.clone(), PaletteAvailability::default());
+            let none_kinds: Vec<PaletteCommandKind> = remote_none
+                .filtered()
+                .into_iter()
+                .map(|cmd| cmd.kind)
+                .collect();
+            for kind in [
+                PaletteCommandKind::OpenInEditor,
+                PaletteCommandKind::OpenGitViewer,
+                PaletteCommandKind::OpenNotes,
+                PaletteCommandKind::ToggleScratchTerminal,
+            ] {
+                assert!(!none_kinds.contains(&kind), "无能力远端不得启用 {kind:?}");
+            }
+            assert!(none_kinds.contains(&PaletteCommandKind::NewTerminal));
+
+            // 只协商 git-v1：仅 Git 入口可用，笔记仍隐藏。
+            let git_only = CommandPaletteState::new(
+                focus.clone(),
+                PaletteAvailability {
+                    open_git_viewer: true,
+                    ..Default::default()
+                },
+            );
+            let git_kinds: Vec<PaletteCommandKind> = git_only
+                .filtered()
+                .into_iter()
+                .map(|cmd| cmd.kind)
+                .collect();
+            assert!(git_kinds.contains(&PaletteCommandKind::OpenGitViewer));
+            assert!(!git_kinds.contains(&PaletteCommandKind::OpenNotes));
+            assert!(!git_kinds.contains(&PaletteCommandKind::OpenInEditor));
+
+            // 只协商 note-v1：仅笔记入口可用。
+            let note_only = CommandPaletteState::new(
+                focus,
+                PaletteAvailability {
+                    open_notes: true,
+                    ..Default::default()
+                },
+            );
+            let note_kinds: Vec<PaletteCommandKind> = note_only
+                .filtered()
+                .into_iter()
+                .map(|cmd| cmd.kind)
+                .collect();
+            assert!(note_kinds.contains(&PaletteCommandKind::OpenNotes));
+            assert!(!note_kinds.contains(&PaletteCommandKind::OpenGitViewer));
+        });
     }
 
     #[test]
