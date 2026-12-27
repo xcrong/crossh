@@ -126,7 +126,7 @@ pub(crate) fn render_inbox_button(shell: &AppShell, cx: &mut Context<AppShell>) 
                 .variant(ButtonVariant::Ghost)
                 .selected(active)
                 .icon(
-                    icons::icon(icons::IconName::Rows2, 15.).text_color(if active {
+                    icons::icon(icons::IconName::Mailbox, 15.).text_color(if active {
                         theme::accent()
                     } else {
                         theme::muted_text()
@@ -166,7 +166,7 @@ pub(crate) fn render_rail_inbox_button(shell: &AppShell, cx: &mut Context<AppShe
                 .variant(ButtonVariant::Ghost)
                 .selected(active)
                 .icon(
-                    icons::icon(icons::IconName::Rows2, 15.).text_color(if active {
+                    icons::icon(icons::IconName::Mailbox, 15.).text_color(if active {
                         theme::accent()
                     } else {
                         theme::muted_text()
@@ -263,7 +263,7 @@ fn render_inbox_header(count: usize, cx: &mut Context<AppShell>) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(icons::icon(icons::IconName::Rows2, 15.).text_color(theme::info()))
+                .child(icons::icon(icons::IconName::Mailbox, 15.).text_color(theme::info()))
                 .child(
                     div()
                         .text_sm()

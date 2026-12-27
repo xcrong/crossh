@@ -210,6 +210,7 @@ define_icons! {
     KeyRound => "icons/key-round.svg",
     Keyboard => "icons/keyboard.svg",
     Link => "icons/link.svg",
+    Mailbox => "icons/mailbox.svg",
     Pencil => "icons/pencil.svg",
     Pin => "icons/pin.svg",
     PanelLeft => "icons/panel-left.svg",
