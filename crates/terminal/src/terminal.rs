@@ -908,7 +908,7 @@ impl TerminalBuilder {
         background_executor: &BackgroundExecutor,
         path_style: PathStyle,
         terminal_bounds: TerminalBounds,
-        tx: async_channel::Sender<Vec<u8>>,
+        tx: async_channel::Sender<RemoteOutbound>,
     ) -> TerminalBuilder {
         let mut builder = Self::new_display_only_with_bounds(
             cursor_shape,
@@ -989,11 +989,25 @@ impl TerminalBuilder {
     }
 }
 
+/// 远端终端出向字节的类别：用户输入取得输入权；自动回包/焦点不取得。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteOutboundKind {
+    User,
+    Auto,
+}
+
+/// 远端终端发往 daemon 的字节 + 类别（daemon 据此区分是否取得输入权）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteOutbound {
+    pub kind: RemoteOutboundKind,
+    pub bytes: Vec<u8>,
+}
+
 enum TerminalType {
     DisplayOnly,
     /// Daemon 会话远端：无本地 PTY，出向字节经 `tx` 交 daemon 连接转发。
     Remote {
-        tx: async_channel::Sender<Vec<u8>>,
+        tx: async_channel::Sender<RemoteOutbound>,
     },
 }
 
@@ -1079,7 +1093,7 @@ impl Terminal {
             }
             TerminalBackendEvent::ClipboardLoad(format) => {
                 if !self.replaying_remote {
-                    self.write_to_pty(
+                    self.write_auto_to_pty(
                         match &cx.read_from_clipboard().and_then(|item| item.text()) {
                             // The terminal only supports pasting strings, not images.
                             Some(text) => format(text),
@@ -1093,13 +1107,13 @@ impl Terminal {
                 // 回放窗口内不回写：重放里的旧查询（OSC 11/DA）会被重解析，
                 // 回包灌回 shell 当输入执行。实时查询不受影响。
                 if !self.replaying_remote {
-                    self.write_to_pty(out.into_bytes())
+                    self.write_auto_to_pty(out.into_bytes())
                 }
             }
             TerminalBackendEvent::TextAreaSizeRequest(format) => {
                 // 尺寸权威在服务端：Remote 终端不得用本地格子回答远端查询。
                 if !matches!(self.terminal_type, TerminalType::Remote { .. }) {
-                    self.write_to_pty(format(self.last_content.terminal_bounds).into_bytes())
+                    self.write_auto_to_pty(format(self.last_content.terminal_bounds).into_bytes())
                 }
             }
             TerminalBackendEvent::CursorBlinkingChange => {
@@ -1125,7 +1139,7 @@ impl Terminal {
                 StatusUpdate::Query => {
                     // 回放窗口内不回写：理由同 `PtyWrite` 门；display-only 下 no-op 不 panic。
                     if !self.replaying_remote {
-                        self.write_to_pty(
+                        self.write_auto_to_pty(
                             crossh_terminal::FEATURE_DETECTION_REPLY.as_bytes().to_vec(),
                         );
                     }
@@ -1152,7 +1166,7 @@ impl Terminal {
                     .unwrap_or_else(|| to_vte_rgb(get_color_at_index(index, CrosshTheme::get(cx))));
                 // 回放窗口内不回写：实时颜色查询（如 TUI 主题适配）不受影响。
                 if !self.replaying_remote {
-                    self.write_to_pty(format(color).into_bytes());
+                    self.write_auto_to_pty(format(color).into_bytes());
                 }
             }
             TerminalBackendEvent::ChildExit(_) => {}
@@ -1190,6 +1204,20 @@ impl Terminal {
             InternalEvent::FindHyperlink(..) | InternalEvent::ProcessHyperlink(..) => {
                 self.handle_hyperlink_event(event, term, cx)
             }
+        }
+    }
+
+    /// Remote 终端：在喂入字节前同步应用权威几何（不排队等事件循环）。
+    pub fn resize_for_remote(&mut self, new_bounds: TerminalBounds, cx: &mut Context<Self>) {
+        let new_bounds = normalize_terminal_bounds(new_bounds);
+        trace!("Resizing remote: new_bounds={new_bounds:?}");
+        self.last_content.terminal_bounds = new_bounds;
+        {
+            let mut term = self.term.lock();
+            resize(&mut term, new_bounds);
+        }
+        if !self.matches.is_empty() {
+            cx.emit(Event::Wakeup);
         }
     }
 
@@ -1647,13 +1675,25 @@ impl Terminal {
     /// 转发（D2 出向通道；覆盖按键/鼠标/滚轮/焦点/`PtyWrite`/特性探测与
     /// 颜色应答——它们全部经此漏斗）。
     fn write_to_pty(&self, input: impl Into<Cow<'static, [u8]>>) {
+        self.write_to_pty_kind(input, RemoteOutboundKind::User);
+    }
+
+    /// 终端自动回包/焦点等非用户输入：经 `Auto` 类别送 daemon，不取得输入权。
+    fn write_auto_to_pty(&self, input: impl Into<Cow<'static, [u8]>>) {
+        self.write_to_pty_kind(input, RemoteOutboundKind::Auto);
+    }
+
+    fn write_to_pty_kind(&self, input: impl Into<Cow<'static, [u8]>>, kind: RemoteOutboundKind) {
         let input = input.into();
         #[cfg(any(test, feature = "test-support"))]
         self.pty_write_log.borrow_mut().push(input.to_vec());
         // 仅 Remote 经 channel 交 daemon，其余 no-op。
         if let TerminalType::Remote { tx } = &self.terminal_type {
             // 视图侧排空进 daemon socket；背压不阻塞按键处理。
-            let _ = tx.try_send(input.into_owned());
+            let _ = tx.try_send(RemoteOutbound {
+                kind,
+                bytes: input.into_owned(),
+            });
         }
     }
 
@@ -1850,13 +1890,13 @@ impl Terminal {
 
     pub fn focus_in(&self) {
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
-            self.write_to_pty("\x1b[I".as_bytes());
+            self.write_auto_to_pty("\x1b[I".as_bytes());
         }
     }
 
     pub fn focus_out(&mut self) {
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
-            self.write_to_pty("\x1b[O".as_bytes());
+            self.write_auto_to_pty("\x1b[O".as_bytes());
         }
     }
 
@@ -3989,7 +4029,7 @@ mod tests {
         }
     }
 
-    fn make_remote_terminal() -> (Terminal, async_channel::Receiver<Vec<u8>>) {
+    fn make_remote_terminal() -> (Terminal, async_channel::Receiver<RemoteOutbound>) {
         let dispatcher = gpui::TestDispatcher::new(rand::random());
         let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(dispatcher));
         let (tx, rx) = async_channel::unbounded();
@@ -4016,13 +4056,19 @@ mod tests {
             TerminalType::Remote { .. }
         ));
         terminal.input(b"hello".to_vec());
-        assert_eq!(rx.try_recv().unwrap(), b"hello".to_vec());
-        // 焦点进出只有开了 FOCUS_IN_OUT 才上报。
+        let input = rx.try_recv().unwrap();
+        assert_eq!(input.kind, RemoteOutboundKind::User);
+        assert_eq!(input.bytes, b"hello".to_vec());
+        // 焦点进出只有开了 FOCUS_IN_OUT 才上报，且自动事件不取得输入权。
         terminal.last_content.mode.insert(Modes::FOCUS_IN_OUT);
         terminal.focus_in();
         terminal.focus_out();
-        assert_eq!(rx.try_recv().unwrap(), b"\x1b[I".to_vec());
-        assert_eq!(rx.try_recv().unwrap(), b"\x1b[O".to_vec());
+        let focus_in = rx.try_recv().unwrap();
+        assert_eq!(focus_in.kind, RemoteOutboundKind::Auto);
+        assert_eq!(focus_in.bytes, b"\x1b[I".to_vec());
+        let focus_out = rx.try_recv().unwrap();
+        assert_eq!(focus_out.kind, RemoteOutboundKind::Auto);
+        assert_eq!(focus_out.bytes, b"\x1b[O".to_vec());
         assert!(rx.try_recv().is_err());
         // daemon 下发的 cwd 经 working_directory 可见。
         assert_eq!(terminal.working_directory(), None);
@@ -4039,7 +4085,7 @@ mod tests {
     #[gpui::test]
     async fn remote_backend_events_route_to_daemon(cx: &mut TestAppContext) {
         init_test(cx);
-        let (tx, rx) = async_channel::unbounded::<Vec<u8>>();
+        let (tx, rx) = async_channel::unbounded::<RemoteOutbound>();
         let terminal = cx.new(|cx| {
             TerminalBuilder::new_remote_with_bounds(
                 SettingsCursorShape::default(),
@@ -4062,7 +4108,9 @@ mod tests {
             let keystroke = Keystroke::parse("up").unwrap();
             assert!(terminal.try_keystroke(&keystroke, false));
         });
-        assert_eq!(rx.try_recv().unwrap(), b"\x1b[A".to_vec());
+        let key = rx.try_recv().unwrap();
+        assert_eq!(key.kind, RemoteOutboundKind::User);
+        assert_eq!(key.bytes, b"\x1b[A".to_vec());
         // 后端直写与特性探测应答。
         terminal.update(cx, |terminal, cx| {
             terminal.process_event(TerminalBackendEvent::PtyWrite("Z".to_string()), cx);
@@ -4087,13 +4135,21 @@ mod tests {
                 cx,
             );
         });
-        assert_eq!(rx.try_recv().unwrap(), b"Z".to_vec());
+        let auto_write = rx.try_recv().unwrap();
+        assert_eq!(auto_write.kind, RemoteOutboundKind::Auto);
+        assert_eq!(auto_write.bytes, b"Z".to_vec());
+        let feature = rx.try_recv().unwrap();
+        assert_eq!(feature.kind, RemoteOutboundKind::Auto);
         assert_eq!(
-            rx.try_recv().unwrap(),
+            feature.bytes,
             crossh_terminal::FEATURE_DETECTION_REPLY.as_bytes().to_vec()
         );
         let color_reply = rx.try_recv().unwrap();
-        assert!(color_reply.starts_with(b"\x1b]11;"), "got {color_reply:?}");
+        assert_eq!(color_reply.kind, RemoteOutboundKind::Auto);
+        assert!(
+            color_reply.bytes.starts_with(b"\x1b]11;"),
+            "got {color_reply:?}"
+        );
         assert!(
             rx.try_recv().is_err(),
             "TextAreaSizeRequest must be swallowed"
@@ -4105,7 +4161,8 @@ mod tests {
             left_mouse_down_at(terminal, point(px(7.), px(7.)), cx);
         });
         let mouse = rx.try_recv().unwrap();
-        assert!(mouse.starts_with(b"\x1b[<"), "got {mouse:?}");
+        assert_eq!(mouse.kind, RemoteOutboundKind::User);
+        assert!(mouse.bytes.starts_with(b"\x1b[<"), "got {mouse:?}");
         // alternate 滚轮：在 alt screen 下转成方向键上报（mode 直接置位，
         // 与鼠标跟踪互斥避免走 wheel 分支）。
         terminal.update(cx, |terminal, _cx| {
@@ -4119,11 +4176,12 @@ mod tests {
             terminal.scroll_wheel(&scroll, 1.0);
         });
         let scrolled = rx.try_recv().unwrap();
+        assert_eq!(scrolled.kind, RemoteOutboundKind::User);
         assert!(
             {
                 // 方向由滚轮符号与光标键模式决定；单支方向键序列即路由正确。
-                (scrolled.starts_with(b"\x1b[") || scrolled.starts_with(b"\x1bO"))
-                    && matches!(scrolled.last(), Some(b'A') | Some(b'B'))
+                (scrolled.bytes.starts_with(b"\x1b[") || scrolled.bytes.starts_with(b"\x1bO"))
+                    && matches!(scrolled.bytes.last(), Some(b'A') | Some(b'B'))
             },
             "got {scrolled:?}"
         );
@@ -4143,7 +4201,7 @@ mod tests {
     #[gpui::test]
     async fn remote_replay_suppresses_stale_query_replies(cx: &mut TestAppContext) {
         init_test(cx);
-        let (tx, rx) = async_channel::unbounded::<Vec<u8>>();
+        let (tx, rx) = async_channel::unbounded::<RemoteOutbound>();
         let terminal = cx.new(|cx| {
             TerminalBuilder::new_remote_with_bounds(
                 SettingsCursorShape::default(),
@@ -4199,11 +4257,19 @@ mod tests {
             );
             terminal.process_event(TerminalBackendEvent::ProgramStatus(StatusUpdate::Query), cx);
         });
-        assert_eq!(rx.try_recv().unwrap(), b"Z".to_vec());
+        let live_write = rx.try_recv().unwrap();
+        assert_eq!(live_write.kind, RemoteOutboundKind::Auto);
+        assert_eq!(live_write.bytes, b"Z".to_vec());
         let color_reply = rx.try_recv().unwrap();
-        assert!(color_reply.starts_with(b"\x1b]11;"), "got {color_reply:?}");
+        assert_eq!(color_reply.kind, RemoteOutboundKind::Auto);
+        assert!(
+            color_reply.bytes.starts_with(b"\x1b]11;"),
+            "got {color_reply:?}"
+        );
+        let feature = rx.try_recv().unwrap();
+        assert_eq!(feature.kind, RemoteOutboundKind::Auto);
         assert_eq!(
-            rx.try_recv().unwrap(),
+            feature.bytes,
             crossh_terminal::FEATURE_DETECTION_REPLY.as_bytes().to_vec()
         );
     }

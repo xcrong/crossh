@@ -30,11 +30,16 @@ pub fn detached_replies(queries: &[Query]) -> Vec<u8> {
     out
 }
 
-/// 实时输出块：该块末尾在会话总字节流中的偏移 + 原始字节。
+/// 实时输出块：该块末尾在会话总字节流中的偏移 + 产生该块时的会话几何 + 原始字节。
 ///
 /// 推送与序号在 `FeedState` 锁内先后发生，广播保序；
 /// 接入流程"先订阅、再快照、再过滤序号"做到不丢不重。
-pub type OutputChunk = (u64, Vec<u8>);
+#[derive(Clone, Debug)]
+pub struct OutputChunk {
+    pub seq: u64,
+    pub size: TermSize,
+    pub bytes: Vec<u8>,
+}
 
 /// 建会话参数。
 pub struct SpawnOptions {
@@ -287,12 +292,13 @@ impl ChildSession {
                             if chunk.is_empty() {
                                 continue;
                             }
-                            let (seq, queries) = match feed_in.lock() {
+                            let (seq, size, queries) = match feed_in.lock() {
                                 Ok(mut f) => {
                                     f.push(&chunk);
                                     let q = f.take_queries();
+                                    let size = f.current_size();
                                     let s = f.seq();
-                                    (s, q)
+                                    (s, size, q)
                                 }
                                 Err(_) => break,
                             };
@@ -305,7 +311,11 @@ impl ChildSession {
                                 }
                             }
                             // 实时广播尽力而为：无订阅/消费慢都不影响回放环。
-                            let _ = tx.send((seq, chunk));
+                            let _ = tx.send(OutputChunk {
+                                seq,
+                                size,
+                                bytes: chunk,
+                            });
                         }
                         Err(_) => break,
                     }

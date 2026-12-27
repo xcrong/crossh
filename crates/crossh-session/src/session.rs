@@ -2,7 +2,8 @@
 //!
 //! - 每会话 512 KiB 分段输出环（按尺寸封段、保留最近、先丢最旧），见 D9。
 //! - 输入所有权：首个接入者为 controller；在接客户端发送一次输入即取得；
-//!   controller 断开后角色为“无”。尺寸只接受 controller 上报，见 D8。
+//!   controller 断开后角色为“无”。尺寸由接入客户端目标尺寸逐维最小决定，
+//!   与输入所有权正交（见 smallest-size-v1）。
 //! - 本模块零 IO，可单元测试；PTY 读写线程在 daemon 侧组装。
 
 use std::collections::{HashMap, VecDeque};
@@ -639,11 +640,6 @@ impl Ownership {
             None
         }
     }
-
-    /// 尺寸上报是否接受：仅 controller。
-    pub fn accepts_resize(&self, from: ControllerId) -> bool {
-        self.controller == Some(from)
-    }
 }
 
 /// 会话元数据（列表与结束判定用）。
@@ -943,8 +939,6 @@ mod tests {
             o.on_input(2),
             Some(OwnershipEvent::Takeover { new_controller: 2 })
         );
-        assert!(!o.accepts_resize(1));
-        assert!(o.accepts_resize(2));
         // 4. controller 断开后角色为空。
         assert_eq!(o.on_detach(2), Some(OwnershipEvent::Released));
         assert_eq!(o.controller(), None);

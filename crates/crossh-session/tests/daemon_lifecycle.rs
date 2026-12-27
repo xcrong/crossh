@@ -1,8 +1,9 @@
 #![cfg(unix)]
 //! daemon 生命周期集成测试（3.4）：spawn 二进制 → 握手 → 建会话 → 输入输出 → 结束。
 //!
-//! 同时覆盖 2.4（observer 首输入丢弃+接管）、2.5（observer resize 静默忽略、
-//! controller resize 生效由 `stty size` 证明）、2.6（`exit 3` 退出码透出）。
+//! 同时覆盖 2.4（observer 首输入丢弃+接管）、多客户端尺寸取逐维最小
+//!（observer 目标尺寸也计入，`stty size` 证明）、AutoInput 不抢输入权、
+//! 2.6（`exit 3` 退出码透出）。
 //! 单测独立隔离：`CROSSH_CACHE_DIR` 与 `CROSSH_CONFIG_DIR` 指向临时目录。
 
 use std::io;
@@ -52,11 +53,15 @@ fn json<T: serde::Serialize>(v: &T) -> Vec<u8> {
 }
 
 async fn connect(port: u16, token: &str) -> io::Result<Conn> {
+    connect_with_caps(port, token, vec![]).await
+}
+
+async fn connect_with_caps(port: u16, token: &str, caps: Vec<&str>) -> io::Result<Conn> {
     let sock = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
     let (mut reader, mut writer) = sock.into_split();
     let hello = HandshakeRequest {
         version: PROTOCOL_VERSION,
-        capabilities: vec![],
+        capabilities: caps.into_iter().map(str::to_string).collect(),
         token: token.to_string(),
     };
     send(&mut writer, MessageKind::Hello, &json(&hello)).await?;
@@ -264,7 +269,7 @@ async fn assert_observer_takeover(port: u16, token: &str, c1: &mut Conn, sid: &s
     c2
 }
 
-/// 尺寸：observer（c1，已失权）上报被静默忽略；controller 生效（2.5）。
+/// 尺寸：所有接入客户端的目标尺寸逐维取最小（observer 也计入）。
 async fn assert_resize(c1: &mut Conn, c2: &mut Conn) {
     send(
         &mut c1.writer,
@@ -283,7 +288,122 @@ async fn assert_resize(c1: &mut Conn, c2: &mut Conn) {
     )
     .await
     .unwrap();
-    send(&mut c2.writer, MessageKind::Input, b"stty size\n")
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // observer 的 AutoInput 不写 PTY、不抢输入权。
+    send(
+        &mut c1.writer,
+        MessageKind::AutoInput,
+        b"echo auto-observer-dropped\n",
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sessions = list(c2).await;
+    assert_eq!(sessions[0].controller, Some(c2.id));
+    // controller 的 AutoInput 正常进入 PTY（不改变所有权）。
+    send(&mut c2.writer, MessageKind::AutoInput, b"stty size\n")
+        .await
+        .unwrap();
+    collect_until(
+        c2,
+        |b| String::from_utf8_lossy(b).contains("10 10"),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&c2.out_buf).contains("auto-observer-dropped"),
+        "observer AutoInput must not enter pty"
+    );
+    // observer 调大后，最小尺寸回到 controller 的 100x40（逐维最小随上报更新）。
+    send(
+        &mut c1.writer,
+        MessageKind::Resize,
+        &json(&crossh_session::protocol::ResizeRequest {
+            cols: 200,
+            rows: 50,
+        }),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    send(&mut c2.writer, MessageKind::AutoInput, b"stty size\n")
+        .await
+        .unwrap();
+    collect_until(
+        c2,
+        |b| String::from_utf8_lossy(b).contains("40 100"),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+}
+
+/// 新能力客户端：接入拿到权威几何，上报更小目标后收到实时 `Size`；
+/// 断开后剩余客户端的最小尺寸恢复生效。
+async fn assert_smallest_size_broadcast(port: u16, token: &str, sid: &str, c2: &mut Conn) {
+    let mut c3 = connect_with_caps(
+        port,
+        token,
+        vec![
+            crossh_session::handshake::capabilities::SMALLEST_SIZE_V1,
+            crossh_session::handshake::capabilities::AUTO_INPUT_V1,
+        ],
+    )
+    .await
+    .unwrap();
+    send(
+        &mut c3.writer,
+        MessageKind::Attach,
+        &json(&AttachRequest {
+            id: sid.to_string(),
+        }),
+    )
+    .await
+    .unwrap();
+    let (kind, payload) = read_frame(&mut c3.reader).await.unwrap();
+    assert_eq!(kind, MessageKind::Attached);
+    let attached: AttachedReply = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        attached.size,
+        Some(crossh_session::workspace::TermSize {
+            cols: 100,
+            rows: 40,
+        })
+    );
+    drain_replay(&mut c3).await;
+    // c3 observer 上报更小目标：权威几何降为 80x30 并实时广播。
+    send(
+        &mut c3.writer,
+        MessageKind::Resize,
+        &json(&crossh_session::protocol::ResizeRequest { cols: 80, rows: 30 }),
+    )
+    .await
+    .unwrap();
+    let size = loop {
+        let (kind, payload) =
+            tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c3.reader))
+                .await
+                .unwrap()
+                .unwrap();
+        match kind {
+            MessageKind::Size => {
+                break serde_json::from_slice::<crossh_session::workspace::TermSize>(&payload)
+                    .unwrap();
+            }
+            MessageKind::Output | MessageKind::Exited => {}
+            other => panic!("unexpected frame while waiting for Size: {other:?}"),
+        }
+    };
+    assert_eq!(
+        size,
+        crossh_session::workspace::TermSize { cols: 80, rows: 30 }
+    );
+    // 断开最小客户端：剩余 c1(200x50)/c2(100x40) 恢复 100x40。
+    drop(c3);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c2.out_buf.clear();
+    send(&mut c2.writer, MessageKind::AutoInput, b"stty size\n")
         .await
         .unwrap();
     collect_until(
@@ -432,6 +552,7 @@ async fn daemon_full_cycle() {
     assert_basic_io(&mut c1).await;
     let mut c2 = assert_observer_takeover(port, &token, &mut c1, &sid).await;
     assert_resize(&mut c1, &mut c2).await;
+    assert_smallest_size_broadcast(port, &token, &sid, &mut c2).await;
     assert_close_session(&mut c1, &mut c2, &sid).await;
     assert_exit_code(&mut c1).await;
     // 该 helper 接管 `c1` 的所有权，以便在内部 `drop(c1)` 关闭 TCP。

@@ -180,9 +180,10 @@ fn terminal_dimensions(
     bounds: Bounds<Pixels>,
     style: &TerminalPaintStyle,
     terminal: &Entity<Terminal>,
+    authoritative: Option<(u16, u16)>,
     window: &Window,
     cx: &App,
-) -> (TerminalBounds, f32) {
+) -> (TerminalBounds, f32, (u16, u16)) {
     let text_style = &style.text_style;
     let line_height = style.line_height;
     let text_system = cx.text_system();
@@ -209,13 +210,7 @@ fn terminal_dimensions(
         size.width = cell_width * 2.0;
     }
 
-    let mut origin = bounds.origin;
-
-    let should_anchor_to_bottom = {
-        let content = terminal.read(cx).last_content();
-        content.mode.contains(Modes::ALT_SCREEN)
-            || (content.scrolled_to_bottom && content.bottom_row_occupied)
-    };
+    let origin = bounds.origin;
     let scale_factor = window.scale_factor();
     let line_height_pixels = px(line_height);
     let line_height_device_px = (f32::from(line_height_pixels) * scale_factor)
@@ -224,28 +219,64 @@ fn terminal_dimensions(
     let available_height_device_px = (f32::from(available_height) * scale_factor)
         .floor()
         .max(0.0) as i32;
-    let rows = ((available_height_device_px / line_height_device_px) as usize).max(1);
-    let snapped_height_device_px = (rows as i32) * line_height_device_px;
-    let padding_device_px = (available_height_device_px - snapped_height_device_px).max(0);
-    let snapped_height = px(snapped_height_device_px as f32 / scale_factor.max(1.0));
-    let padding = px(padding_device_px as f32 / scale_factor.max(1.0));
-    size.height = snapped_height;
-    if should_anchor_to_bottom {
-        origin.y += padding;
-    }
+    let desired_rows = ((available_height_device_px / line_height_device_px) as usize).max(1);
+    let desired_cols = TerminalBounds::new(px(line_height), cell_width, Bounds { origin, size })
+        .num_columns()
+        .max(1);
 
     // Snap to device pixels to avoid subpixel jitter while resizing.
     // Terminal rendering is grid-based; allowing fractional origins can cause the
     // glyph rasterization to shift between frames, which looks like flicker.
-    let scale_factor = window.scale_factor();
     let snap_px =
         |value: Pixels| Pixels::from((f32::from(value) * scale_factor).floor() / scale_factor);
-    origin.x = snap_px(origin.x);
-    origin.y = snap_px(origin.y);
+    let snapped_origin = point(snap_px(origin.x), snap_px(origin.y));
+
+    let (final_origin, final_size) = if let Some((cols, rows)) = authoritative {
+        // 权威几何小于本地窗口时按它渲染，剩余区域留终端底色空白。
+        let cols = cols.max(1) as usize;
+        let rows = rows.max(1) as usize;
+        let render_height_device_px = (rows as i32)
+            .saturating_mul(line_height_device_px)
+            .max(line_height_device_px);
+        (
+            snapped_origin,
+            gpui::size(
+                cell_width * cols as f32,
+                px(render_height_device_px as f32 / scale_factor.max(1.0)),
+            ),
+        )
+    } else {
+        let should_anchor_to_bottom = {
+            let content = terminal.read(cx).last_content();
+            content.mode.contains(Modes::ALT_SCREEN)
+                || (content.scrolled_to_bottom && content.bottom_row_occupied)
+        };
+        let snapped_height_device_px = (desired_rows as i32) * line_height_device_px;
+        let padding_device_px = (available_height_device_px - snapped_height_device_px).max(0);
+        let snapped_height = px(snapped_height_device_px as f32 / scale_factor.max(1.0));
+        let padding = px(padding_device_px as f32 / scale_factor.max(1.0));
+        let mut origin = snapped_origin;
+        size.height = snapped_height;
+        if should_anchor_to_bottom {
+            origin.y += padding;
+        }
+        (origin, size)
+    };
 
     (
-        TerminalBounds::new(px(line_height), cell_width, Bounds { origin, size }),
+        TerminalBounds::new(
+            px(line_height),
+            cell_width,
+            Bounds {
+                origin: final_origin,
+                size: final_size,
+            },
+        ),
         line_height,
+        (
+            u16::try_from(desired_cols).unwrap_or(u16::MAX),
+            u16::try_from(desired_rows).unwrap_or(u16::MAX),
+        ),
     )
 }
 
@@ -444,6 +475,7 @@ fn sync_terminal_frame(
     terminal: &Entity<Terminal>,
     terminal_view: &Entity<TerminalView>,
     dimensions: TerminalBounds,
+    desired_size: (u16, u16),
     window: &mut Window,
     cx: &mut App,
 ) -> Option<terminal::HoveredWord> {
@@ -457,11 +489,9 @@ fn sync_terminal_frame(
             .then(|| terminal.last_content.last_hovered_word.clone())
             .flatten()
     });
-    // daemon 远端：视口变化且持有输入权时上报服务端（D2 通道 4）。
-    let cols = u16::try_from(dimensions.num_columns()).unwrap_or(u16::MAX);
-    let rows = u16::try_from(dimensions.num_lines()).unwrap_or(u16::MAX);
+    // daemon 远端：上报本窗口目标尺寸（协商 smallest-size-v1 后 observer 也上报）。
     terminal_view.update(cx, |view, _| {
-        view.note_viewport(cols, rows);
+        view.note_viewport(desired_size.0, desired_size.1);
     });
     last_hovered_word
 }
@@ -542,13 +572,15 @@ impl Element for TerminalElement {
                 let hitbox = hitbox?;
                 let style = terminal_paint_style(cx);
 
-                let (dimensions, line_height_px) =
-                    terminal_dimensions(bounds, &style, &self.terminal, window, cx);
+                let authoritative = self.terminal_view.read(cx).authoritative_size();
+                let (dimensions, line_height_px, desired_size) =
+                    terminal_dimensions(bounds, &style, &self.terminal, authoritative, window, cx);
 
                 let last_hovered_word = sync_terminal_frame(
                     &self.terminal,
                     &self.terminal_view,
                     dimensions,
+                    desired_size,
                     window,
                     cx,
                 );

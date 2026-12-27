@@ -8,6 +8,8 @@ use std::io::{self, IoSlice, Write};
 
 use serde::{Deserialize, Serialize};
 
+use crate::workspace::TermSize;
+
 /// 单帧上限 8 MiB（含 kind 字节，不含 4 字节长度头）。
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 
@@ -57,8 +59,8 @@ pub enum MessageKind {
     WorkspaceSnapshot = 20,
     /// 工作区修改回执（JSON `WorkspaceMutateReply`）。
     WorkspaceMutateReply = 21,
-    /// 分段回放的几何标记（JSON `{cols,rows}`，即 `TermSize`）。
-    /// 只做分段标记，不占 `seq`；`Attached.end_seq` 仍是总流字节偏移。
+    /// 会话权威几何（JSON `{cols,rows}`，即 `TermSize`）：回放分段标记或实时变更。
+    /// 不占 `seq`；`Attached.end_seq` 仍是总流字节偏移。
     /// 旧端解码为 `Unknown` 后跳过，单流照常显示（C1）。
     Size = 22,
     /// Inbox 按需拉全量请求（JSON `ProgramRecordsGet`）。
@@ -73,6 +75,9 @@ pub enum MessageKind {
     NoteRequest = 27,
     /// 笔记应答分片（JSON `DataReplyChunk`）。
     NoteReply = 28,
+    /// 终端自动回包/焦点事件（原始字节；不是用户输入）。
+    /// 不改变输入权；服务端仅当发送者是当前 controller 时写入 PTY，否则丢弃。
+    AutoInput = 29,
     /// 未知帧占位：解码把一切未识别 kind 折到这里，读帧循环跳过。
     /// 永不编码（`as u8 = 255` 仅占位）；旧端靠它容错新帧。
     Unknown = 255,
@@ -109,6 +114,7 @@ impl MessageKind {
             26 => Some(Self::GitReply),
             27 => Some(Self::NoteRequest),
             28 => Some(Self::NoteReply),
+            29 => Some(Self::AutoInput),
             255 => Some(Self::Unknown),
             _ => None,
         }
@@ -309,9 +315,12 @@ pub struct AttachedReply {
     pub session: SessionInfo,
     /// 回放快照的末端序号；客户端只转发 `end_seq` 更大的实时块。
     pub end_seq: u64,
+    /// 会话当前权威几何（`smallest-size-v1` 协商后使用；旧 daemon 缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<TermSize>,
 }
 
-/// 尺寸上报（`Resize`）：作用于当前接入绑定的会话。
+/// 目标尺寸上报（`Resize`）：作用于当前接入绑定的会话；多客户端取逐维最小。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ResizeRequest {
     pub cols: u16,

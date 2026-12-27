@@ -98,7 +98,7 @@ fn compatibility_fixture_is_independent_of_pty_read_boundaries(cx: &mut TestAppC
 }
 
 fn remote_terminal(cx: &mut TestAppContext) -> gpui::Entity<Terminal> {
-    let (tx, _rx) = async_channel::unbounded::<Vec<u8>>();
+    let (tx, _rx) = async_channel::unbounded::<terminal::RemoteOutbound>();
     cx.new(|cx| {
         TerminalBuilder::new_remote_with_bounds(
             CursorShape::default(),

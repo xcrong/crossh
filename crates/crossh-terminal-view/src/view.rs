@@ -22,6 +22,7 @@ use terminal::shell::Shell;
 use terminal::terminal_settings::CursorShape;
 use terminal::theme::CrosshTheme;
 
+use crossh_session::workspace::TermSize;
 use crossh_ui::{icons, theme};
 
 use crate::daemon_link::{DaemonLink, LinkCmd, LinkMode, LinkTarget, UiMsg};
@@ -208,10 +209,14 @@ pub struct TerminalView {
     last_bell_notification: Option<Instant>,
     /// daemon 接入链路（`None` = 未建立/已结束）。
     daemon_link: Option<DaemonLink>,
-    /// 是否持有输入权（`false` 显示只读标记；尺寸不上报）。
+    /// 是否持有输入权（`false` 显示只读标记；旧 daemon 下不上报尺寸）。
     has_input_rights: bool,
-    /// 已上报的尺寸（去重避免每帧 Resize）。
+    /// 已上报的目标尺寸（去重避免每帧 Resize）。
     last_reported_size: Option<(u16, u16)>,
+    /// 双方协商 `smallest-size-v1`：按 daemon 权威几何渲染，observer 也上报目标尺寸。
+    fit_smallest: bool,
+    /// daemon 下发的会话权威几何（`fit_smallest` 时有效）。
+    authoritative_size: Option<TermSize>,
 }
 
 impl TerminalView {
@@ -348,6 +353,8 @@ impl TerminalView {
                 daemon_link: None,
                 has_input_rights: true,
                 last_reported_size: None,
+                fit_smallest: false,
+                authoritative_size: None,
             };
             this.attach_terminal(remote, cx);
             this.state = ConnectionState::Connecting;
@@ -362,12 +369,19 @@ impl TerminalView {
                 has_input,
                 cwd,
                 reattach_nudge: _,
+                fit_smallest,
+                size,
             } => {
                 self.has_input_rights = has_input;
+                self.fit_smallest = fit_smallest;
+                self.authoritative_size = if fit_smallest { size } else { None };
+                self.last_reported_size = None;
                 // 回放开始：抑制重放字节触发的副作用回写。
                 self.zed_terminal.update(cx, |terminal, _| {
                     terminal.set_remote_replaying(true);
                 });
+                // 权威几何必须在回放字节喂入前同步应用到本地 VT。
+                self.apply_authoritative_size(self.authoritative_size, cx);
                 self.apply_daemon_cwd(cwd.as_deref(), cx);
                 self.state = ConnectionState::Connected;
                 cx.emit(TerminalEvent::SessionAttached);
@@ -398,9 +412,27 @@ impl TerminalView {
                 cx.notify();
                 true
             }
-            UiMsg::Meta { has_input, cwd } => {
+            UiMsg::Size(size) => {
+                if self.fit_smallest && self.authoritative_size != Some(size) {
+                    self.authoritative_size = Some(size);
+                    self.apply_authoritative_size(Some(size), cx);
+                    cx.notify();
+                }
+                false
+            }
+            UiMsg::Meta {
+                has_input,
+                cwd,
+                reassert,
+            } => {
+                let gained = has_input && !self.has_input_rights;
                 if self.has_input_rights != has_input {
                     self.has_input_rights = has_input;
+                    cx.notify();
+                }
+                // 旧 daemon 无 `smallest-size-v1`：重新获得输入权时重报当前尺寸。
+                if !self.fit_smallest && has_input && (gained || reassert) {
+                    self.last_reported_size = None;
                     cx.notify();
                 }
                 if let Some(cwd) = cwd.as_deref() {
@@ -480,9 +512,13 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// 视口变化时上报 daemon（仅持有输入权时；服务端静默忽略 observer 上报）。
+    /// 视口目标尺寸上报 daemon。协商 `smallest-size-v1` 后所有客户端（含
+    /// observer）都参与逐维最小；旧 daemon 只在持有输入权时上报。
     pub(crate) fn note_viewport(&mut self, cols: u16, rows: u16) {
-        if self.state != ConnectionState::Connected || !self.has_input_rights {
+        if self.state != ConnectionState::Connected {
+            return;
+        }
+        if !self.fit_smallest && !self.has_input_rights {
             return;
         }
         if self.last_reported_size == Some((cols, rows)) {
@@ -492,6 +528,34 @@ impl TerminalView {
         if let Some(link) = &self.daemon_link {
             link.send(LinkCmd::Resize(cols, rows));
         }
+    }
+
+    /// 当前会话权威几何（仅协商 `smallest-size-v1` 且已收到时返回）。
+    pub(crate) fn authoritative_size(&self) -> Option<(u16, u16)> {
+        if !self.fit_smallest {
+            return None;
+        }
+        self.authoritative_size
+            .map(|size| (size.cols.max(1), size.rows.max(1)))
+    }
+
+    /// 立即把本地 VT 网格同步到权威几何（在回放/实时字节处理前）。
+    fn apply_authoritative_size(&mut self, grid: Option<TermSize>, cx: &mut Context<Self>) {
+        let Some(grid) = grid else {
+            return;
+        };
+        let cols = grid.cols.max(1) as f32;
+        let rows = grid.rows.max(1) as f32;
+        self.zed_terminal.update(cx, |terminal, cx| {
+            let current = terminal.last_content().terminal_bounds;
+            let bounds = Bounds {
+                origin: current.bounds.origin,
+                size: size(current.cell_width * cols, current.line_height * rows),
+            };
+            let next =
+                zed_terminal::TerminalBounds::new(current.line_height, current.cell_width, bounds);
+            terminal.resize_for_remote(next, cx);
+        });
     }
 
     fn attach_terminal(

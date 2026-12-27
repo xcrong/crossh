@@ -52,6 +52,8 @@ fn server_capabilities() -> Vec<String> {
         capabilities::OBSERVER_LOCAL_LAYOUT,
         capabilities::READONLY_BADGE,
         capabilities::REATTACH_NUDGE_V1,
+        capabilities::SMALLEST_SIZE_V1,
+        capabilities::AUTO_INPUT_V1,
         capabilities::GIT_V1,
         capabilities::NOTE_V1,
     ]
@@ -70,6 +72,12 @@ struct SessionEntry {
     meta: SessionMeta,
     /// 退出广播（退出码）。接入者同时订阅它与输出流。
     exit_tx: broadcast::Sender<i32>,
+    /// 每个已上报目标尺寸的接入客户端（含 observer）；逐维最小为权威几何。
+    client_sizes: HashMap<ControllerId, TermSize>,
+    /// 最近一次计算出的目标尺寸（用于去重；实际应用到 PTY 的几何由 `size_tx` 广播）。
+    effective_size: TermSize,
+    /// 实际应用到 PTY 的权威几何（forwarder 在变化时向客户端发 `Size`）。
+    size_tx: watch::Sender<TermSize>,
 }
 
 type Handle = Arc<Mutex<SessionEntry>>;
@@ -86,7 +94,7 @@ fn new_session_id() -> String {
 }
 
 /// 总字节流切块并标注每块末端序号（回放发送用）。
-fn chunk_with_seq(start_seq: u64, bytes: &[u8]) -> Vec<OutputChunk> {
+fn chunk_with_seq(start_seq: u64, bytes: &[u8]) -> Vec<(u64, Vec<u8>)> {
     let mut out = Vec::new();
     let mut seq = start_seq;
     for piece in bytes.chunks(SNAPSHOT_CHUNK) {
@@ -94,6 +102,72 @@ fn chunk_with_seq(start_seq: u64, bytes: &[u8]) -> Vec<OutputChunk> {
         out.push((seq, piece.to_vec()));
     }
     out
+}
+
+fn min_client_size(sizes: &HashMap<ControllerId, TermSize>) -> Option<TermSize> {
+    let mut iter = sizes.values();
+    let first = *iter.next()?;
+    Some(iter.fold(first, |acc, size| TermSize {
+        cols: acc.cols.min(size.cols),
+        rows: acc.rows.min(size.rows),
+    }))
+}
+
+/// 重新计算逐维最小目标尺寸；没有客户端上报时保持现状（返回 `None`）。
+fn recompute_effective_size(entry: &mut SessionEntry) -> Option<TermSize> {
+    let size = min_client_size(&entry.client_sizes)?;
+    if entry.effective_size == size {
+        return None;
+    }
+    entry.effective_size = size;
+    Some(size)
+}
+
+/// 把目标尺寸应用到 PTY：工作区 pane 走 actor（同时持久化与封段），
+/// 临时会话直接调整 PTY 并广播权威几何。
+async fn apply_effective_size(handle: &Handle, runtime: &WorkspaceRuntime, size: TermSize) {
+    let session_id = handle.lock().await.meta.id.clone();
+    let workspace_pane = runtime
+        .mirror
+        .read()
+        .ok()
+        .is_some_and(|mirror| mirror.contains_key(&session_id));
+    if workspace_pane {
+        let _ = runtime
+            .commands
+            .send(WorkspaceCommand::ResizePane { session_id, size });
+    } else {
+        let mut e = handle.lock().await;
+        if !e.meta.alive || *e.size_tx.borrow() == size {
+            return;
+        }
+        let _ = e.child.resize(size.cols, size.rows);
+        // 真实尺寸封段记环（nudge 临时尺寸从不走这里），恢复读最新值用。
+        if let Ok(mut feed) = e.child.feed.lock() {
+            feed.resize(size);
+        }
+        let _ = e.size_tx.send_replace(size);
+    }
+}
+
+/// 记录一个客户端上报的目标尺寸；逐维最小变化时应用到会话。
+async fn set_client_size(
+    handle: &Handle,
+    runtime: &WorkspaceRuntime,
+    client: ControllerId,
+    size: TermSize,
+) {
+    let changed = {
+        let mut e = handle.lock().await;
+        if !e.meta.alive {
+            return;
+        }
+        e.client_sizes.insert(client, size);
+        recompute_effective_size(&mut e)
+    };
+    if let Some(size) = changed {
+        apply_effective_size(handle, runtime, size).await;
+    }
 }
 
 fn info_of(entry: &SessionEntry) -> SessionInfo {
@@ -188,6 +262,18 @@ pub(crate) fn err_payload(code: &'static str, message: impl Into<String>) -> Vec
         message: message.into(),
     })
     .unwrap_or_default()
+}
+
+/// 会话权威几何帧（`Size`）：不占 `seq`，供客户端实时调整本地 VT 网格。
+async fn send_size_frame<W: AsyncWrite + Unpin>(
+    w: &Arc<Mutex<W>>,
+    size: TermSize,
+) -> io::Result<()> {
+    let body = serde_json::to_vec(&size).unwrap_or_else(|e| {
+        log::error!("failed to encode size frame: {e}");
+        Vec::new()
+    });
+    send_frame(w, MessageKind::Size, &body).await
 }
 
 /// 局域网监听句柄：由凭证控制器在开启时送入，关闭时中断 accept 与活跃 LAN 连接。
@@ -409,6 +495,9 @@ fn spawn_effect_runtime(
                             if let Ok(mut feed) = entry.child.feed.lock() {
                                 feed.resize(size);
                             }
+                            if *entry.size_tx.borrow() != size {
+                                let _ = entry.size_tx.send_replace(size);
+                            }
                         }
                     }
                 }
@@ -505,6 +594,8 @@ struct DaemonConn {
     client_id: ControllerId,
     /// 双方协商出的 `reattach-nudge-v1`：无此能力的旧客户端只收单流回放，不发 `Size`/不 nudge。
     reattach_nudge: bool,
+    /// 双方协商出的 `smallest-size-v1`：允许 observer 上报目标尺寸并按权威几何渲染。
+    smallest_size: bool,
     bound: Option<Handle>,
     /// 当前接入的转发任务（切换绑定/断开时 abort）。
     fwd: Option<tokio::task::JoinHandle<()>>,
@@ -514,10 +605,10 @@ struct DaemonConn {
 
 impl DaemonConn {
     /// 读帧失败（对端断开）后的清理：解绑 → 结束工作区接入 → 停快照转发。
-    async fn disconnect(&mut self, commands: &mpsc::UnboundedSender<WorkspaceCommand>) {
-        detach_conn(&mut self.bound, &mut self.fwd, self.client_id).await;
+    async fn disconnect(&mut self, runtime: &WorkspaceRuntime) {
+        detach_conn(&mut self.bound, &mut self.fwd, self.client_id, runtime).await;
         if self.workspace_attached {
-            let _ = commands.send(WorkspaceCommand::AttachEnded);
+            let _ = runtime.commands.send(WorkspaceCommand::AttachEnded);
         }
         if let Some(task) = self.workspace_forward.take() {
             task.abort();
@@ -543,6 +634,10 @@ async fn handle_conn(
         .capabilities
         .iter()
         .any(|cap| cap == capabilities::REATTACH_NUDGE_V1);
+    let smallest_size = accepted
+        .capabilities
+        .iter()
+        .any(|cap| cap == capabilities::SMALLEST_SIZE_V1);
     let git_enabled = accepted
         .capabilities
         .iter()
@@ -558,6 +653,7 @@ async fn handle_conn(
     let mut state = DaemonConn {
         client_id,
         reattach_nudge,
+        smallest_size,
         bound: None,
         fwd: None,
         workspace_attached: false,
@@ -568,7 +664,7 @@ async fn handle_conn(
         let (kind, payload) = match read_frame(&mut reader).await {
             Ok(f) => f,
             Err(_) => {
-                state.disconnect(&runtime.commands).await;
+                state.disconnect(&runtime).await;
                 return Ok(());
             }
         };
@@ -583,6 +679,7 @@ async fn handle_conn(
                 handle_attach(&mut state, &writer, &sessions, &runtime, &payload).await
             }
             MessageKind::Input => handle_input(&state, &writer, &payload).await,
+            MessageKind::AutoInput => handle_auto_input(&state, &payload).await,
             MessageKind::Resize => handle_resize(&state, &runtime, &payload).await,
             MessageKind::Close => handle_close(&sessions, &runtime, &payload).await,
             MessageKind::Shutdown => {
@@ -634,7 +731,7 @@ async fn handle_conn(
             _ => handle_unknown(&writer).await,
         };
         if let Err(error) = result {
-            state.disconnect(&runtime.commands).await;
+            state.disconnect(&runtime).await;
             return Err(error);
         }
     }
@@ -734,7 +831,7 @@ async fn handle_create(
         runtime.commands.clone(),
     );
     // 创建者自动绑定（首个接入 = controller）。
-    detach_conn(&mut state.bound, &mut state.fwd, state.client_id).await;
+    detach_conn(&mut state.bound, &mut state.fwd, state.client_id, runtime).await;
     let created = {
         let e = handle.lock().await;
         CreatedReply {
@@ -754,6 +851,7 @@ async fn handle_create(
             state.client_id,
             &runtime.mirror,
             state.reattach_nudge,
+            state.smallest_size,
         )
         .await?,
     );
@@ -788,7 +886,7 @@ async fn handle_attach(
         .await?;
         return Ok(());
     }
-    detach_conn(&mut state.bound, &mut state.fwd, state.client_id).await;
+    detach_conn(&mut state.bound, &mut state.fwd, state.client_id, runtime).await;
     state.bound = Some(handle.clone());
     log::info!("client {} attached to {}", state.client_id, req.id);
     state.fwd = Some(
@@ -798,6 +896,7 @@ async fn handle_attach(
             state.client_id,
             &runtime.mirror,
             state.reattach_nudge,
+            state.smallest_size,
         )
         .await?,
     );
@@ -863,45 +962,27 @@ async fn handle_resize(
     let req: ResizeRequest = serde_json::from_slice(payload)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad resize"))?;
     if let Some(h) = &state.bound {
-        let session_id = h.lock().await.meta.id.clone();
-        let workspace_pane = runtime
-            .mirror
-            .read()
-            .ok()
-            .is_some_and(|mirror| mirror.contains_key(&session_id));
-        if workspace_pane {
-            let (session_id, accepted) = {
-                let e = h.lock().await;
-                (
-                    e.meta.id.clone(),
-                    e.ownership.accepts_resize(state.client_id) && e.meta.alive,
-                )
-            };
-            if accepted {
-                let _ = runtime.commands.send(WorkspaceCommand::ResizePane {
-                    session_id,
-                    size: TermSize {
-                        cols: req.cols.max(1),
-                        rows: req.rows.max(1),
-                    },
-                });
-            }
-        } else {
-            // 临时会话不经过工作区 actor，直接调整 PTY。
-            let mut e = h.lock().await;
-            if e.ownership.accepts_resize(state.client_id) && e.meta.alive {
-                let size = TermSize {
-                    cols: req.cols.max(1),
-                    rows: req.rows.max(1),
-                };
-                let _ = e.child.resize(size.cols, size.rows);
-                // 真实尺寸封段记环（nudge 临时尺寸从不走这里），恢复读最新值用。
-                if let Ok(mut feed) = e.child.feed.lock() {
-                    feed.resize(size);
-                }
-            }
-        }
-        // observer 上报静默忽略（尺寸权威在 controller）。
+        let size = TermSize {
+            cols: req.cols.max(1),
+            rows: req.rows.max(1),
+        };
+        // 所有接入客户端的目标尺寸都参与逐维最小（observer 也计入）。
+        set_client_size(h, runtime, state.client_id, size).await;
+    }
+    Ok(())
+}
+
+/// 终端自动回包/焦点事件：不取得输入权，仅 controller 写入 PTY，observer 丢弃。
+async fn handle_auto_input(state: &DaemonConn, payload: &[u8]) -> io::Result<()> {
+    let Some(h) = &state.bound else {
+        return Ok(());
+    };
+    let mut e = h.lock().await;
+    if !e.meta.alive || e.ownership.controller() != Some(state.client_id) {
+        return Ok(());
+    }
+    if let Err(err) = e.child.write_all(payload) {
+        log::debug!("write auto input to pty failed: {err}");
     }
     Ok(())
 }
@@ -1094,14 +1175,22 @@ async fn detach_conn(
     bound: &mut Option<Handle>,
     fwd: &mut Option<tokio::task::JoinHandle<()>>,
     client: ControllerId,
+    runtime: &WorkspaceRuntime,
 ) {
     if let Some(t) = fwd.take() {
         t.abort();
     }
     if let Some(h) = bound.take() {
-        let mut e = h.lock().await;
-        if e.ownership.on_detach(client) == Some(OwnershipEvent::Released) {
-            e.meta.controller = None;
+        let changed = {
+            let mut e = h.lock().await;
+            if e.ownership.on_detach(client) == Some(OwnershipEvent::Released) {
+                e.meta.controller = None;
+            }
+            e.client_sizes.remove(&client);
+            recompute_effective_size(&mut e)
+        };
+        if let Some(size) = changed {
+            apply_effective_size(&h, runtime, size).await;
         }
     }
 }
@@ -1191,10 +1280,11 @@ async fn attach_and_stream(
     client: ControllerId,
     mirror: &OwnershipMirror,
     reattach_nudge: bool,
+    send_size: bool,
 ) -> io::Result<tokio::task::JoinHandle<()>> {
     // 订阅与快照之间无 `.await`：读线程"先推进环、再广播"的顺序
     // 保证订阅后到达的块序号一定大于快照序号，不丢不重。
-    let (out_rx, exit_rx, attached, start, prelude, segments) = {
+    let (out_rx, exit_rx, size_rx, applied_size, attached, start, prelude, segments) = {
         let mut e = handle.lock().await;
         if e.ownership.on_attach(client)
             == Some(OwnershipEvent::Takeover {
@@ -1205,6 +1295,8 @@ async fn attach_and_stream(
         }
         let out_rx = e.child.output_tx.subscribe();
         let exit_rx = e.exit_tx.subscribe();
+        let size_rx = e.size_tx.subscribe();
+        let applied_size = *e.size_tx.borrow();
         refresh_meta(&mut e);
         let (end_seq, prelude, segs) = e
             .child
@@ -1220,10 +1312,20 @@ async fn attach_and_stream(
         let attached = AttachedReply {
             session: info_of(&e),
             end_seq,
+            size: Some(applied_size),
         };
         let total: usize = segs.iter().map(|s| s.bytes.len()).sum();
         let start = end_seq.saturating_sub(total as u64);
-        (out_rx, exit_rx, attached, start, prelude, segs)
+        (
+            out_rx,
+            exit_rx,
+            size_rx,
+            applied_size,
+            attached,
+            start,
+            prelude,
+            segs,
+        )
     };
     let mut attached = attached;
     merge_ownership(&mut attached.session, mirror);
@@ -1272,32 +1374,50 @@ async fn attach_and_stream(
         writer.clone(),
         out_rx,
         exit_rx,
+        size_rx,
+        send_size.then_some(applied_size),
         id,
         attached.end_seq,
     ))
 }
 
-/// 转发任务：实时块（`seq > end_seq` 才发）与退出通知。
+/// 转发任务：实时块（`seq > end_seq` 才发）、几何变更与退出通知。
+/// `initial_size = Some` 表示协商了 `smallest-size-v1`，需要发送权威几何帧。
 fn spawn_forwarder(
     writer: Arc<Mutex<ConnWriter>>,
     mut rx: broadcast::Receiver<OutputChunk>,
     mut exit_rx: broadcast::Receiver<i32>,
+    mut size_rx: watch::Receiver<TermSize>,
+    initial_size: Option<TermSize>,
     id: String,
     end_seq: u64,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last = end_seq;
+        let send_size = initial_size.is_some();
+        let mut sent_size = initial_size;
+        let mut size_open = true;
         loop {
             tokio::select! {
                 msg = rx.recv() => match msg {
-                    Ok((seq, chunk)) => {
-                        if seq <= last {
+                    Ok(chunk) => {
+                        if chunk.seq <= last {
                             continue;
                         }
-                        last = seq;
-                        if send_frame(&writer, MessageKind::Output, &encode_output(seq, &chunk))
-                            .await
-                            .is_err()
+                        if send_size && sent_size != Some(chunk.size) {
+                            if send_size_frame(&writer, chunk.size).await.is_err() {
+                                break;
+                            }
+                            sent_size = Some(chunk.size);
+                        }
+                        last = chunk.seq;
+                        if send_frame(
+                            &writer,
+                            MessageKind::Output,
+                            &encode_output(chunk.seq, &chunk.bytes),
+                        )
+                        .await
+                        .is_err()
                         {
                             break;
                         }
@@ -1312,6 +1432,20 @@ fn spawn_forwarder(
                         continue;
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
+                },
+                changed = size_rx.changed(), if send_size && size_open => {
+                    match changed {
+                        Ok(()) => {
+                            let size = *size_rx.borrow_and_update();
+                            if sent_size != Some(size) {
+                                if send_size_frame(&writer, size).await.is_err() {
+                                    break;
+                                }
+                                sent_size = Some(size);
+                            }
+                        }
+                        Err(_) => size_open = false,
+                    }
                 },
                 code = exit_rx.recv() => {
                     let code = code.unwrap_or(-1);
@@ -1426,11 +1560,16 @@ async fn spawn_session(req: &CreateRequest) -> io::Result<Handle> {
         exit_code: None,
     };
     let (exit_tx, _) = broadcast::channel(1);
+    let effective_size = TermSize { cols, rows };
+    let (size_tx, _) = watch::channel(effective_size);
     Ok(Arc::new(Mutex::new(SessionEntry {
         child,
         ownership: Ownership::new(),
         meta,
         exit_tx,
+        client_sizes: HashMap::new(),
+        effective_size,
+        size_tx,
     })))
 }
 
@@ -1538,13 +1677,53 @@ mod tests {
     }
 
     #[test]
+    fn smallest_client_size_uses_component_min() {
+        let mut sizes = HashMap::new();
+        assert_eq!(min_client_size(&sizes), None);
+        sizes.insert(
+            1,
+            TermSize {
+                cols: 200,
+                rows: 50,
+            },
+        );
+        sizes.insert(
+            2,
+            TermSize {
+                cols: 100,
+                rows: 60,
+            },
+        );
+        assert_eq!(
+            min_client_size(&sizes),
+            Some(TermSize {
+                cols: 100,
+                rows: 50
+            })
+        );
+        sizes.remove(&2);
+        assert_eq!(
+            min_client_size(&sizes),
+            Some(TermSize {
+                cols: 200,
+                rows: 50
+            })
+        );
+    }
+
+    #[test]
     fn server_advertises_reattach_nudge_capability() {
         assert!(
             server_capabilities()
                 .iter()
                 .any(|cap| cap == capabilities::REATTACH_NUDGE_V1)
         );
-        for capability in [capabilities::GIT_V1, capabilities::NOTE_V1] {
+        for capability in [
+            capabilities::SMALLEST_SIZE_V1,
+            capabilities::AUTO_INPUT_V1,
+            capabilities::GIT_V1,
+            capabilities::NOTE_V1,
+        ] {
             assert!(
                 server_capabilities().iter().any(|cap| cap == capability),
                 "daemon should advertise {capability}"

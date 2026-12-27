@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use crossh_session::workspace::TermSize;
 use crossh_session::{Client, DaemonAddr, ServerEvent};
+use terminal::{RemoteOutbound, RemoteOutboundKind};
 use tokio::sync::mpsc;
 
 /// 接入的 daemon 目标：本机按需拉起，或显式地址（远端/多工作区 pane 归属）。
@@ -39,16 +41,23 @@ pub enum UiMsg {
         has_input: bool,
         cwd: Option<String>,
         reattach_nudge: bool,
+        /// 双方协商 `smallest-size-v1`：按 daemon 权威几何渲染、observer 也上报目标尺寸。
+        fit_smallest: bool,
+        /// 会话当前权威几何（`fit_smallest` 时有效）。
+        size: Option<TermSize>,
     },
     Bytes(Vec<u8>),
+    /// 会话权威几何实时变化（`fit_smallest`）。
+    Size(TermSize),
     /// 回放喂完（`ReplayEnd` 之后；空回放也发）：视图据此关闭回放抑制，
     /// 此后的查询应答恢复正常回写。见 `Terminal::replaying_remote`。
     ReplayDone,
     Exited,
-    /// 轮询到的输入权/cwd 变化。
+    /// 轮询到的输入权/cwd 变化；`reassert` = 本地输入可能刚完成接管，需重报尺寸。
     Meta {
         has_input: bool,
         cwd: Option<String>,
+        reassert: bool,
     },
     /// 链路死亡（daemon 不可达/会话消失），携带原因。
     Dead(String),
@@ -70,7 +79,7 @@ impl DaemonLink {
     pub fn spawn(
         target: LinkTarget,
         mode: LinkMode,
-        out_rx: async_channel::Receiver<Vec<u8>>,
+        out_rx: async_channel::Receiver<RemoteOutbound>,
         ui_tx: mpsc::UnboundedSender<UiMsg>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -101,7 +110,7 @@ fn daemon_runtime() -> &'static tokio::runtime::Runtime {
 async fn run_link(
     target: LinkTarget,
     mode: LinkMode,
-    out_rx: async_channel::Receiver<Vec<u8>>,
+    out_rx: async_channel::Receiver<RemoteOutbound>,
     mut cmd_rx: mpsc::UnboundedReceiver<LinkCmd>,
     ui_tx: mpsc::UnboundedSender<UiMsg>,
 ) {
@@ -138,10 +147,15 @@ async fn run_link(
     let id = attached.session.id.clone();
     // 能力门控：新+新走 daemon nudge；新 GUI+旧 daemon 单流显示且不抖。
     let reattach_nudge = client.supports_reattach_nudge();
+    let fit_smallest = client.supports_smallest_size();
+    let auto_input = client.supports_auto_input();
+    let mut has_input = attached.session.controller == Some(me);
     let _ = ui_tx.send(UiMsg::Attached {
-        has_input: attached.session.controller == Some(me),
+        has_input,
         cwd: attached.session.cwd.clone(),
         reattach_nudge,
+        fit_smallest,
+        size: attached.size,
     });
     if !attached.replay.is_empty() {
         let _ = ui_tx.send(UiMsg::Bytes(attached.replay));
@@ -157,13 +171,35 @@ async fn run_link(
     loop {
         tokio::select! {
              incoming = out_rx.recv() => match incoming {
-                 Ok(bytes) => {
+                 Ok(outbound) => {
+                     let bytes = outbound.bytes;
                      log::debug!("gui-send {}B: {:02x?}", bytes.len(), &bytes[..bytes.len().min(16)]);
-                     if client.input(&bytes).await.is_err() {
-                         break;
+                     match outbound.kind {
+                         RemoteOutboundKind::User => {
+                             if client.input(&bytes).await.is_err() {
+                                 break;
+                             }
+                             has_input = true;
+                             // 发送即接管（乐观更新，2s 轮询会纠正）；重报尺寸兜底旧 daemon。
+                             let _ = ui_tx.send(UiMsg::Meta {
+                                 has_input: true,
+                                 cwd: None,
+                                 reassert: true,
+                             });
+                         }
+                         RemoteOutboundKind::Auto => {
+                             if auto_input {
+                                 if client.auto_input(&bytes).await.is_err() {
+                                     break;
+                                 }
+                             } else if has_input {
+                                 // 旧 daemon 无 AutoInput：仅自认 controller 时才按 Input 发送。
+                                 if client.input(&bytes).await.is_err() {
+                                     break;
+                                 }
+                             }
+                         }
                      }
-                     // 发送即接管（乐观更新，2s 轮询会纠正）。
-                     let _ = ui_tx.send(UiMsg::Meta { has_input: true, cwd: None });
                  }
                 Err(_) => break,
             },
@@ -189,6 +225,9 @@ async fn run_link(
                     let _ = ui_tx.send(UiMsg::Exited);
                     break;
                 }
+                Ok(ServerEvent::Size(size)) => {
+                    let _ = ui_tx.send(UiMsg::Size(size));
+                }
                 Err(error) => {
                     let _ = ui_tx.send(UiMsg::Dead(format!("daemon link lost: {error}")));
                     break;
@@ -199,9 +238,11 @@ async fn run_link(
                 if let Ok(sessions) = client.list().await
                     && let Some(session) = sessions.iter().find(|s| s.id == id)
                 {
+                    has_input = session.controller == Some(me);
                     let _ = ui_tx.send(UiMsg::Meta {
-                        has_input: session.controller == Some(me),
+                        has_input,
                         cwd: session.cwd.clone(),
+                        reassert: false,
                     });
                 }
             }

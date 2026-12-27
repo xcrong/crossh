@@ -29,7 +29,7 @@ use crate::protocol::{
     ResizeRequest, SessionInfo, WorkspaceMutateReply, WorkspaceMutateRequest, decode_frame,
     decode_output, encode_frame,
 };
-use crate::workspace::{WorkspaceOp, WorkspaceSnapshot};
+use crate::workspace::{TermSize, WorkspaceOp, WorkspaceSnapshot};
 
 /// 握手等待上限（daemon 本地回环，常时毫秒级）。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -159,6 +159,8 @@ pub(crate) fn client_capabilities() -> Vec<String> {
         capabilities::OBSERVER_LOCAL_LAYOUT,
         capabilities::READONLY_BADGE,
         capabilities::REATTACH_NUDGE_V1,
+        capabilities::SMALLEST_SIZE_V1,
+        capabilities::AUTO_INPUT_V1,
         capabilities::GIT_V1,
         capabilities::NOTE_V1,
     ]
@@ -387,6 +389,18 @@ impl Client {
             .iter()
             .any(|c| c == capabilities::REATTACH_NUDGE_V1)
     }
+    /// 多 GUI 最小尺寸协商：observer 也可上报目标尺寸、按权威几何渲染。
+    pub fn supports_smallest_size(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|c| c == capabilities::SMALLEST_SIZE_V1)
+    }
+    /// 终端自动回包/焦点事件不取得输入权。
+    pub fn supports_auto_input(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|c| c == capabilities::AUTO_INPUT_V1)
+    }
     pub async fn connect() -> io::Result<Self> {
         let addr = connect_configured().await?;
         Self::connect_to(&addr).await
@@ -522,11 +536,17 @@ impl Client {
         Ok(Attached {
             session: attached.session,
             replay,
+            size: attached.size,
         })
     }
 
     pub async fn input(&mut self, bytes: &[u8]) -> io::Result<()> {
         send_frame(&mut self.writer, MessageKind::Input, bytes).await
+    }
+
+    /// 终端自动回包/焦点事件：不取得输入权，服务端仅 controller 写入 PTY。
+    pub async fn auto_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        send_frame(&mut self.writer, MessageKind::AutoInput, bytes).await
     }
 
     pub async fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
@@ -560,6 +580,11 @@ impl Client {
                     let ntf: ExitedNotice = serde_json::from_slice(&payload)
                         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad exited"))?;
                     return Ok(ServerEvent::Exited(ntf));
+                }
+                MessageKind::Size => {
+                    let size: TermSize = serde_json::from_slice(&payload)
+                        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad size"))?;
+                    return Ok(ServerEvent::Size(size));
                 }
                 MessageKind::Error => return Err(client_error(&payload)),
                 _ => {}
@@ -635,12 +660,18 @@ impl Client {
 pub struct Attached {
     pub session: SessionInfo,
     pub replay: Vec<u8>,
+    pub size: Option<TermSize>,
 }
 
 /// 服务端下行事件。
 pub enum ServerEvent {
-    Output { seq: u64, bytes: Vec<u8> },
+    Output {
+        seq: u64,
+        bytes: Vec<u8>,
+    },
     Exited(ExitedNotice),
+    /// 会话权威几何实时变化（`smallest-size-v1`）。
+    Size(TermSize),
 }
 
 async fn read_timeout<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<(MessageKind, Vec<u8>)> {
@@ -699,6 +730,7 @@ pub async fn run_command(argv: &[String], out: &mut dyn Write) -> io::Result<i32
                 out.flush()?;
             }
             ServerEvent::Exited(ntf) => return Ok(ntf.code),
+            ServerEvent::Size(_) => {}
         }
     }
 }
@@ -1165,7 +1197,11 @@ mod tests {
             tab_id: None,
             pane_id: None,
         };
-        let attached = AttachedReply { session, end_seq };
+        let attached = AttachedReply {
+            session,
+            end_seq,
+            size: None,
+        };
         encode_frame(MessageKind::Attached, &json(&attached)).expect("attached")
     }
 
@@ -1197,6 +1233,7 @@ mod tests {
             .unwrap();
         let attached = client.attach("s1").await.unwrap();
         assert_eq!(attached.replay, b"hello");
+        assert_eq!(attached.size, None);
         server.await.unwrap();
     }
 
@@ -1218,6 +1255,61 @@ mod tests {
             .unwrap();
         let attached = client.attach("s1").await.unwrap();
         assert_eq!(attached.replay, b"hello");
+        assert_eq!(attached.size, None);
+        server.await.unwrap();
+    }
+
+    /// 新 daemon 的 `AttachedReply.size` 进入回放结果，实时 `Size` 作为独立事件到达。
+    #[tokio::test]
+    async fn attach_returns_size_and_live_size_is_an_event() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let initial = TermSize {
+            cols: 100,
+            rows: 30,
+        };
+        let changed = TermSize { cols: 80, rows: 25 };
+        let session = SessionInfo {
+            id: "s1".to_string(),
+            cwd: None,
+            program: None,
+            controller: None,
+            alive: true,
+            exit_code: None,
+            project_id: None,
+            tab_id: None,
+            pane_id: None,
+        };
+        let attached = AttachedReply {
+            session,
+            end_seq: 0,
+            size: Some(initial),
+        };
+        let out = crate::protocol::encode_output(2, b"hi");
+        let end = ReplayEndMarker { end_seq: 0 };
+        let frames = vec![
+            encode_frame(MessageKind::Attached, &json(&attached)).unwrap(),
+            encode_frame(MessageKind::ReplayEnd, &json(&end)).unwrap(),
+            encode_frame(MessageKind::Size, &json(&changed)).unwrap(),
+            encode_frame(MessageKind::Output, &out).unwrap(),
+        ];
+        let server = tokio::spawn(fake_attach_once(listener, frames));
+        let mut client = Client::connect_to(&DaemonAddr::local(port, "tok"))
+            .await
+            .unwrap();
+        let attached = client.attach("s1").await.unwrap();
+        assert_eq!(attached.size, Some(initial));
+        match client.next_event().await.unwrap() {
+            ServerEvent::Size(size) => assert_eq!(size, changed),
+            _ => panic!("expected Size event"),
+        }
+        match client.next_event().await.unwrap() {
+            ServerEvent::Output { seq, bytes } => {
+                assert_eq!(seq, 2);
+                assert_eq!(bytes, b"hi");
+            }
+            _ => panic!("expected Output event"),
+        }
         server.await.unwrap();
     }
 
@@ -1225,6 +1317,8 @@ mod tests {
     fn client_declares_reattach_nudge_and_detects_agreement() {
         // 能力声明：新 GUI 必带 `reattach-nudge-v1`。
         assert!(client_capabilities().contains(&capabilities::REATTACH_NUDGE_V1.to_string()));
+        assert!(client_capabilities().contains(&capabilities::SMALLEST_SIZE_V1.to_string()));
+        assert!(client_capabilities().contains(&capabilities::AUTO_INPUT_V1.to_string()));
     }
 
     #[tokio::test]

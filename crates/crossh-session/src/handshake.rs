@@ -17,9 +17,19 @@ pub mod capabilities {
     /// 服务端在回放后发送 `ReplayEnd` 边界帧。
     /// 不支持的对端：把回放与实时同等追加显示，不依赖该帧也可用。
     pub const REPLAY_MARK: &str = "replay-mark";
-    /// observer 以自己尺寸本地排版，服务端不做尺寸租约。
-    /// 不支持的对端：忽略显示差异，输入所有权规则不变。
+    /// 旧观察策略：observer 以自己尺寸本地排版，服务端不做尺寸租约。
+    /// `smallest-size-v1` 协商后由最小权威几何接管；不支持的对端：忽略显示差异，
+    /// 输入所有权规则不变。
     pub const OBSERVER_LOCAL_LAYOUT: &str = "observer-local-layout";
+    /// 多 GUI 同时在线时，所有接入客户端都可上报目标 cols/rows，服务端取逐维最小
+    /// 作为会话权威几何并向协商方广播 `Size`（含实时变化）；observer 也可上报。
+    /// 不支持的对端：客户端只在 controller 时上报、服务端按旧 controller 尺寸生效，
+    /// GUI 仍以本地格子渲染。
+    pub const SMALLEST_SIZE_V1: &str = "smallest-size-v1";
+    /// 终端自动回包/焦点事件走 `AutoInput` 帧：不改变输入权，仅 controller 的字节写入 PTY。
+    /// 不支持的对端：新 GUI 对旧 daemon 仅在自认 controller 时把自动字节作为 `Input` 发出，
+    /// 否则丢弃；旧 GUI 发 `Input` 维持旧行为。
+    pub const AUTO_INPUT_V1: &str = "auto-input-v1";
     /// 只读观察者在失去输入权时显示只读标记。
     /// 不支持的对端：不显示标记，输入仍被服务端拒绝。
     pub const READONLY_BADGE: &str = "readonly-badge";

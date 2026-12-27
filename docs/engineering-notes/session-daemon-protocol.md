@@ -36,9 +36,16 @@ to be running at all"），帧格式照其切分：`u32` 小端长度 + 1 字节
 
 - 单会话单 controller：第二个接入者是 observer，只读 badge；
   observer 发输入即接管（服务端换主 + 广播，新 512 KiB 回放上限内）。
-- 尺寸：controller 上报（视图 paint 去重后发 Resize），observer 上报被
-  服务端静默忽略。alt-screen 程序在 observer 窗口重排错位是已知 artefact，
-  非回归。
+- 尺寸：协商 `smallest-size-v1` 后，所有接入客户端（含 observer，视图
+  paint 去重后）都上报目标 `Resize {cols,rows}`；服务端保存每客户端目标，
+  会话权威几何取逐维最小，变化时通过 `Size=22` 帧广播给协商客户端；客户端
+  按权威几何重建本地 VT 网格（大于权威尺寸的窗口留空白）。输入权变化不改
+  尺寸；断开移除该客户端目标并重算。旧 daemon/旧 GUI 维持 controller 独占。
+- alt-screen 程序在 observer 窗口重排错位在旧配对仍存在；新配对统一最小
+  几何后两个在线 GUI 都按同一权威几何显示。
+- 自动回包与焦点上报经 `RemoteOutboundKind::Auto` → `AutoInput=29` 帧
+  （`auto-input-v1`）：不取得输入权，仅 controller 的字节写入 PTY，observer
+  的丢弃；旧 daemon 下新 GUI 仅在自认 controller 时按 `Input` 发，否则丢弃。
 
 ## 重放抑制：旧查询不得重放回答
 
@@ -90,4 +97,5 @@ to be running at all"），帧格式照其切分：`u32` 小端长度 + 1 字节
 `WorkspaceSnapshot`, `WorkspaceActor`, `revision`, `expected_revision`,
 `workspace-v1`, 协议 v3, 递归分屏, `durable`, `storage_error`,
 `workspace.json`, `CROSSH_CONFIG_DIR`, `daemon.error`, 升级恢复, 自动重启,
-`ensure_daemon`, `Shutdown`
+`ensure_daemon`, `Shutdown`, `smallest-size-v1`, `smallest-size`,
+`auto-input-v1`, `AutoInput`, `RemoteOutboundKind`, 最小尺寸, 权威几何

@@ -123,6 +123,7 @@ async fn cli_full_cycle() {
         match event {
             crossh_session::ServerEvent::Output { bytes, .. } => seen.extend_from_slice(&bytes),
             crossh_session::ServerEvent::Exited(_) => panic!("session exited early"),
+            crossh_session::ServerEvent::Size(_) => {}
         }
     }
     // c2 在回放上限内看到同一段输出。
@@ -137,6 +138,7 @@ async fn cli_full_cycle() {
         match event {
             crossh_session::ServerEvent::Output { bytes, .. } => joined.extend_from_slice(&bytes),
             crossh_session::ServerEvent::Exited(_) => break,
+            crossh_session::ServerEvent::Size(_) => {}
         }
     }
     // capture 读到同一段输出。
