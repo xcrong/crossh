@@ -3,7 +3,7 @@
 ## 1. 协议与 daemon 数据服务
 
 - [ ] 1.1 在 `crossh-session` 追加 `git-v1` / `note-v1` 能力常量（含「不支持时怎么办」注释）并同时加入 `server_capabilities` / `client_capabilities` 与声明断言；在 `protocol.rs`（或独立 `data_protocol.rs`）追加 `GitRequest` / `GitReply` / `NoteRequest` / `NoteReply` 帧、带 `request_id` / 分片序号 / 结束标记的载荷与 `op_id` 字段；为 `crossh-core` Git 查询/操作结果类型补 `serde`。在 `crossh-core` 抽取公共凭据脱敏并在 `command_error` / `git_result` / `git_remote` 等所有 Git `CommandFailed` 出口应用（替换 `git_worktree` 私有副本）；笔记失败保留稳定码 `empty_content` / `content_too_large` / `not_found`。验证 `cargo test -p crossh-session handshake`、`cargo test -p crossh-session protocol`、Git 类型序列化往返与脱敏 fixture 测试通过，`rg` 确认新帧只追加且既有未知 kind 跳过不回归。
-- [ ] 1.2 新建独立 RPC 处理模块（如 `crates/crossh-session/src/serve_data.rs` + `data_protocol.rs`，`serve.rs` 只保留帧路由）接入 Git / 笔记请求：仅处理已认证且协商对应能力的连接；握手首帧非 `Hello` 先回固定 `ErrorPayload` 再关闭，已认证畸形 `Git` / `Note` 帧回固定错误并保持连接与清理，不进入仓库/笔记操作。Git 分支调用现有 `crossh-core` 函数并 `spawn_blocking`；写操作用 daemon 级 `tokio::sync::Mutex` 串行化，取锁有界等待 30s 超时返回 `busy`，用 owned guard 移入 blocking 闭包；读查询并发，`push/pull/fetch/fetch-all` 归写类。每连接限制在途请求与队列；结果分片（通用单请求重组上限 64 MiB，笔记 `list/search` 256 MiB）且断线/超时丢弃未完成重组缓冲。笔记分支持有单个共享 `Mutex<Option<NoteStore>>` 单飞懒打开（失败不缓存）、daemon 写锁串行、接受带保留期的 purge 请求并回传 `recovered_from`，以 `op_id` LRU 表保证 create/update 重试幂等；日志/错误不打印 token、配对串、笔记正文或完整请求载荷。验证新增 `remote_data` 定向测试覆盖：能力缺失/握手前/畸形请求不泄数据、写锁 busy/串行、分片与超限/断线清理、单飞首开/恢复提示/purge、`op_id` 重试不重复、断线后不破坏清理。
+- [ ] 1.2 新建独立 RPC 处理模块（如 `crates/crossh-session/src/serve_data.rs` + `data_protocol.rs`，`serve.rs` 只保留帧路由）接入 Git / 笔记请求：仅处理已认证且协商对应能力的连接；握手首帧非 `Hello` 先回固定 `ErrorPayload` 再关闭，已认证畸形 `Git` / `Note` 帧回固定错误并保持连接与清理，不进入仓库/笔记操作。Git 分支调用现有 `crossh-core` 函数并 `spawn_blocking`；写操作用 daemon 级 `tokio::sync::Mutex` 串行化，取锁有界等待 30s 超时返回 `busy`，用 owned guard 移入 blocking 闭包；读查询并发，`push/pull/fetch/fetch-all` 归写类。每连接限制在途请求与队列；结果分片（通用单请求重组上限 64 MiB，笔记 `list/search` 256 MiB）且断线/超时丢弃未完成重组缓冲。笔记分支持有单个共享 `Mutex<Option<NoteStore>>` 单飞懒打开（失败不缓存）、daemon 写锁串行、接受带保留期的 purge 请求并回传 `recovered_from`，以 `op_id` LRU 表保证 create/update 在同一 daemon 进程内的重试幂等（daemon 重启后丢失，不去重）；日志/错误不打印 token、配对串、笔记正文或完整请求载荷。验证新增 `remote_data` 定向测试覆盖：能力缺失/握手前/畸形请求不泄数据、写锁 busy/串行、分片与超限/断线清理、单飞首开/恢复提示/purge、`op_id` 同进程重试不重复、断线后不破坏清理。
 - [ ] 1.3 更新 `crates/crossh-session/README.md` 记录新增能力、帧、模块归属、认证门控、分片/并发上限与目标隔离；验证 `scripts/check-architecture.sh` 对零 GPUI、文件行数约束通过且 `rg` 无业务代码堆进 `serve.rs`。
 
 ## 2. 数据客户端与 Git 数据源
@@ -15,7 +15,7 @@
 
 ## 3. 笔记后端与 Note Viewer
 
-- [ ] 3.1 在 `crossh-session::data` 增加 `NoteBackend`（Local 包装 `NoteStore`，Remote 经 `DataClient`）并保留稳定错误码透传；为 `crossh-note-view` 增加 `crossh-session` 依赖，把列表、检索、保存、删除、恢复、置顶与 purge 请求改为后台执行，并实现挂起意图状态机（Select/New/Reload/Close/Delete/Restore/Pin + 代际 + 目标 id + `op_id`）：在途保存/删除等推迟切换/新建/关窗，成功才落地；失败/超时保留草稿、脏状态、旧列表并显示可重试错误；读取失败保留旧列表；`recovered_from` 展示备份恢复提示；`op_id` 重试不重复 create。把 `window.rs` 的落库/删除/置顶/关窗分支拆到独立动作模块以保持 <2000 行。验证 `cargo test -p crossh-note-view` 定向覆盖本地直连 `NoteStore`、远端 CRUD/检索与错误码、保存中断不切笔记、迟到回执不覆盖新编辑、关窗/新建挂起重放、断线重试与 `op_id` 去重、purge 触发，并跑 `scripts/check-architecture.sh`。
+- [ ] 3.1 在 `crossh-session::data` 增加 `NoteBackend`（Local 包装 `NoteStore`，Remote 经 `DataClient`）并保留稳定错误码透传；为 `crossh-note-view` 增加 `crossh-session` 依赖，把列表、检索、保存、删除、恢复、置顶与 purge 请求改为后台执行，并实现挂起意图状态机（Select/New/Reload/Close/Delete/Restore/Pin + 代际 + 目标 id + `op_id`）：在途保存/删除等推迟切换/新建/关窗，成功才落地；失败/超时保留草稿、脏状态、旧列表并显示可重试错误；读取失败保留旧列表；`recovered_from` 展示备份恢复提示；`op_id` 同进程重试不重复 create（daemon 重启后不去重）。把 `window.rs` 的落库/删除/置顶/关窗分支拆到独立动作模块以保持 <2000 行。验证 `cargo test -p crossh-note-view` 定向覆盖本地直连 `NoteStore`、远端 CRUD/检索与错误码、保存中断不切笔记、迟到回执不覆盖新编辑、关窗/新建挂起重放、断线重试与 `op_id` 同进程去重、purge 触发，并跑 `scripts/check-architecture.sh`。
 - [ ] 3.2 主窗口与命令面板解除远端笔记入口禁用，按活动槽位协商能力决定入口可用，远端目标传 `--remote-binding <name>`；`crossh-note` 支持读取该参数并从保存绑定读取凭证（无 token 进 argv），远端模式只打开 daemon 侧笔记库且不回退本机库；更新 `locales/zh-CN.yml` / `locales/en.yml` 的远端加载、保存、连接、错误文案。验证现有文案 key 中英集合相等测试通过、无能力隐藏/禁用、有 `note-v1` 打开远端目标、编辑/删除/置顶不串本机或另一远端数据。
 
 ## 4. 独立查看器目标身份与单实例
@@ -26,7 +26,7 @@
 
 ## 5. 集成验证与发布检查
 
-- [ ] 5.1 增加跨模块集成测试（临时仓库 + 临时 `note.db` + 真实 daemon/TLS 或本地回环测试端点）：远端模式下 Git 查询/写操作改变远端仓库与状态栏、Note CRUD/检索/错误码写入 daemon 库；未协商能力时入口禁用且无本地回退；断线/超时产生可见错误并在重连后恢复；`op_id` 重试不重复；凭据脱敏；查看器 argv/日志不含 token 或正文；本机与远端同路径/同名重配不串数据。验证定向测试通过，且不运行 `cargo test --workspace` 全量套件。
+- [ ] 5.1 增加跨模块集成测试（临时仓库 + 临时 `note.db` + 真实 daemon/TLS 或本地回环测试端点）：远端模式下 Git 查询/写操作改变远端仓库与状态栏、Note CRUD/检索/错误码写入 daemon 库；未协商能力时入口禁用且无本地回退；断线/超时产生可见错误并在重连后恢复；`op_id` 同进程重试不重复（daemon 重启后不去重）；凭据脱敏；查看器 argv/日志不含 token 或正文；本机与远端同路径/同名重配不串数据。验证定向测试通过，且不运行 `cargo test --workspace` 全量套件。
 - [ ] 5.2 运行 `cargo fmt --all -- --check`、`scripts/check-architecture.sh`、`cargo clippy`（macOS 本地门禁）以及改动 crate 的定向测试（`crossh-session`、`crossh-core`、`crossh-git-view`、`crossh-note-view`、`cargo test --bin crossh`）；确认 `.github/workflows/ci.yml` 的 Windows/Linux `cargo check` 覆盖新增跨平台代码，若有平台专属测试则在 handoff 中具名对应 CI job。
 
 ## Workflow follow-up

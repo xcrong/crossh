@@ -4,7 +4,7 @@
 
 ### Requirement: 远端模式隔离本地路径与本地附属能力
 
-连接到远端 daemon 时，打开项目根 MUST NOT 要求该路径在当前设备存在；路径存在性与 pane 可用性 MUST 以远端 daemon 快照中的状态（如 `ProjectRootMissing`、`CwdMissing`）为准。远端模式下，依赖本机文件与本机进程且未由远端 daemon 提供的能力 MUST 隐藏或禁用：系统监控、编辑器打开、链接预览、临时终端及其他本机附属能力。Git Viewer 与 Note Viewer MUST 仅在 daemon 协商提供对应远端数据能力（`git-v1` / `note-v1`）时可用，且其数据与操作 MUST 只针对该 daemon；能力缺失时 MUST 保持隐藏或禁用，MUST NOT 回退访问本机仓库或本机笔记库。远程连接中断时，GUI MUST 保留最后布局并按既有重连循环恢复，连接失败原因 MUST 在状态栏可观察。
+连接到远端 daemon 时，打开项目根 MUST NOT 要求该路径在当前设备存在；路径存在性与 pane 可用性 MUST 以远端 daemon 快照中的状态（如 `ProjectRootMissing`、`CwdMissing`）为准。远端模式下，依赖本机文件与本机进程且未由远端 daemon 提供的能力 MUST 隐藏或禁用：系统监控、编辑器打开、链接预览、临时终端及其他本机附属能力。Git Viewer 与 Note Viewer MUST 仅在 daemon 协商提供对应远端数据能力（`git-v1` / `note-v1`）时可用，且其数据与操作 MUST 只针对该 daemon；能力缺失时 MUST 保持隐藏或禁用，MUST NOT 回退访问本机仓库或本机笔记库。能力缺失仅关闭对应入口并按共同能力继续连接，不属于协议版本降级；协议版本不一致仍 MUST 在握手阶段拒绝。远程连接中断时，GUI MUST 保留最后布局并按既有重连循环恢复，连接失败原因 MUST 在状态栏可观察。
 
 #### Scenario: 打开仅存在于远端的路径
 

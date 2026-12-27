@@ -134,6 +134,13 @@
 - **C12 → 已关闭**：`specs/remote-git/spec.md:105,119-123` 与 `specs/remote-note/spec.md:94,108-112` 新增查看器 argv/日志不含令牌/配对串/正文的 Requirement/Scenario；`design.md:64,73` 要求 `RemoteBinding`/`DaemonAddr` 手写脱敏 `Debug` 并禁止打印完整载荷/正文；`tasks.md:6,11,23` 列断言测试。
 - **P2 同步收敛**：`specs/remote-crossh/spec.md:7,26` 补临时终端与其他本机附属能力；`proposal.md:32,36` 补 README 文档范围与共享脱敏；`tasks.md:13,23` 修正主 bin 测试命令与窗口测试归属；`tasks.md:11,24` 明确长连接/`op_id`/目标端口隔离；`design.md:74` 更正旧 daemon 行为；`tasks.md:11` 明确脱敏 `Debug` 与日志断言。
 
+## 第二轮复核补记（2026-12-27）
+
+独立复核发现 2 处残留问题，已修订规划产物并复跑 `openspec validate remote-git-note --strict` 通过，结论维持**通过**：
+
+- **F1（规格与设计不一致）**：`specs/remote-note/spec.md:55` 原要求保存/新建重试无条件不产生重复笔记，而 `design.md:37` 的 `op_id` 幂等表为内存 LRU、重启丢失。已把不重复保证限定为「同一 daemon 进程未重启」，同步更新场景（`specs/remote-note/spec.md:70-75`）、`design.md` 决策 2 与 Risks、`tasks.md` 1.2/3.1/5.1 验收措辞；daemon 重启后重试按新请求处理，该已知上限写入 Risks（持久化去重需改 `note.db` schema，本期不做）。
+- **F2（措辞张力）**：`specs/remote-crossh/spec.md:7` 明确能力缺失仅关闭对应入口、连接按共同能力继续，不属于协议版本降级；协议版本不一致仍按主规格在握手阶段拒绝。
+
 ## 条件状态
 
 - C1–C12：**全部关闭**（规划层面；实现验收测试已列入 `tasks.md` 1.1–5.2，归档前复核）。
