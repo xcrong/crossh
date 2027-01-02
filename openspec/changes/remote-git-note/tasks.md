@@ -29,8 +29,17 @@
 - [x] 5.1 增加跨模块集成测试（临时仓库 + 临时 `note.db` + 真实 daemon/TLS 或本地回环测试端点）：远端模式下 Git 查询/写操作改变远端仓库与状态栏、Note CRUD/检索/错误码写入 daemon 库；未协商能力时入口禁用且无本地回退；断线/超时产生可见错误并在重连后恢复；`op_id` 同进程重试不重复（daemon 重启后不去重）；凭据脱敏；查看器 argv/日志不含 token 或正文；本机与远端同路径/同名重配不串数据。验证定向测试通过，且不运行 `cargo test --workspace` 全量套件。
 - [x] 5.2 运行 `cargo fmt --all -- --check`、`scripts/check-architecture.sh`、`cargo clippy`（macOS 本地门禁）以及改动 crate 的定向测试（`crossh-session`、`crossh-core`、`crossh-git-view`、`crossh-note-view`、`cargo test --bin crossh`）；确认 `.github/workflows/ci.yml` 的 Windows/Linux `cargo check` 覆盖新增跨平台代码，若有平台专属测试则在 handoff 中具名对应 CI job。
 
+## 6. 远端临时终端
+
+- [ ] 6.1 在 `crossh-session` 追加 `remote-scratch-v1` 能力常量（含「不支持时怎么办」注释）并加入 `server_capabilities` / `client_capabilities` 与声明断言；`CreateRequest` 追加 `#[serde(default)] scratch: bool` 并同步所有构造点；`serve.rs` 的 `handle_create` 接收本次连接的 `remote` 标志与协商能力：`scratch: true` 仅在远端连接已协商 `remote-scratch-v1` 时接受，否则回固定 `capability_required` 且不创建会话；远端 scratch 忽略客户端 `cwd` / `env`、拒绝非空 `command`，由 daemon 解析用户主目录作为初始 cwd、使用 daemon 自身环境（既有 `env: None` 路径），会话不绑定工作区/不进快照，非 scratch 的本地与远端 `Create` 保持原语义。验证 `cargo test -p crossh-session` 定向测试覆盖：两端能力声明、未协商 scratch 拒绝且连接存活、远端 scratch 使用 daemon 主目录/环境且忽略客户端值、主目录失败报错、scratch 不出现在工作区快照、本地与 `crossh run` 创建不回归。
+- [ ] 6.2 在 `crossh-terminal-view` 扩展 `TerminalView` / `DaemonLink`：新增远端 scratch 创建目标（`LinkTarget::Address` + `LinkMode` scratch 变体，`Client` 新增发送 `scratch: true, cwd: None, env: None` 的方法），`from_daemon_create` 保持本地路径（本机 home + 调用方环境）；发送 scratch 前校验 `Client` 握手协商结果包含 `remote-scratch-v1`，未协商不发请求并显示可见错误；远端不传客户端 cwd/env/initial_cwd，cwd 以 daemon `Attached` / `Meta` 为准；链路 `Dead` / `Closed` 对 scratch 清空并可由下次打开重建。验证 `cargo test -p crossh-terminal-view` 定向覆盖：remote target 走 TLS 地址与 scratch 请求、未协商能力不发请求、请求帧不含客户端 cwd/env、本地路径请求不变、Dead/Closed 状态与重建语义。
+- [ ] 6.3 主窗口解除远端临时终端整块禁用并接入能力门控与目标隔离：`src/features/workspace/shell/scratch.rs` 的 toggle/show/ensure 与 `command_palette.rs` 的 `PaletteAvailability::toggle_scratch`、`view.rs` 状态栏按钮改为按活动槽位 `supports(REMOTE_SCRATCH_V1)`（本地槽始终启用），无能力远端隐藏/禁用且不回退本机；`ensure_scratch_terminal` 按当前槽位目标（Local 或 Remote { name, fingerprint } + addr）创建，`scratch_initial_cwd` 只用于本地；`workspaces.rs` 切换/重配时比较目标身份变化，变化则关闭旧临时会话并清空视图/订阅，下次打开在新目标创建；退出/关闭保持有界 `Close` 宽限。验证 `cargo test --bin crossh` 定向覆盖：命令面板可用性（本地 true、无能力远端 false、协商后 true）、状态栏/切换目标关闭旧会话与同目标复用、远端不调用本机 home/daemon、`Dead` / `Closed` 后重建。
+- [ ] 6.4 更新 `crates/crossh-session/README.md`、`crates/crossh-terminal-view/README.md`、`docs/architecture.md` 记录 `remote-scratch-v1`、`CreateRequest.scratch` 语义、远端临时终端 cwd/env 归属、能力门控与目标隔离；确认 `scripts/check-architecture.sh` 通过且新增逻辑层零 GPUI、文件行数 <2000。
+- [ ] 6.5 增加跨模块集成测试（真实 daemon/TLS 或本地回环测试端点）：协商 `remote-scratch-v1` 后远端临时终端在 daemon 主目录/daemon 环境创建并正常输入输出、尺寸与关闭，`crossh ls` 角色为空且不在工作区快照；客户端本机 cwd/env/主目录有意与远端不同且不被远端使用；未协商能力的远端连接发 scratch 被拒且不建会话；旧 daemon 无能力时 GUI 隐藏入口不回退本机；活动目标切换关闭旧会话再新建；`cargo fmt --all -- --check`、`scripts/check-architecture.sh`、`cargo clippy`（macOS 门禁）与定向测试通过。
+
 ## Workflow follow-up
 
+- 2026-12-27 追加范围修订：把远端临时终端纳入同一远端能力协商与目标隔离路径（`tasks.md` 6.1–6.5 未完成）；实现与复核前该 change 维持未完成状态，归档前需关闭追加评审条件并重新运行 validate。
 - 初审 C1–C12 的规划修订已关闭；实现阶段按 tasks 验收测试逐条落实，任何新增设计变更回写 `review.md` 并在归档前确认条件全部关闭。
 - 实现阶段对齐：`op_id` 幂等缓存为按操作类型隔离的有界 LRU（256 条 / 16 MiB），仅保证 daemon 未重启且结果未淘汰前的重试去重；淘汰或重启后按新请求处理，与 `specs/remote-note/spec.md` 和 `design.md` 一致。
 - 实现完成后检查 `review.md` 标记与 `openspec validate remote-git-note --strict`，再按归档流程归档本 change。

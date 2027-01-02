@@ -193,3 +193,36 @@
 - 定向测试（全部通过，未跑 `cargo test --workspace` 全量）：`crossh-core --lib` 206、`crossh-session --lib` 153、`crossh-session --test remote_data` 1、`crossh-git-view --lib` 43、`crossh-note-view --lib` 74、`crossh-ui-component --lib` 15、`--bin crossh` 105、`--bin crossh-git` 2、`--bin crossh-note` 2。
 - 本地为 Linux x86_64，仅执行上述本地检查；macOS arm64 门禁与 Windows/Linux CI 专项行为按 `AGENTS.md` 交由 `.github/workflows/ci.yml` 的 `macos-quality`、`windows-check`、`linux-check` 作业覆盖（Windows/Linux `cargo test -p crossh-session` 会运行新增 `remote_data` 集成测试）。
 - 实现阶段复核条件（SpecCoverage C1–C4、ArchProtocol 必须修复项）已全部关闭；最终 verdict：**通过**。
+
+## 追加范围评审：远端临时终端走远端 daemon（2026-12-27）
+
+- 评审对象：更新后的 `proposal.md` / `specs/remote-crossh/spec.md` / `design.md` / `tasks.md`（新增 `tasks.md` 6.1–6.5）。
+- 结论：**通过（规划修订）**；实现待 `tasks.md` 6.1–6.5 完成，实现后按本节条件补充测试证据，归档前复核。
+- 说明：按 `AGENTS.md — OpenSpec Change Review Gate` 对追加范围做只读对照真实代码评审；未修改实现代码，未运行 Cargo 测试。
+
+### 现状核验
+
+| 主张 | 证据 | 结论 |
+| --- | --- | --- |
+| 临时终端本地走 daemon 会话协议，但创建路径固定连本机 | `src/features/workspace/shell/scratch.rs:66-68` 调 `TerminalViewEntity::from_daemon_create`；`crates/crossh-terminal-view/src/view.rs:234-252` 固定 `LinkTarget::Local`；`crates/crossh-terminal-view/src/daemon_link.rs:19-21,112-137` 已支持 `LinkTarget::Address` 与 `Client::connect_to` | 成立；远端只需新增目标路由，无需新帧 |
+| 本地临时终端使用客户端本机 cwd/环境，不能原样发给远端 | `scratch.rs:82-89` 用本机 `dirs::home_dir()` + `normalize_local_cwd`；`crates/crossh-session/src/client.rs:457-470` 的 `create_shell` 发送 `caller_env()`；daemon 以 `client.rs:120-130` 的临时目录 cwd 启动，`spawn_session`（`crates/crossh-session/src/serve.rs:1510-1525`）在 `env: None` 时回落 daemon 环境，`spawn.rs:245-247` 仅在 `cwd: Some` 时设置 cwd | 成立；需 daemon 侧解析主目录/环境并忽略客户端字段 |
+| 远端 `Create` 目前未做能力门控，仅 `Shutdown` 被拒 | `crates/crossh-session/src/serve.rs:675-698` 的 `MessageKind::Create` 不接收 `remote`/协商能力，`handle_create`（`:814-846`）直接 `spawn_session`；`handshake.rs:10,12-48` 已有能力交集模式与 `capability_required` 先例（`serve_data.rs:395,449`） | 成立；需把连接 `remote` 标志与能力传入 `handle_create` |
+| 主窗口当前按整块 `remote_mode` 禁用并清理临时终端 | `src/features/workspace/shell/scratch.rs:16-30`；`src/features/workspace/view.rs:790-807`；`src/features/workspace/command_palette.rs:91-99`（单测 `:1105-1160`）；`src/features/workspace/shell/workspaces.rs:398-403` 切到远端即 `close_scratch_for_shutdown` | 成立；需改为按槽位能力门控并按目标身份切换清理 |
+| 现有能力来源可直接复用 | `crates/crossh-session/src/handshake.rs:12-48`；`crates/crossh-session/src/client.rs:872-873,977`（已保留 `HandshakeOk.capabilities`）；`src/features/workspace/shell/workspaces.rs:96-112`（`WorkspaceSlot::supports` / `apply_capabilities`） | 成立；追加 `remote-scratch-v1` 即可复用门控 |
+| 退出宽限与临时会话不进工作区布局 | `src/features/workspace/shell/scratch.rs:48-60` 与 `quit.rs:83-` 的 1.5s Close 宽限；`serve.rs:814-846` 的 `Create` 不绑定工作区快照；本地临时会话 `ROLE=none` 语义 | 成立；复用既有生命周期即可 |
+
+### 追加评审条件（规划层面已关闭）
+
+| 编号 | 条件 | 关闭方式 |
+| --- | --- | --- |
+| S1 | 远端 scratch 的初始 cwd/环境必须由 daemon 解析，客户端不得发送本机主目录/cwd/env；daemon 不得回落到临时目录 | `specs/remote-crossh/spec.md` ADDED Requirement 明确 daemon 主目录/daemon 环境与禁止回退本机；`design.md` 决策 8 定义 `scratch` 标志、daemon 侧解析与失败报错；`tasks.md` 6.1/6.2/6.5 列入测试 |
+| S2 | 旧 daemon/旧客户端兼容与能力门控：未协商时不发送 scratch、UI 隐藏/禁用、daemon 拒绝未协商 scratch 且连接存活、非 scratch 的本地/远端 Create 不回归 | `design.md` 决策 8 明确 `remote-scratch-v1` + `CreateRequest` `#[serde(default)] scratch` 与 `capability_required`；spec 场景「未协商能力时禁用并拒绝创建」「旧 daemon 缺少远端能力」；`tasks.md` 6.1/6.3 |
+| S3 | 目标隔离：单例 scratch 不能跨本地/不同远端/同名换指纹复用；切换目标关闭旧会话并在新目标懒创建 | `specs/remote-crossh/spec.md` 场景「切换目标不复用旧会话」；`design.md` 决策 8 按目标身份比较并清理；`tasks.md` 6.3/6.5 |
+| S4 | 生命周期与失败：隐藏复用、退出/切换显式 Close、有界等待、Dead/Closed 后可重建、不阻塞退出、会话不进入工作区布局 | spec ADDED Requirement 与场景「隐藏复用与显式关闭」「断线或创建失败显示错误」；`design.md` 决策 8；`tasks.md` 6.2/6.3/6.5 |
+| S5 | 门控调用点完整且现有测试同步更新：`scratch.rs` toggle/show/ensure、`view.rs:790-807`、`command_palette.rs:91-99` 与 `palette_availability_uses_real_slot_capabilities` 断言、`workspaces.rs:398-403` 切换逻辑 | `tasks.md` 6.3 逐项点名并列出测试；`proposal.md`/`design.md` Impact 与决策 8 一致 |
+| S6 | 文档与验证：README/architecture 记录新能力与语义，定向测试与 fmt/architecture/clippy 门禁 | `tasks.md` 6.4/6.5 |
+
+### 核验结果
+
+- `openspec validate remote-git-note --strict` → `Change 'remote-git-note' is valid`。
+- 追加范围改动仅规划产物，未修改任何 Rust 源码；`tasks.md` 由 14/14 变为 14/19（实现尚未开始），归档前须完成 6.1–6.5 并按本节条件复核。

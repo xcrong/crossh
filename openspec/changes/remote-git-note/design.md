@@ -8,6 +8,7 @@
 - 主 GUI 按 `WorkspaceKey::{Local, Remote(name)}` 同时连接本地与全部远端绑定；`RemoteBinding`（含 host/port/fingerprint/token）由 `crossh_session::remote` 保存在用户配置中，主 GUI、设置与托盘等读取；查看器只接收绑定标识并自行读取保存凭证。
 - `crossh-git-view` 的 `session.rs` 是零 GPUI 状态机，已有 `GitOperation` 枚举；`window.rs` 直接调用 `crossh_core::git_*`。`crossh-note-view` 直接持有 `crossh_note::NoteStore`，部分调用在主线程同步执行。两者都是独立进程，各自经 `single_instance` 的单窗口模型复用本地路径。
 - 纯逻辑边界：`crossh-session` / `crossh-note` / `crossh-core` 零 GPUI；独立二进制是薄装配；单个源文件 <2000 行、函数 <100 行。
+- 临时终端目前只在本地模式可用：`TerminalView::from_daemon_create` 固定 `LinkTarget::Local`，`scratch_initial_cwd` 使用客户端本机 `dirs::home_dir()`，`Client::create_shell` 发送客户端 `caller_env()`；主窗口在 `remote_mode` 下于状态栏、命令面板、toggle/show 与切换工作区处隐藏/禁用/关闭它。`DaemonLink`/`Client::connect_to` 已支持 `LinkTarget::Address(DaemonAddr)` 的 TLS + 令牌连接，`serve.rs` 当前只对 `Shutdown` 限制远端连接，`Create` 未做远端区分。
 
 ## Goals / Non-Goals
 
@@ -17,10 +18,11 @@
 - Git Viewer、主窗口状态栏 Git 状态与 Note Viewer 复用同一套 UI/状态机，仅替换数据源；本地模式路径与行为保持不变。
 - 客户端/daemon 新旧版本能力协商降级，不因缺少远端数据能力影响既有会话与工作区功能。
 - 本地与各远端、以及远端路径之间严格按目标身份隔离，令牌不进入独立进程命令行或日志。
+- 远端临时终端复用既有终端会话协议与能力协商（`remote-scratch-v1`），在活动远端 daemon 创建并由 daemon 解析主目录与环境；本地临时终端保持原行为。
 
 **Non-Goals:**
 
-- 不把 Git/笔记解析逻辑复制到客户端或 daemon 两份；不新增通用 shell `exec` 代理。
+- 不把 Git/笔记解析逻辑复制到客户端或 daemon 两份；不新增通用 shell `exec` 代理（远端临时终端仅复用既有终端会话协议创建交互 shell，不提供任意远程命令接口）。
 - 不迁移本地模式的 Git Viewer / Note Viewer 走 daemon（本地仍用本机子进程与本地 `note.db`）。
 - 不做文件同步、笔记多端合并/CRDT、远端系统监控/编辑器/链接预览，也不复活已归档 `remote-workspace` proposal 中的 QUIC/多 daemon 聚合方案。
 
@@ -63,6 +65,13 @@
    `WorkspaceConnection::connect_to` 反序列化并保留 `HandshakeOk.capabilities`，`WorkspaceSlot` 按槽位保存该能力集合，主窗口/命令面板仅按它决定远端 Git/Note 入口可用性；本地槽位始终按本机行为启用，不依赖远端能力。未协商保持原 `remote_mode` 禁用路径。Git/笔记窗口在远端连接失败、超时、协议拒绝时显示可重试错误；读取保留上次成功列表，写失败保留未提交草稿/不更新成功状态；状态栏 Git 查询失败保留旧状态并显示错误，不当作非仓库。daemon `Shutdown` 对远端仍拒绝等既有约束不变；绕过握手、未协商能力或畸形帧按决策 3 返回固定错误且不进入仓库/笔记操作；旧 daemon 跳过未知帧不回复时客户端表现为有界超时错误而非误判成功。
    恢复按目标复用长连接、断线/超时后下一次请求懒重连，不新增后台常驻订阅；现有 Git Viewer 周期刷新、手动刷新与 Note 重试/刷新足以收敛。含 token 的 `RemoteBinding`/`DaemonAddr` 改为手写脱敏 `Debug`，新日志/错误禁止打印完整请求载荷、令牌、配对串或笔记正文。
 
+8. **远端临时终端复用既有终端会话协议，新增 `remote-scratch-v1` 能力与 daemon 侧 scratch 语义。**
+   在 `handshake::capabilities` 追加 `remote-scratch-v1`（注释写明不支持的对端：客户端隐藏/禁用远端临时终端且不回退本机，daemon 拒绝未协商的 scratch 创建并回固定能力错误），`server_capabilities`/`client_capabilities` 同时声明；协议版本仍为 3。`CreateRequest` 只追加 `#[serde(default)] scratch: bool`，不新增帧 kind，也不改 `Create`/`Attach`/`Input`/`Resize`/`Close` 流式路径；`DaemonLink` 已支持 `LinkTarget::Address(DaemonAddr)`，`Client::connect_to` 对带指纹的地址已有 TLS + 令牌握手。
+   daemon 的 `handle_create` 接收本次连接的 `remote` 标志与协商能力：请求携带 `scratch: true` 时 MUST 位于已协商 `remote-scratch-v1` 的连接，否则返回固定 `capability_required` 且不创建会话；远端 scratch 忽略客户端提供的 `cwd`/`env` 并拒绝非空 `command`，初始 cwd 由 daemon 解析为 daemon 用户主目录、环境使用 daemon 自身快照（走既有 `env: None` + `effective_env` 路径）；主目录解析失败返回可展示错误，不回落到 daemon 进程当前目录/临时目录。会话进入既有会话表但不绑定工作区、不出现在工作区快照与持久化布局中（`ROLE=none` 语义同本地临时会话）。非 scratch 的本地/远端 `Create` 保持既有语义不变（含 `crossh run` 与工作区 pane 创建）。
+   客户端侧：`TerminalView`/`DaemonLink` 增加远端 scratch 创建目标（`LinkTarget::Address` + scratch 请求，`Client` 新增发送 `scratch: true, cwd: None, env: None` 的方法），本地临时终端仍走 `from_daemon_create` 的本机 home + 调用方环境；`scratch_initial_cwd` 只服务本地模式，远端不向 UI 传入客户端路径，初始 cwd 以 `Attached`/`Meta` 回报的 daemon cwd 为准。`LinkMode::Create` 需区分本地 shell 与远端 scratch 请求，避免把本机路径/环境编码进远端帧；发送 scratch 前校验 `Client` 握手协商结果包含 `remote-scratch-v1`，未协商时不发送请求并显示可见错误。
+   门控与生命周期：状态栏按钮、`PaletteAvailability::for_slot`、`toggle/show_scratch_terminal` 与 `ensure_scratch_terminal` 按活动槽位 `supports(REMOTE_SCRATCH_V1)` 决定启用（本地槽恒 true），不再用整块 `remote_mode` 禁用；命令面板在远端无能力时隐藏该项，能力就绪后启用。切工作区按目标身份（`Local` 或 `Remote { name, fingerprint }`）比较，目标变化时先向旧目标发送 `Close` 并清空视图/订阅，下次打开针对新目标懒创建；同一目标保持现有单例复用。链路 `Dead`/`Closed` 时清理临时终端视图，下次打开按当前目标重建；退出保持现有有界 `Close` 宽限（1.5s），不阻塞退出。
+   备选：新建专用 scratch RPC/会话类型——与既有 `Create`/流式协议重复且需重做回放、输入权、多客户端尺寸等既有语义；复用 `Create` 加 capability + scratch 标志更小且与终端会话协议一致。备选：远端 scratch 继续传客户端 cwd/env——会把客户端本机路径/环境带给远端且远端通常不存在该路径；不做。
+
 ## Risks / Trade-offs
 
 - [大 diff、长历史或长笔记列表超过单帧上限] → 决策 4 分片 + 通用 64 MiB / 笔记 list/search 256 MiB 单请求上限，超限返回错误并丢弃缓冲；单测覆盖分片、重组、清理与超限。
@@ -75,9 +84,11 @@
 - [在 GUI 进程里直接切数据源导致本地模式回归] → `DataTarget::Local` 继续走原函数/原 `NoteStore`，新增回归测试断言本地路径不经过 `DataClient`、不依赖能力标志；远端状态/同步/抓取全部走 backend，禁止对远端 cwd 调本机 Git。
 - [daemon 在 create 已提交但回执前重启，或幂等结果被有界 LRU 淘汰] → `op_id` 幂等表仅在内存且最多保留 256 条 / 16 MiB，重启或淘汰后重试按新请求再创建一条；`remote-note` spec 已把不重复保证限定为同一 daemon 进程未重启且幂等结果未淘汰。持久化去重需改 `note.db` schema，本期不做（`ponytail:` 记录升级路径）。
 
+- [远端临时终端在 GUI 崩溃或网络中断时可能遗留 daemon 会话] → 与本地临时会话一致的语义：会话由显式 `Close`、daemon 终止或会话自身退出清理；退出与切换目标发送有界 `Close`，网络不可达时超时兜底退出，不新增自动重连；`remote-scratch-v1` 能力缺失时客户端不发 scratch 请求且入口隐藏，daemon 拒绝未协商的 scratch 创建；测试覆盖 Close、目标切换与旧 daemon 降级。
+
 ## Migration Plan
 
-1. 先落协议追加帧、能力标志与 daemon 处理端（含旧端跳过/拒绝测试）；旧 GUI 不受影响。
+1. 先落协议追加帧、能力标志（含 `remote-scratch-v1`）与 daemon 处理端（含旧端跳过/拒绝测试）；旧 GUI 不受影响。
 2. 落 `DataClient` 与 Git/笔记后端，默认只在远端且协商成功时启用；本地路径保持原实现。
-3. 独立查看器参数、按目标派生的单实例端口与窗口身份切换；最后打开主窗口远端入口与状态栏查询。
-4. 发布顺序：daemon 可先升级；旧 GUI 连接新 daemon 仍按共同能力工作。回滚 GUI 只隐藏远端 Git/笔记入口，无持久化格式变更；回滚 daemon 后新 GUI 自动降级为当前禁用行为。验证跑定向协议/后端/窗口测试、`cargo fmt --all -- --check`、`scripts/check-architecture.sh` 与 `cargo clippy` 本地门禁；新 Windows/Linux 行为由 CI 覆盖。
+3. 独立查看器参数、按目标派生的单实例端口与窗口身份切换；最后打开主窗口远端入口、状态栏查询与远端临时终端入口/目标切换逻辑。
+4. 发布顺序：daemon 可先升级；旧 GUI 连接新 daemon 仍按共同能力工作。回滚 GUI 只隐藏远端 Git/笔记与远端临时终端入口，无持久化格式变更；回滚 daemon 后新 GUI 自动降级为当前禁用行为。远端临时终端随同一能力协商落地：daemon 先声明 `remote-scratch-v1`，客户端只在协商成功后启用远端入口；回滚 GUI 仅隐藏远端临时终端（本地行为不变），回滚 daemon 后新 GUI 自动隐藏该入口，无持久化格式迁移。验证跑定向协议/后端/窗口测试、`cargo fmt --all -- --check`、`scripts/check-architecture.sh` 与 `cargo clippy` 本地门禁；新 Windows/Linux 行为由 CI 覆盖。
