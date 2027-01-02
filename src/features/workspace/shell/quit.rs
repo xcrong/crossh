@@ -55,6 +55,7 @@ impl AppShell {
         // 例外：临时终端是 AppShell 私有、不进工作区布局，退出必须显式 Close，
         // 否则 daemon 侧遗留 `ROLE=none` 会话；隐藏抽屉仍只 detach 复用同一 PTY。
         let sent = self.close_scratch_for_shutdown(cx);
+        self.stop_port_forwards();
         cx.notify();
         // 纯逻辑收敛到一处：发过 Close 才延迟退出，单测锁定该语义。
         shutdown_needs_close_grace(sent)

@@ -9,10 +9,12 @@ pub mod feed;
 pub mod handshake;
 pub mod instance;
 pub mod pairing_service;
+pub mod port_forward;
 pub mod protocol;
 pub mod remote;
 pub mod serve;
 pub mod serve_data;
+mod serve_forward;
 pub mod session;
 pub mod spawn;
 pub mod workspace;
@@ -30,6 +32,8 @@ pub use instance::{Claim, DaemonAddr, claim_instance, remove_port_file_if_matche
 pub use pairing_service::{
     PairingCode, PairingServiceError, is_valid_pair_code, publish_pairing_code, redeem_pairing_code,
 };
-pub use protocol::{MAX_FRAME, MessageKind, decode_frame, encode_frame, write_frame_vectored};
+pub use protocol::{
+    FORWARD_CHUNK, MAX_FRAME, MessageKind, decode_frame, encode_frame, write_frame_vectored,
+};
 pub use session::{Ownership, OwnershipEvent, ReplayRing, SessionMeta, SessionOwner};
 pub use spawn::{ChildSession, OutputChunk, SpawnOptions};

@@ -4,6 +4,7 @@
 //! 「TLS 之上承载既有帧流」。配置根统一走 `crossh_core::config::config_root()`，
 //! 因此 `CROSSH_CONFIG_DIR` 可隔离测试与真实用户数据。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -186,6 +187,32 @@ impl RemoteBinding {
     }
 }
 
+/// 单条端口转发规则：本机 `127.0.0.1:<local_port>` → 远端 daemon 回环
+/// `127.0.0.1:<remote_port>`。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PortForwardRule {
+    pub local_port: u16,
+    pub remote_port: u16,
+}
+
+impl PortForwardRule {
+    /// 两端端口必须在 `1..=65535`（零端口非法）。
+    pub fn validate(&self) -> Result<(), String> {
+        if self.local_port == 0 || self.remote_port == 0 {
+            return Err("ports must be in 1..=65535".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// `remote.toml` 中端口转发规则的加载诊断；不持久化。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortForwardLoadError {
+    /// 出错规则所属绑定名；整表结构错误时为 `None`。
+    pub remote: Option<String>,
+    pub message: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteConfig {
     #[serde(default)]
@@ -193,9 +220,59 @@ pub struct RemoteConfig {
     /// 当前选中的远端名；`None` 表示本地模式。
     #[serde(default)]
     pub active: Option<String>,
+    /// 按绑定名索引的端口转发规则（与 `RemoteBinding` 分离，避免编辑规则触发重连）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub port_forwards: BTreeMap<String, Vec<PortForwardRule>>,
+    /// 手工配置中非法/重复规则的诊断；加载时填充，保存时不写入。
+    #[serde(skip)]
+    pub port_forward_errors: Vec<PortForwardLoadError>,
 }
 
 impl RemoteConfig {
+    /// 指定绑定的合法规则（无规则返回空切片）。
+    pub fn forwards_for(&self, remote: &str) -> &[PortForwardRule] {
+        self.port_forwards
+            .get(remote)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// 添加规则：绑定必须存在、端口非零且同绑定 `local_port` 不重复。
+    pub fn add_port_forward(&mut self, remote: &str, rule: PortForwardRule) -> Result<(), String> {
+        if self.find(remote).is_none() {
+            return Err(format!("unknown remote binding: {remote}"));
+        }
+        rule.validate()?;
+        if self
+            .forwards_for(remote)
+            .iter()
+            .any(|existing| existing.local_port == rule.local_port)
+        {
+            return Err(format!(
+                "local port {} is already forwarded for {remote}",
+                rule.local_port
+            ));
+        }
+        self.port_forwards
+            .entry(remote.to_string())
+            .or_default()
+            .push(rule);
+        Ok(())
+    }
+
+    /// 移除指定绑定中本地端口对应的规则；不存在返回 false。
+    pub fn remove_port_forward(&mut self, remote: &str, local_port: u16) -> bool {
+        let Some(rules) = self.port_forwards.get_mut(remote) else {
+            return false;
+        };
+        let before = rules.len();
+        rules.retain(|rule| rule.local_port != local_port);
+        let removed = before != rules.len();
+        if rules.is_empty() {
+            self.port_forwards.remove(remote);
+        }
+        removed
+    }
     pub fn active_addr(&self) -> Option<DaemonAddr> {
         let name = self.active.as_deref()?;
         self.remotes
@@ -222,7 +299,98 @@ impl RemoteConfig {
         if self.active.as_deref() == Some(name) {
             self.active = None;
         }
+        // 移除绑定同时清理其转发规则与加载诊断；同名重新配对保留规则。
+        self.port_forwards.remove(name);
+        self.port_forward_errors
+            .retain(|error| error.remote.as_deref() != Some(name));
         before != self.remotes.len()
+    }
+}
+
+/// `remote.toml` 的结构化读取：先解析合法 `remotes`/`active`，再宽松解析规则。
+#[derive(Deserialize, Default)]
+struct RemoteConfigFile {
+    #[serde(default)]
+    remotes: Vec<RemoteBinding>,
+    #[serde(default)]
+    active: Option<String>,
+    #[serde(default)]
+    port_forwards: Option<toml::Value>,
+}
+
+fn parse_forward_rule(value: &toml::Value, index: usize) -> Result<PortForwardRule, String> {
+    let Some(table) = value.as_table() else {
+        return Err(format!("rule {index} must be a table"));
+    };
+    let parse_port = |field: &str| -> Result<u16, String> {
+        let Some(value) = table.get(field) else {
+            return Err(format!("rule {index}: missing {field}"));
+        };
+        let Some(number) = value.as_integer() else {
+            return Err(format!("rule {index}: {field} must be an integer"));
+        };
+        if !(1..=65535).contains(&number) {
+            return Err(format!("rule {index}: {field} must be in 1..=65535"));
+        }
+        Ok(number as u16)
+    };
+    Ok(PortForwardRule {
+        local_port: parse_port("local_port")?,
+        remote_port: parse_port("remote_port")?,
+    })
+}
+
+fn parse_port_forwards(value: toml::Value, cfg: &mut RemoteConfig) {
+    let Some(table) = value.as_table() else {
+        cfg.port_forward_errors.push(PortForwardLoadError {
+            remote: None,
+            message: "port_forwards must be a table indexed by remote name".to_string(),
+        });
+        return;
+    };
+    for (remote, rules_value) in table {
+        if cfg.find(remote).is_none() {
+            cfg.port_forward_errors.push(PortForwardLoadError {
+                remote: Some(remote.clone()),
+                message: "port_forwards references unknown remote binding".to_string(),
+            });
+            continue;
+        }
+        let Some(entries) = rules_value.as_array() else {
+            cfg.port_forward_errors.push(PortForwardLoadError {
+                remote: Some(remote.clone()),
+                message: "port_forwards entry must be an array of rules".to_string(),
+            });
+            continue;
+        };
+        let mut rules = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            match parse_forward_rule(entry, index) {
+                Ok(rule) => {
+                    if rules
+                        .iter()
+                        .any(|existing: &PortForwardRule| existing.local_port == rule.local_port)
+                    {
+                        cfg.port_forward_errors.push(PortForwardLoadError {
+                            remote: Some(remote.clone()),
+                            message: format!(
+                                "rule {index}: duplicate local_port {}",
+                                rule.local_port
+                            ),
+                        });
+                        continue;
+                    }
+                    rules.push(rule);
+                }
+                Err(message) => cfg.port_forward_errors.push(PortForwardLoadError {
+                    remote: Some(remote.clone()),
+                    message,
+                }),
+            }
+        }
+        if !rules.is_empty() {
+            cfg.port_forwards.insert(remote.clone(), rules);
+        }
     }
 }
 
@@ -231,10 +399,22 @@ fn config_file(root: &Path) -> PathBuf {
 }
 
 pub fn load_config_in(root: &Path) -> RemoteConfig {
-    std::fs::read_to_string(config_file(root))
-        .ok()
-        .and_then(|text| toml::from_str(&text).ok())
-        .unwrap_or_default()
+    let Some(text) = std::fs::read_to_string(config_file(root)).ok() else {
+        return RemoteConfig::default();
+    };
+    let raw: RemoteConfigFile = match toml::from_str(&text) {
+        Ok(raw) => raw,
+        Err(_) => return RemoteConfig::default(),
+    };
+    let mut cfg = RemoteConfig {
+        remotes: raw.remotes,
+        active: raw.active,
+        ..RemoteConfig::default()
+    };
+    if let Some(value) = raw.port_forwards {
+        parse_port_forwards(value, &mut cfg);
+    }
+    cfg
 }
 
 pub fn save_config_in(root: &Path, cfg: &RemoteConfig) -> io::Result<()> {
@@ -1193,5 +1373,193 @@ mod tests {
         write_text_atomic(&host_file(&dir), "172.16.0.9").unwrap();
         assert_eq!(resolve_lan_host_in(&dir, &hosts), "192.168.0.106");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_binding(name: &str) -> RemoteBinding {
+        RemoteBinding {
+            name: name.to_string(),
+            host: "192.168.0.101".into(),
+            port: DEFAULT_LAN_PORT,
+            fingerprint: new_token(),
+            token: new_token(),
+        }
+    }
+
+    #[test]
+    fn port_forward_legacy_config_and_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("crossh-fw-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = r#"
+active = "mac"
+
+[[remotes]]
+name = "mac"
+host = "192.168.0.101"
+port = 42731
+fingerprint = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+token = "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+"#;
+        std::fs::write(config_file(&dir), legacy).unwrap();
+        let cfg = load_config_in(&dir);
+        assert_eq!(cfg.remotes.len(), 1);
+        assert_eq!(cfg.active.as_deref(), Some("mac"));
+        assert!(cfg.forwards_for("mac").is_empty());
+        assert!(cfg.port_forward_errors.is_empty());
+
+        let mut cfg = cfg;
+        let rule = PortForwardRule {
+            local_port: 3417,
+            remote_port: 3417,
+        };
+        cfg.add_port_forward("mac", rule.clone()).unwrap();
+        assert_eq!(cfg.find("mac").unwrap().name, "mac");
+        save_config_in(&dir, &cfg).unwrap();
+        let loaded = load_config_in(&dir);
+        assert_eq!(loaded, cfg);
+        assert_eq!(loaded.forwards_for("mac"), &[rule]);
+        // 旧绑定字段不含规则，但 add 同名替换保留规则。
+        let mut replacement = test_binding("mac");
+        replacement.host = "192.168.0.102".into();
+        cfg.add(replacement);
+        assert_eq!(cfg.forwards_for("mac").len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn port_forward_lenient_load_reports_invalid_and_keeps_valid() {
+        let dir = std::env::temp_dir().join(format!("crossh-fw-lenient-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = r#"
+[[remotes]]
+name = "mac"
+host = "192.168.0.101"
+port = 42731
+fingerprint = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+token = "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+
+[[remotes]]
+name = "linux"
+host = "192.168.0.102"
+port = 42731
+fingerprint = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[port_forwards]
+mac = [
+  { local_port = 0, remote_port = 3417 },
+  { local_port = 70000, remote_port = 3417 },
+  { local_port = "abc", remote_port = 3417 },
+  { local_port = 3417, remote_port = 3417 },
+  { local_port = 3417, remote_port = 8080 },
+  { local_port = 3418, remote_port = 0 },
+  { local_port = 3419, remote_port = 3000 },
+]
+linux = [{ local_port = 4000, remote_port = 4000 }]
+ghost = [{ local_port = 5000, remote_port = 5000 }]
+"#;
+        std::fs::write(config_file(&dir), text).unwrap();
+        let cfg = load_config_in(&dir);
+        assert_eq!(cfg.remotes.len(), 2);
+        assert_eq!(
+            cfg.forwards_for("mac"),
+            &[
+                PortForwardRule {
+                    local_port: 3417,
+                    remote_port: 3417
+                },
+                PortForwardRule {
+                    local_port: 3419,
+                    remote_port: 3000
+                }
+            ]
+        );
+        assert_eq!(
+            cfg.forwards_for("linux"),
+            &[PortForwardRule {
+                local_port: 4000,
+                remote_port: 4000
+            }]
+        );
+        assert!(
+            cfg.port_forward_errors
+                .iter()
+                .any(|e| e.remote.as_deref() == Some("mac") && e.message.contains("duplicate"))
+        );
+        assert!(
+            cfg.port_forward_errors
+                .iter()
+                .any(|e| e.remote.as_deref() == Some("ghost"))
+        );
+        assert!(cfg.port_forward_errors.len() >= 6);
+
+        std::fs::write(config_file(&dir), "port_forwards = 1\n").unwrap();
+        let bad = load_config_in(&dir);
+        assert!(bad.remotes.is_empty());
+        assert_eq!(bad.port_forward_errors.len(), 1);
+        assert_eq!(bad.port_forward_errors[0].remote, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn port_forward_add_remove_validation_and_binding_lifecycle() {
+        let mut cfg = RemoteConfig::default();
+        let binding = test_binding("mac");
+        cfg.add(binding.clone());
+        let before = cfg.find("mac").cloned();
+        assert!(
+            cfg.add_port_forward(
+                "mac",
+                PortForwardRule {
+                    local_port: 0,
+                    remote_port: 3417
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            cfg.add_port_forward(
+                "ghost",
+                PortForwardRule {
+                    local_port: 3417,
+                    remote_port: 3417
+                }
+            )
+            .is_err()
+        );
+        let rule = PortForwardRule {
+            local_port: 3417,
+            remote_port: 3417,
+        };
+        cfg.add_port_forward("mac", rule.clone()).unwrap();
+        assert!(cfg.add_port_forward("mac", rule.clone()).is_err());
+        cfg.add_port_forward(
+            "mac",
+            PortForwardRule {
+                local_port: 3418,
+                remote_port: 3000,
+            },
+        )
+        .unwrap();
+        // 编辑规则不改绑定身份。
+        assert_eq!(cfg.find("mac"), before.as_ref());
+        assert!(cfg.remove_port_forward("mac", 3417));
+        assert!(!cfg.remove_port_forward("mac", 3417));
+        assert_eq!(
+            cfg.forwards_for("mac"),
+            &[PortForwardRule {
+                local_port: 3418,
+                remote_port: 3000
+            }]
+        );
+        // 同名重新配对保留规则，移除绑定清理规则。
+        let mut changed = binding;
+        changed.token = new_token();
+        cfg.add(changed);
+        assert_eq!(cfg.forwards_for("mac").len(), 1);
+        assert!(cfg.remove("mac"));
+        assert!(cfg.forwards_for("mac").is_empty());
+        assert!(!cfg.port_forwards.contains_key("mac"));
     }
 }

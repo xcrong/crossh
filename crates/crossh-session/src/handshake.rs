@@ -50,6 +50,11 @@ pub mod capabilities {
     /// 不支持的对端：客户端隐藏/禁用远端临时终端且不回退本机 shell；
     /// daemon 拒绝未协商连接的 scratch 创建并回固定 `capability_required`。
     pub const REMOTE_SCRATCH_V1: &str = "remote-scratch-v1";
+    /// 远端端口转发：复用已配对 LAN TLS 连接，通过追加的 `Forward*` 帧访问
+    /// daemon 所在设备的回环端口。
+    /// 不支持的对端：客户端不绑定本地监听端口并在设置页显示不支持，不回退本机端口；
+    /// daemon 拒绝未协商能力或非远端连接发来的转发打开请求并回固定 `capability_required`。
+    pub const PORT_FORWARD_V1: &str = "port-forward-v1";
 }
 
 /// 握手请求载荷（`MessageKind::Hello` 的 JSON）。

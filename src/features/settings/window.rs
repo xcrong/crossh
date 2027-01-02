@@ -92,6 +92,12 @@ pub struct SettingsWindow {
     pub(crate) lan_code_busy: bool,
     pub(crate) remote_code_input: Entity<LineInput>,
     pub(crate) remote_code_busy: bool,
+    /// 端口转发规则编辑状态：远端选择、展开态与两个数字输入。
+    pub(crate) forward_remote_select: Option<String>,
+    pub(crate) forward_remote_select_open: bool,
+    pub(crate) forward_local_port_input: Entity<LineInput>,
+    pub(crate) forward_remote_port_input: Entity<LineInput>,
+    _shell_subscription: Option<Subscription>,
 }
 
 impl SettingsWindow {
@@ -104,6 +110,47 @@ impl SettingsWindow {
             .unwrap_or_else(|| cx.new(|_| UpdateController::new(loaded.updates.clone())));
         let updates_subscription = observe_update_status(&updates, cx);
         let owner = cx.entity().downgrade();
+        let shell_subscription = shell
+            .upgrade()
+            .map(|entity| cx.observe(&entity, |_, _, cx| cx.notify()));
+        let owner_local_port = owner.clone();
+        let forward_local_port_input = cx.new(|cx| {
+            let mut input = LineInput::new("settings-forward-local-port-input", "", cx)
+                .placeholder(i18n::text("settings.remote_forward_local_placeholder"))
+                .fixed_width(px(88.))
+                .text_size(px(12.))
+                .padding_x(px(10.));
+            input.set_sanitizer(Rc::new(|value| {
+                value
+                    .chars()
+                    .filter(|ch| ch.is_ascii_digit())
+                    .take(5)
+                    .collect()
+            }));
+            input.set_on_submit(Rc::new(move |_input, _window, cx| {
+                let _ = owner_local_port.update(cx, |this, cx| this.add_port_forward(cx));
+            }));
+            input
+        });
+        let owner_remote_port = owner.clone();
+        let forward_remote_port_input = cx.new(|cx| {
+            let mut input = LineInput::new("settings-forward-remote-port-input", "", cx)
+                .placeholder(i18n::text("settings.remote_forward_remote_placeholder"))
+                .fixed_width(px(88.))
+                .text_size(px(12.))
+                .padding_x(px(10.));
+            input.set_sanitizer(Rc::new(|value| {
+                value
+                    .chars()
+                    .filter(|ch| ch.is_ascii_digit())
+                    .take(5)
+                    .collect()
+            }));
+            input.set_on_submit(Rc::new(move |_input, _window, cx| {
+                let _ = owner_remote_port.update(cx, |this, cx| this.add_port_forward(cx));
+            }));
+            input
+        });
         let remote_code_input = cx.new(|cx| {
             let mut input = LineInput::new("settings-remote-code-input", "", cx)
                 .placeholder(i18n::text("settings.remote_code_placeholder"))
@@ -146,6 +193,11 @@ impl SettingsWindow {
             lan_code_busy: false,
             remote_code_input,
             remote_code_busy: false,
+            forward_remote_select: None,
+            forward_remote_select_open: false,
+            forward_local_port_input,
+            forward_remote_port_input,
+            _shell_subscription: shell_subscription,
         }
     }
 
@@ -162,6 +214,20 @@ impl SettingsWindow {
             }
             None => settings::load(),
         }
+    }
+
+    pub(crate) fn port_forward_status(
+        &self,
+        remote: &str,
+        rule: &crossh_session::remote::PortForwardRule,
+        cx: &App,
+    ) -> Option<crate::features::workspace::shell::port_forward::PortForwardStatus> {
+        let shell = self.shell.upgrade()?;
+        let shell = shell.read(cx);
+        shell
+            .port_forward_status
+            .get(&(remote.to_string(), rule.clone()))
+            .cloned()
     }
 
     pub(crate) fn write_to_shell(
@@ -203,6 +269,14 @@ impl SettingsWindow {
     fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         if section == SettingsSection::Remote {
             self.remote_config = crossh_session::remote::load_config().unwrap_or_default();
+            if self
+                .forward_remote_select
+                .as_deref()
+                .is_some_and(|name| self.remote_config.find(name).is_none())
+            {
+                self.forward_remote_select = None;
+            }
+            self.forward_remote_select_open = false;
             self.refresh_lan_state();
         }
         self.section = section;

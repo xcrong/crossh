@@ -92,6 +92,27 @@ settings:
   remote_clipboard_empty: 剪贴板中没有配对串
   remote_invalid_pairing: 配对串无效
   remote_saved: 已更新远端绑定
+  remote_forward_title: 端口转发
+  remote_forward_hint: "把远端 daemon 所在设备的回环端口映射到本机 127.0.0.1；仅转发 TCP，目标固定 127.0.0.1，需要远端支持 port-forward-v1。"
+  remote_forward_remote: 远端绑定
+  remote_forward_local_placeholder: 本机端口
+  remote_forward_remote_placeholder: 远端端口
+  remote_forward_add: 添加转发
+  remote_forward_remove: 移除
+  remote_forward_added: 已添加端口转发规则
+  remote_forward_removed: 已移除端口转发规则
+  remote_forward_invalid_port: 端口必须是 1 到 65535 的数字
+  remote_forward_duplicate_port: 该绑定已存在相同本机端口
+  remote_forward_no_remote: 请先导入或配对远端设备
+  remote_forward_errors_title: 配置错误
+  remote_forward_status_waiting: 等待远端握手
+  remote_forward_status_unsupported: 远端不支持端口转发
+  remote_forward_status_starting: 正在启动监听
+  remote_forward_status_running: 监听中
+  remote_forward_status_error: 启动失败
+  remote_forward_status_invalid: 配置无效
+  remote_forward_last_error: "最近错误：%{error}"
+  remote_forward_rule: "%{remote}: 本机 127.0.0.1:%{local} → 远端 127.0.0.1:%{remote_port}"
   about_description: 本地优先的终端工作环境，以项目组织多会话本地终端，Git 与笔记为可插拔面板。
   about_version: 版本
   about_version_description: 当前设备上安装的应用版本。

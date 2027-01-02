@@ -92,6 +92,27 @@ settings:
   remote_clipboard_empty: Clipboard has no pairing URI
   remote_invalid_pairing: Invalid pairing URI
   remote_saved: Remote bindings updated
+  remote_forward_title: Port forwarding
+  remote_forward_hint: "Map a loopback port on the remote daemon's device to 127.0.0.1 locally. TCP only, fixed remote target 127.0.0.1, requires port-forward-v1 on the remote."
+  remote_forward_remote: Remote binding
+  remote_forward_local_placeholder: Local port
+  remote_forward_remote_placeholder: Remote port
+  remote_forward_add: Add forward
+  remote_forward_remove: Remove
+  remote_forward_added: Port forward rule added
+  remote_forward_removed: Port forward rule removed
+  remote_forward_invalid_port: Port must be a number from 1 to 65535
+  remote_forward_duplicate_port: This binding already forwards that local port
+  remote_forward_no_remote: Import or pair a remote device first
+  remote_forward_errors_title: Configuration errors
+  remote_forward_status_waiting: Waiting for remote handshake
+  remote_forward_status_unsupported: Remote does not support port forwarding
+  remote_forward_status_starting: Starting listener
+  remote_forward_status_running: Listening
+  remote_forward_status_error: Failed to start
+  remote_forward_status_invalid: Invalid configuration
+  remote_forward_last_error: "Last error: %{error}"
+  remote_forward_rule: "%{remote}: local 127.0.0.1:%{local} → remote 127.0.0.1:%{remote_port}"
   about_description: Local-first terminal workspace — project-oriented local sessions; Git and Notes as pluggable panes.
   about_version: Version
   about_version_description: The version currently installed on this device.

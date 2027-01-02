@@ -7,11 +7,12 @@ use gpui::{
     div, px,
 };
 
+use crate::features::workspace::shell::port_forward::PortForwardStatus;
 use crossh_core::i18n;
 use crossh_session::pairing_service::{
     PairingServiceError, is_valid_pair_code, publish_pairing_code, redeem_pairing_code,
 };
-use crossh_session::remote::{self, Pairing, RemoteBinding, RemoteConfig};
+use crossh_session::remote::{self, Pairing, PortForwardRule, RemoteBinding, RemoteConfig};
 use crossh_ui::{icons, theme};
 use crossh_ui_component::{
     Button, ButtonSize, ButtonVariant, Select, SelectOption, Stepper, ToggleSwitch,
@@ -82,7 +83,330 @@ fn render_binding_row(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForwardPortParseError {
+    InvalidPort,
+}
+
+/// 解析设置页端口输入：仅接受 1..=65535 的十进制数字。
+pub(crate) fn parse_forward_port(text: &str) -> Result<u16, ForwardPortParseError> {
+    let port = text
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| ForwardPortParseError::InvalidPort)?;
+    if port == 0 {
+        return Err(ForwardPortParseError::InvalidPort);
+    }
+    Ok(port)
+}
+
+fn selected_forward_remote_name(cfg: &RemoteConfig, selected: &Option<String>) -> Option<String> {
+    let exists = |name: &&String| cfg.remotes.iter().any(|binding| &binding.name == *name);
+    selected
+        .as_ref()
+        .filter(exists)
+        .cloned()
+        .or_else(|| cfg.active.as_ref().filter(exists).cloned())
+        .or_else(|| cfg.remotes.first().map(|binding| binding.name.clone()))
+}
+
+pub(crate) fn forward_status_text(status: &PortForwardStatus) -> String {
+    match status {
+        PortForwardStatus::WaitingForCapability => {
+            i18n::text("settings.remote_forward_status_waiting")
+        }
+        PortForwardStatus::Unsupported => i18n::text("settings.remote_forward_status_unsupported"),
+        PortForwardStatus::Starting => i18n::text("settings.remote_forward_status_starting"),
+        PortForwardStatus::Running {
+            local_addr,
+            last_error,
+        } => {
+            let base = format!(
+                "{} {local_addr}",
+                i18n::text("settings.remote_forward_status_running")
+            );
+            match last_error {
+                Some(error) => format!(
+                    "{base} · {}",
+                    rust_i18n::t!("settings.remote_forward_last_error", error = error.as_str())
+                ),
+                None => base,
+            }
+        }
+        PortForwardStatus::Error(message) => format!(
+            "{}: {message}",
+            i18n::text("settings.remote_forward_status_error")
+        ),
+        PortForwardStatus::Invalid(message) => format!(
+            "{}: {message}",
+            i18n::text("settings.remote_forward_status_invalid")
+        ),
+    }
+}
+
 impl SettingsWindow {
+    fn selected_forward_remote(&self) -> Option<String> {
+        selected_forward_remote_name(&self.remote_config, &self.forward_remote_select)
+    }
+
+    fn render_forward_add_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.remote_config.remotes.is_empty() {
+            return div()
+                .w_full()
+                .text_size(px(12.))
+                .text_color(theme::muted_text())
+                .child(i18n::text("settings.remote_forward_no_remote"))
+                .into_any_element();
+        }
+        let selected = self.selected_forward_remote();
+        let selected_index = selected.as_ref().and_then(|name| {
+            self.remote_config
+                .remotes
+                .iter()
+                .position(|b| &b.name == name)
+        });
+        let names: Vec<String> = self
+            .remote_config
+            .remotes
+            .iter()
+            .map(|binding| binding.name.clone())
+            .collect();
+        let options: Vec<SelectOption> = names
+            .iter()
+            .map(|name| SelectOption::new(name.clone(), name.clone()))
+            .collect();
+        let entity = cx.entity();
+        let select = Select::new("settings-forward-remote-select")
+            .options(options)
+            .selected(selected_index)
+            .placeholder(i18n::text("settings.remote_forward_remote"))
+            .is_open(self.forward_remote_select_open)
+            .on_toggle(cx.listener(|this, _ev, _window, cx| {
+                this.forward_remote_select_open = !this.forward_remote_select_open;
+                cx.notify();
+            }))
+            .on_select(move |idx, _window, cx| {
+                let Some(name) = names.get(idx).cloned() else {
+                    return;
+                };
+                entity.update(cx, |this, cx| {
+                    this.forward_remote_select_open = false;
+                    this.forward_remote_select = Some(name);
+                    cx.notify();
+                });
+            });
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(select)
+            .child(self.forward_local_port_input.clone())
+            .child(self.forward_remote_port_input.clone())
+            .child(
+                Button::new("settings-forward-add")
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Secondary)
+                    .label(i18n::text("settings.remote_forward_add"))
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.add_port_forward(cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_forward_rule_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = div().w_full().flex().flex_col().gap_2();
+        for binding in &self.remote_config.remotes {
+            for rule in self.remote_config.forwards_for(&binding.name) {
+                let name = binding.name.clone();
+                let local_port = rule.local_port;
+                let status = self
+                    .port_forward_status(&name, rule, cx)
+                    .unwrap_or(PortForwardStatus::WaitingForCapability);
+                let status_color = match &status {
+                    PortForwardStatus::Running { .. } => theme::accent(),
+                    PortForwardStatus::Error(_) | PortForwardStatus::Invalid(_) => theme::danger(),
+                    _ => theme::muted_text(),
+                };
+                let rule_text = rust_i18n::t!(
+                    "settings.remote_forward_rule",
+                    remote = name.as_str(),
+                    local = rule.local_port,
+                    remote_port = rule.remote_port
+                )
+                .to_string();
+                let status_text = forward_status_text(&status);
+                let remove_name = name.clone();
+                rows = rows.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .rounded(px(theme::RADIUS_MD))
+                        .bg(theme::raised())
+                        .px_3()
+                        .py_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_color(theme::text())
+                                        .text_size(px(12.))
+                                        .child(rule_text),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(status_color)
+                                        .text_size(px(11.))
+                                        .child(status_text),
+                                ),
+                        )
+                        .child(
+                            Button::new(format!("settings-forward-remove-{name}-{local_port}"))
+                                .size(ButtonSize::Small)
+                                .variant(ButtonVariant::Ghost)
+                                .label(i18n::text("settings.remote_forward_remove"))
+                                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                                    this.remove_port_forward(&remove_name, local_port, cx);
+                                })),
+                        ),
+                );
+            }
+        }
+        rows.into_any_element()
+    }
+
+    fn render_forward_errors(&self) -> Option<AnyElement> {
+        if self.remote_config.port_forward_errors.is_empty() {
+            return None;
+        }
+        let mut error_rows = div().w_full().flex().flex_col().gap_1();
+        for error in &self.remote_config.port_forward_errors {
+            let status = PortForwardStatus::Invalid(error.message.clone());
+            let mut text = forward_status_text(&status);
+            if let Some(remote) = &error.remote {
+                text = format!("{remote}: {text}");
+            }
+            error_rows = error_rows.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::danger())
+                    .child(text),
+            );
+        }
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text())
+                        .child(i18n::text("settings.remote_forward_errors_title")),
+                )
+                .child(error_rows)
+                .into_any_element(),
+        )
+    }
+
+    fn render_port_forward_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("settings-remote-forward")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(theme::RADIUS_MD))
+            .bg(theme::raised())
+            .px_3()
+            .py_3()
+            .child(
+                div()
+                    .text_color(theme::text())
+                    .child(i18n::text("settings.remote_forward_title")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(theme::muted_text())
+                    .child(i18n::text("settings.remote_forward_hint")),
+            )
+            .child(self.render_forward_add_row(cx))
+            .child(self.render_forward_rule_rows(cx))
+            .children(self.render_forward_errors())
+            .into_any_element()
+    }
+
+    pub(crate) fn add_port_forward(&mut self, cx: &mut Context<Self>) {
+        let Some(remote_name) = self.selected_forward_remote() else {
+            self.remote_notice = Some(i18n::text("settings.remote_forward_no_remote"));
+            cx.notify();
+            return;
+        };
+        let local_text = self.forward_local_port_input.read(cx).text();
+        let remote_text = self.forward_remote_port_input.read(cx).text();
+        let (Ok(local_port), Ok(remote_port)) = (
+            parse_forward_port(&local_text),
+            parse_forward_port(&remote_text),
+        ) else {
+            self.remote_notice = Some(i18n::text("settings.remote_forward_invalid_port"));
+            cx.notify();
+            return;
+        };
+        let mut cfg = remote::load_config().unwrap_or_default();
+        if cfg.find(&remote_name).is_none() {
+            self.remote_notice = Some(i18n::text("settings.remote_forward_no_remote"));
+            cx.notify();
+            return;
+        }
+        if cfg
+            .forwards_for(&remote_name)
+            .iter()
+            .any(|rule| rule.local_port == local_port)
+        {
+            self.remote_notice = Some(i18n::text("settings.remote_forward_duplicate_port"));
+            cx.notify();
+            return;
+        }
+        let rule = PortForwardRule {
+            local_port,
+            remote_port,
+        };
+        if let Err(error) = cfg.add_port_forward(&remote_name, rule) {
+            self.remote_notice = Some(error);
+            cx.notify();
+            return;
+        }
+        self.forward_local_port_input
+            .update(cx, |input, cx| input.clear(cx));
+        self.forward_remote_port_input
+            .update(cx, |input, cx| input.clear(cx));
+        self.forward_remote_select = Some(remote_name);
+        self.persist_remote_config(cfg, Some(i18n::text("settings.remote_forward_added")), cx);
+    }
+
+    fn remove_port_forward(&mut self, name: &str, local_port: u16, cx: &mut Context<Self>) {
+        let mut cfg = remote::load_config().unwrap_or_default();
+        if !cfg.remove_port_forward(name, local_port) {
+            cx.notify();
+            return;
+        }
+        self.persist_remote_config(cfg, Some(i18n::text("settings.remote_forward_removed")), cx);
+    }
+
     pub(crate) fn render_remote_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let cfg = &self.remote_config;
         let active = cfg.active.as_deref();
@@ -112,6 +436,7 @@ impl SettingsWindow {
                     .child(notice)
             }))
             .child(list)
+            .child(self.render_port_forward_controls(cx))
             .into_any_element()
     }
 
@@ -665,7 +990,8 @@ impl SettingsWindow {
             cx.notify();
             return;
         }
-        self.remote_config = cfg;
+        // 重新加载以清空旧配置诊断并保持界面与磁盘一致。
+        self.remote_config = remote::load_config().unwrap_or(cfg);
         self.remote_notice = notice;
         self.write_to_shell(cx, |shell, cx| {
             shell.sync_remote_workspaces(cx);
@@ -688,6 +1014,90 @@ fn pairing_error_text(error: &PairingServiceError) -> String {
         | PairingServiceError::InvalidResponse(_) => {
             i18n::text("settings.remote_code_service_error")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn forward_port_input_validation_rejects_zero_overflow_and_garbage() {
+        assert_eq!(parse_forward_port("1"), Ok(1));
+        assert_eq!(parse_forward_port(" 3417 "), Ok(3417));
+        assert_eq!(parse_forward_port("65535"), Ok(65535));
+        for bad in ["", "0", "65536", "99999", "abc", "12x", "-1"] {
+            assert_eq!(
+                parse_forward_port(bad),
+                Err(ForwardPortParseError::InvalidPort),
+                "input {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn forward_status_text_covers_all_gui_states() {
+        let local_addr = SocketAddr::from(([127, 0, 0, 1], 3417));
+        for status in [
+            PortForwardStatus::WaitingForCapability,
+            PortForwardStatus::Unsupported,
+            PortForwardStatus::Starting,
+            PortForwardStatus::Running {
+                local_addr,
+                last_error: None,
+            },
+            PortForwardStatus::Running {
+                local_addr,
+                last_error: Some("remote refused".into()),
+            },
+            PortForwardStatus::Error("address in use".into()),
+            PortForwardStatus::Invalid("bad rule".into()),
+        ] {
+            let text = forward_status_text(&status);
+            assert!(!text.is_empty(), "status text empty for {status:?}");
+        }
+        let running = forward_status_text(&PortForwardStatus::Running {
+            local_addr,
+            last_error: Some("remote refused".into()),
+        });
+        assert!(running.contains("127.0.0.1:3417"));
+        assert!(running.contains("remote refused"));
+    }
+
+    #[test]
+    fn selected_forward_remote_falls_back_to_active_then_first() {
+        let mut cfg = RemoteConfig::default();
+        let mac = RemoteBinding {
+            name: "mac".into(),
+            host: "192.168.0.101".into(),
+            port: 42731,
+            fingerprint: "f".repeat(64),
+            token: "t".repeat(64),
+        };
+        let linux = RemoteBinding {
+            name: "linux".into(),
+            ..mac.clone()
+        };
+        cfg.add(mac);
+        cfg.add(linux);
+        assert_eq!(
+            selected_forward_remote_name(&cfg, &None).as_deref(),
+            Some("mac")
+        );
+        cfg.active = Some("linux".into());
+        assert_eq!(
+            selected_forward_remote_name(&cfg, &None).as_deref(),
+            Some("linux")
+        );
+        assert_eq!(
+            selected_forward_remote_name(&cfg, &Some("mac".into())).as_deref(),
+            Some("mac")
+        );
+        assert_eq!(
+            selected_forward_remote_name(&cfg, &Some("gone".into())).as_deref(),
+            Some("linux")
+        );
     }
 }
 

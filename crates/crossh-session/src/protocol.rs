@@ -13,6 +13,9 @@ use crate::workspace::TermSize;
 /// 单帧上限 8 MiB（含 kind 字节，不含 4 字节长度头）。
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 
+/// 端口转发单块字节上限（`ForwardData` 原始载荷分块大小）。
+pub const FORWARD_CHUNK: usize = 16 * 1024;
+
 /// 帧 kind。数值稳定，属协议一部分，新增只能追加。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -78,6 +81,14 @@ pub enum MessageKind {
     /// 终端自动回包/焦点事件（原始字节；不是用户输入）。
     /// 不改变输入权；服务端仅当发送者是当前 controller 时写入 PTY，否则丢弃。
     AutoInput = 29,
+    /// 端口转发打开请求（JSON `ForwardOpenRequest`；仅协商 `port-forward-v1` 后发送）。
+    ForwardOpen = 30,
+    /// 端口转发已打开应答（空载荷）。
+    ForwardOpened = 31,
+    /// 端口转发原始字节块（客户端 ↔ daemon 双向；单块 ≤ `FORWARD_CHUNK`）。
+    ForwardData = 32,
+    /// 端口转发方向性半关闭（空载荷）：发送方不再发送该方向字节。
+    ForwardClose = 33,
     /// 未知帧占位：解码把一切未识别 kind 折到这里，读帧循环跳过。
     /// 永不编码（`as u8 = 255` 仅占位）；旧端靠它容错新帧。
     Unknown = 255,
@@ -115,6 +126,10 @@ impl MessageKind {
             27 => Some(Self::NoteRequest),
             28 => Some(Self::NoteReply),
             29 => Some(Self::AutoInput),
+            30 => Some(Self::ForwardOpen),
+            31 => Some(Self::ForwardOpened),
+            32 => Some(Self::ForwardData),
+            33 => Some(Self::ForwardClose),
             255 => Some(Self::Unknown),
             _ => None,
         }
@@ -224,6 +239,12 @@ fn default_cols() -> u16 {
 
 fn default_rows() -> u16 {
     24
+}
+
+/// 端口转发打开请求（`ForwardOpen`）：目标固定为 daemon 回环 `127.0.0.1:<port>`。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ForwardOpenRequest {
+    pub port: u16,
 }
 
 /// 建会话请求（`Create`）。
@@ -442,6 +463,25 @@ mod tests {
         let size: crate::workspace::TermSize = serde_json::from_slice(&back).unwrap();
         assert_eq!(size.cols, 100);
         assert_eq!(size.rows, 30);
+    }
+
+    #[test]
+    fn port_forward_frames_roundtrip_and_request_json() {
+        for kind in [
+            MessageKind::ForwardOpen,
+            MessageKind::ForwardOpened,
+            MessageKind::ForwardData,
+            MessageKind::ForwardClose,
+        ] {
+            assert_eq!(MessageKind::from_u8(kind as u8), Some(kind));
+        }
+        let req = ForwardOpenRequest { port: 3417 };
+        let payload = serde_json::to_vec(&req).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<ForwardOpenRequest>(&payload).unwrap(),
+            req
+        );
+        const { assert!(FORWARD_CHUNK <= MAX_FRAME) };
     }
 
     #[test]

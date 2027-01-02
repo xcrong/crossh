@@ -368,6 +368,7 @@ impl AppShell {
         for key in keys_to_start {
             self.start_slot_connection(key, cx);
         }
+        self.reconcile_port_forwards(cx);
         cx.notify();
     }
 
@@ -615,6 +616,7 @@ async fn run_slot_connection(
                         if idx == this.active_workspace {
                             this.refresh_all_panes(false, cx);
                         }
+                        this.reconcile_port_forwards(cx);
                         true
                     })
                     .unwrap_or(false);
@@ -753,6 +755,7 @@ mod tests {
         let (slots, active) = initial_workspace_slots_from(RemoteConfig {
             remotes: vec![binding("mac"), binding("linux")],
             active: Some("linux".to_string()),
+            ..RemoteConfig::default()
         });
         assert_eq!(active, 2);
         assert_eq!(slots.len(), 3);
@@ -829,6 +832,7 @@ mod tests {
         let (slots, active) = initial_workspace_slots_from(RemoteConfig {
             remotes: vec![binding("mac")],
             active: Some("removed".to_string()),
+            ..RemoteConfig::default()
         });
         assert_eq!(active, 0);
         assert!(slots[0].parked.is_none());

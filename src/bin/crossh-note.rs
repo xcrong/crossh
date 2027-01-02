@@ -202,6 +202,7 @@ mod tests {
         let config = RemoteConfig {
             remotes: vec![binding.clone()],
             active: None,
+            ..RemoteConfig::default()
         };
         let resolved = crossh_session::remote::resolve_binding(&config, "mac").unwrap();
         assert_eq!(resolved.name, "mac");

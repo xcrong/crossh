@@ -40,7 +40,9 @@ const SPAWN_WAIT: Duration = Duration::from_secs(10);
 pub type DaemonReader = tokio::io::ReadHalf<DaemonStream>;
 pub type DaemonWriter = tokio::io::WriteHalf<DaemonStream>;
 
-async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<(MessageKind, Vec<u8>)> {
+pub(crate) async fn read_frame<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> io::Result<(MessageKind, Vec<u8>)> {
     // 未知帧循环跳过：新 daemon 的 `Size=22` 等旧端不认得，老读路径不断连。
     loop {
         let mut head = [0u8; 5];
@@ -66,7 +68,7 @@ async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<(Message
     }
 }
 
-async fn send_frame<W: AsyncWrite + Unpin>(
+pub(crate) async fn send_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     kind: MessageKind,
     payload: &[u8],
@@ -74,7 +76,7 @@ async fn send_frame<W: AsyncWrite + Unpin>(
     writer.write_all(&encode_frame(kind, payload)?).await
 }
 
-fn json<T: serde::Serialize>(v: &T) -> Vec<u8> {
+pub(crate) fn json<T: serde::Serialize>(v: &T) -> Vec<u8> {
     serde_json::to_vec(v).unwrap_or_default()
 }
 
@@ -164,6 +166,7 @@ pub(crate) fn client_capabilities() -> Vec<String> {
         capabilities::GIT_V1,
         capabilities::NOTE_V1,
         capabilities::REMOTE_SCRATCH_V1,
+        capabilities::PORT_FORWARD_V1,
     ]
     .into_iter()
     .map(str::to_string)
@@ -709,7 +712,7 @@ async fn read_timeout<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<(Messa
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "daemon response timeout"))?
 }
 
-fn client_error(payload: &[u8]) -> io::Error {
+pub(crate) fn client_error(payload: &[u8]) -> io::Error {
     let msg = serde_json::from_slice::<ErrorPayload>(payload)
         .map(|e| format!("{}: {}", e.code, e.message))
         .unwrap_or_else(|_| "daemon error".to_string());
@@ -1350,6 +1353,7 @@ mod tests {
         assert!(client_capabilities().contains(&capabilities::SMALLEST_SIZE_V1.to_string()));
         assert!(client_capabilities().contains(&capabilities::AUTO_INPUT_V1.to_string()));
         assert!(client_capabilities().contains(&capabilities::REMOTE_SCRATCH_V1.to_string()));
+        assert!(client_capabilities().contains(&capabilities::PORT_FORWARD_V1.to_string()));
     }
 
     #[tokio::test]

@@ -103,3 +103,41 @@ targets, changing a remote binding, or changing a same-name binding's fingerprin
 the old session and lazily creates a new one for the active target. A dead or closed link
 shows the error and is rebuilt on the next open; shutdown keeps the bounded 1.5 s `Close`
 grace.
+
+## Remote Port Forwarding
+
+Remote port forwarding maps a loopback TCP port on the remote daemon's device
+(`127.0.0.1:<remote_port>`) to a local loopback listener (`127.0.0.1:<local_port>`)
+without SSH. Both ends declare `port-forward-v1`; the wire protocol keeps version 3 and
+appends `ForwardOpen=30`, `ForwardOpened=31`, `ForwardData=32`, `ForwardClose=33`.
+`ForwardOpenRequest` carries only the remote port; the daemon always connects to its own
+loopback address, so the feature is not a general host/network proxy.
+
+- `crates/crossh-session/src/serve_forward.rs` accepts `ForwardOpen` only on a remote LAN
+  TLS connection that negotiated the capability and has no bound session, workspace
+  attachment, or active forward. Port `0`/malformed requests return `bad_request`; an
+  unreachable loopback target fails after 5 s with `forward_connect_failed`. Once opened,
+  the connection is locked to `ForwardData`/`ForwardClose`; other kinds return
+  `bad_request`. `ForwardClose` is a directional TCP half-close, and disconnect aborts the
+  target reader and drops the target write half.
+- `crossh-session::port_forward` binds only `127.0.0.1`, opens one authenticated TLS
+  tunnel per local connection (checking the negotiated capability before sending
+  `ForwardOpen`), pumps 16 KiB frames with independent local/remote halves so full duplex
+  traffic cannot deadlock, and preserves responses after a local write half-close. Its
+  supervisor stops replaced/removed jobs and awaits listener release (abort fallback)
+  before binding a new task; finished jobs (such as bind failures) are reaped so the next
+  plan can retry. Failures stay per rule; the listener keeps running after remote failures
+  so new connections recover when the remote target returns.
+- Rules live in `remote.toml` under `RemoteConfig.port_forwards`, keyed by binding name
+  and separate from `RemoteBinding`, so editing rules never reconnects workspace slots or
+  resets sessions. Loading validates per rule (zero/out-of-range/non-integer/duplicate
+  `local_port` are diagnosed in `port_forward_errors` and skipped) without dropping valid
+  bindings/rules. Removing a binding removes its rules; re-pairing the same name keeps
+  them. Rollback limit: an older GUI rewriting `remote.toml` drops `port_forwards`.
+- `AppShell` reconciles desired jobs from configured bindings and each slot's negotiated
+  capabilities independently of the active workspace. Job ids change whenever any field
+  of the full `RemoteBinding` (host/port/token/fingerprint) or rule changes, so old-target
+  events are ignored. Status (`WaitingForCapability`, `Unsupported`, `Starting`,
+  `Running { local_addr, last_error }`, `Error`) is visible in Settings → Remote, which
+  also adds/removes rules and shows load diagnostics; shutdown sends an empty plan to stop
+  listeners.

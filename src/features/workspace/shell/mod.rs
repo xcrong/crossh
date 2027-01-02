@@ -34,6 +34,8 @@ use crossh_core::i18n::{self, LanguagePreference};
 use crossh_core::system_stats::{SystemMonitorState, SystemSampler};
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
 use crossh_session::DataTarget;
+use crossh_session::port_forward::ForwardPlan;
+use crossh_session::remote::PortForwardRule;
 use crossh_session::workspace::{OpErrorKind, PaneId, ProjectId, TabId, WorkspaceOp};
 use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::TerminalSettings;
@@ -54,6 +56,7 @@ pub(crate) mod link_preview;
 #[path = "link_preview_unsupported.rs"]
 pub(crate) mod link_preview;
 mod notifications;
+pub(crate) mod port_forward;
 mod quit;
 pub(crate) mod scratch;
 mod settings_actions;
@@ -341,6 +344,14 @@ pub struct AppShell {
     pub(crate) empty_state_show_all: bool,
     /// 当前是否接入远端 daemon：跳过本地路径校验并隐藏纯本地能力。
     pub(crate) remote_mode: bool,
+    /// 远端端口转发：监督器计划通道、后台任务与当前任务/状态表。
+    forward_plan_tx: Option<tokio::sync::mpsc::UnboundedSender<ForwardPlan>>,
+    _forward_supervisor_task: Option<tokio::task::JoinHandle<()>>,
+    _forward_event_task: Option<Task<()>>,
+    forward_next_id: u64,
+    forward_jobs: Vec<port_forward::ForwardJobSpec>,
+    pub(crate) port_forward_status:
+        BTreeMap<(String, PortForwardRule), port_forward::PortForwardStatus>,
 }
 
 impl AppShell {
@@ -383,6 +394,7 @@ impl AppShell {
             let remote_mode = workspaces
                 .get(active_workspace)
                 .is_some_and(|slot| slot.binding.is_some());
+            let forward_runtime = port_forward::spawn_forward_runtime(cx);
             Self {
                 workspace: WorkspaceState::new(),
                 status: None,
@@ -441,6 +453,12 @@ impl AppShell {
                 last_git_status_activation_refresh: None,
                 empty_state_show_all: false,
                 remote_mode,
+                forward_plan_tx: forward_runtime.plan_tx,
+                _forward_supervisor_task: forward_runtime.supervisor,
+                _forward_event_task: forward_runtime.event_task,
+                forward_next_id: 1,
+                forward_jobs: Vec::new(),
+                port_forward_status: BTreeMap::new(),
             }
         });
         updates.update(cx, |updates, cx| updates.start_startup_check(cx));
@@ -448,6 +466,7 @@ impl AppShell {
             shell.start_all_workspace_connections(cx);
             shell.observe_git_cache(cx);
             shell.ensure_git_status_refresh_task(cx);
+            shell.reconcile_port_forwards(cx);
         });
         shell
     }

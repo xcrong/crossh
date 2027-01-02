@@ -33,6 +33,7 @@ use crate::protocol::{
     WorkspaceMutateRequest, decode_frame, encode_frame, encode_output,
 };
 use crate::remote::{self, ServerStream};
+use crate::serve_forward::ForwardState;
 use crate::session::{
     ControllerId, Ownership, OwnershipEvent, REDRAW_NUDGE_SETTLE, RingSegment, SessionMeta,
     run_redraw_nudge,
@@ -57,6 +58,7 @@ fn server_capabilities() -> Vec<String> {
         capabilities::GIT_V1,
         capabilities::NOTE_V1,
         capabilities::REMOTE_SCRATCH_V1,
+        capabilities::PORT_FORWARD_V1,
     ]
     .into_iter()
     .map(str::to_string)
@@ -601,15 +603,20 @@ struct DaemonConn {
     /// 本次连接来自远端（LAN TLS）且双方协商出 `remote-scratch-v1`：
     /// 仅此类连接接受 `CreateRequest.scratch`。
     remote_scratch_allowed: bool,
+    /// 本次连接来自远端（LAN TLS）且双方协商出 `port-forward-v1`：
+    /// 仅此类连接接受 `ForwardOpen`。
+    remote_forward_allowed: bool,
     bound: Option<Handle>,
     /// 当前接入的转发任务（切换绑定/断开时 abort）。
     fwd: Option<tokio::task::JoinHandle<()>>,
     workspace_attached: bool,
     workspace_forward: Option<tokio::task::JoinHandle<()>>,
+    /// 已打开的端口转发（存在即连接锁定为转发模式）。
+    forward: Option<ForwardState>,
 }
 
 impl DaemonConn {
-    /// 读帧失败（对端断开）后的清理：解绑 → 结束工作区接入 → 停快照转发。
+    /// 读帧失败（对端断开）后的清理：解绑 → 结束工作区接入 → 停快照转发/端口转发。
     async fn disconnect(&mut self, runtime: &WorkspaceRuntime) {
         detach_conn(&mut self.bound, &mut self.fwd, self.client_id, runtime).await;
         if self.workspace_attached {
@@ -618,6 +625,129 @@ impl DaemonConn {
         if let Some(task) = self.workspace_forward.take() {
             task.abort();
         }
+        crate::serve_forward::cleanup(&mut self.forward);
+    }
+}
+
+/// 普通帧分发所需的连接共享上下文。
+struct FrameContext<'a> {
+    sessions: &'a Sessions,
+    runtime: &'a WorkspaceRuntime,
+    writer: &'a Arc<Mutex<ConnWriter>>,
+    data_slots: &'a Arc<tokio::sync::Semaphore>,
+    own_addr: &'a DaemonAddr,
+    git_enabled: bool,
+    note_enabled: bool,
+    remote: bool,
+}
+
+/// 转发连接已锁定：只接受当前转发方向的帧，拒绝混用会话/工作区帧。
+async fn handle_locked_forward(
+    state: &mut DaemonConn,
+    writer: &Arc<Mutex<ConnWriter>>,
+    kind: MessageKind,
+    payload: &[u8],
+) -> io::Result<()> {
+    match kind {
+        MessageKind::ForwardData => {
+            crate::serve_forward::handle_forward_data(&mut state.forward, writer, payload).await
+        }
+        MessageKind::ForwardClose => {
+            crate::serve_forward::handle_forward_close(&mut state.forward).await
+        }
+        _ => {
+            send_frame(
+                writer,
+                MessageKind::Error,
+                &err_payload("bad_request", "forward connection is dedicated"),
+            )
+            .await
+        }
+    }
+}
+
+async fn handle_normal_frame(
+    state: &mut DaemonConn,
+    kind: MessageKind,
+    payload: &[u8],
+    ctx: &FrameContext<'_>,
+) -> io::Result<()> {
+    let writer = ctx.writer;
+    match kind {
+        MessageKind::ForwardOpen => {
+            let dedicated =
+                state.bound.is_none() && state.fwd.is_none() && !state.workspace_attached;
+            crate::serve_forward::handle_forward_open(
+                state.remote_forward_allowed,
+                dedicated,
+                &mut state.forward,
+                writer,
+                payload,
+            )
+            .await
+        }
+        MessageKind::ForwardData | MessageKind::ForwardClose => {
+            send_frame(
+                writer,
+                MessageKind::Error,
+                &err_payload("bad_request", "no active forward connection"),
+            )
+            .await
+        }
+        MessageKind::List => handle_list(writer, ctx.sessions, ctx.runtime).await,
+        MessageKind::Create => {
+            handle_create(state, writer, ctx.sessions, ctx.runtime, payload).await
+        }
+        MessageKind::Attach => {
+            handle_attach(state, writer, ctx.sessions, ctx.runtime, payload).await
+        }
+        MessageKind::Input => handle_input(state, writer, payload).await,
+        MessageKind::AutoInput => handle_auto_input(state, payload).await,
+        MessageKind::Resize => handle_resize(state, ctx.runtime, payload).await,
+        MessageKind::Close => handle_close(ctx.sessions, ctx.runtime, payload).await,
+        MessageKind::Shutdown => {
+            if ctx.remote {
+                send_frame(
+                    writer,
+                    MessageKind::Error,
+                    &err_payload(
+                        "shutdown_local_only",
+                        "shutdown is only allowed from loopback",
+                    ),
+                )
+                .await
+            } else {
+                handle_shutdown(ctx.runtime, ctx.own_addr).await;
+                Ok(())
+            }
+        }
+        MessageKind::WorkspaceGet => handle_workspace_get(writer, ctx.runtime).await,
+        MessageKind::WorkspaceAttach => handle_workspace_attach(state, writer, ctx.runtime).await,
+        MessageKind::WorkspaceMutate => handle_workspace_mutate(writer, ctx.runtime, payload).await,
+        MessageKind::ProgramRecordsGet => {
+            handle_program_records_get(writer, ctx.sessions, ctx.runtime, payload).await
+        }
+        MessageKind::GitRequest => {
+            crate::serve_data::handle_git_frame(
+                writer,
+                &ctx.runtime.data,
+                payload,
+                ctx.git_enabled,
+                ctx.data_slots,
+            )
+            .await
+        }
+        MessageKind::NoteRequest => {
+            crate::serve_data::handle_note_frame(
+                writer,
+                &ctx.runtime.data,
+                payload,
+                ctx.note_enabled,
+                ctx.data_slots,
+            )
+            .await
+        }
+        _ => handle_unknown(writer).await,
     }
 }
 
@@ -655,6 +785,10 @@ async fn handle_conn(
         .capabilities
         .iter()
         .any(|cap| cap == capabilities::REMOTE_SCRATCH_V1);
+    let port_forward_enabled = accepted
+        .capabilities
+        .iter()
+        .any(|cap| cap == capabilities::PORT_FORWARD_V1);
     let data_slots = Arc::new(tokio::sync::Semaphore::new(
         crate::serve_data::MAX_INFLIGHT_DATA_REQUESTS,
     ));
@@ -664,10 +798,12 @@ async fn handle_conn(
         reattach_nudge,
         smallest_size,
         remote_scratch_allowed: remote && scratch_enabled,
+        remote_forward_allowed: remote && port_forward_enabled,
         bound: None,
         fwd: None,
         workspace_attached: false,
         workspace_forward: None,
+        forward: None,
     };
 
     loop {
@@ -680,65 +816,20 @@ async fn handle_conn(
         };
         // 任一帧处理失败(包括写回执时 broken pipe)都要先完成连接解绑清理，
         // 不能因为 `?` 提前返回而遗留 attached 会话/forwarder。
-        let result: io::Result<()> = match kind {
-            MessageKind::List => handle_list(&writer, &sessions, &runtime).await,
-            MessageKind::Create => {
-                handle_create(&mut state, &writer, &sessions, &runtime, &payload).await
-            }
-            MessageKind::Attach => {
-                handle_attach(&mut state, &writer, &sessions, &runtime, &payload).await
-            }
-            MessageKind::Input => handle_input(&state, &writer, &payload).await,
-            MessageKind::AutoInput => handle_auto_input(&state, &payload).await,
-            MessageKind::Resize => handle_resize(&state, &runtime, &payload).await,
-            MessageKind::Close => handle_close(&sessions, &runtime, &payload).await,
-            MessageKind::Shutdown => {
-                if remote {
-                    send_frame(
-                        &writer,
-                        MessageKind::Error,
-                        &err_payload(
-                            "shutdown_local_only",
-                            "shutdown is only allowed from loopback",
-                        ),
-                    )
-                    .await
-                } else {
-                    handle_shutdown(&runtime, &own_addr).await;
-                    Ok(())
-                }
-            }
-            MessageKind::WorkspaceGet => handle_workspace_get(&writer, &runtime).await,
-            MessageKind::WorkspaceAttach => {
-                handle_workspace_attach(&mut state, &writer, &runtime).await
-            }
-            MessageKind::WorkspaceMutate => {
-                handle_workspace_mutate(&writer, &runtime, &payload).await
-            }
-            MessageKind::ProgramRecordsGet => {
-                handle_program_records_get(&writer, &sessions, &runtime, &payload).await
-            }
-            MessageKind::GitRequest => {
-                crate::serve_data::handle_git_frame(
-                    &writer,
-                    &runtime.data,
-                    &payload,
-                    git_enabled,
-                    &data_slots,
-                )
-                .await
-            }
-            MessageKind::NoteRequest => {
-                crate::serve_data::handle_note_frame(
-                    &writer,
-                    &runtime.data,
-                    &payload,
-                    note_enabled,
-                    &data_slots,
-                )
-                .await
-            }
-            _ => handle_unknown(&writer).await,
+        let result: io::Result<()> = if state.forward.is_some() {
+            handle_locked_forward(&mut state, &writer, kind, &payload).await
+        } else {
+            let ctx = FrameContext {
+                sessions: &sessions,
+                runtime: &runtime,
+                writer: &writer,
+                data_slots: &data_slots,
+                own_addr: &own_addr,
+                git_enabled,
+                note_enabled,
+                remote,
+            };
+            handle_normal_frame(&mut state, kind, &payload, &ctx).await
         };
         if let Err(error) = result {
             state.disconnect(&runtime).await;
@@ -1783,6 +1874,7 @@ mod tests {
             capabilities::GIT_V1,
             capabilities::NOTE_V1,
             capabilities::REMOTE_SCRATCH_V1,
+            capabilities::PORT_FORWARD_V1,
         ] {
             assert!(
                 server_capabilities().iter().any(|cap| cap == capability),
