@@ -250,6 +250,20 @@ impl TerminalView {
         )
     }
 
+    /// 在远端 daemon 新建临时交互 shell（scratch）：不向远端发送本机主目录、
+    /// 工作目录或环境，初始 cwd 以 daemon 回报为准。
+    pub fn from_daemon_create_remote(
+        addr: crossh_session::DaemonAddr,
+        settings: TerminalSettings,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let mode = LinkMode::CreateScratch {
+            cols: INITIAL_COLUMNS as u16,
+            rows: INITIAL_ROWS as u16,
+        };
+        Self::from_daemon(LinkTarget::Address(addr), mode, None, settings, cx)
+    }
+
     /// 接入既有 daemon 会话（固定标签按 id 恢复），addr 指向所属 daemon。
     pub fn from_daemon_attach(
         addr: crossh_session::DaemonAddr,
@@ -407,6 +421,7 @@ impl TerminalView {
             }
             UiMsg::Exited => {
                 // 自然结束：本地标记 + 上报，workspace 侧关闭标签。
+                self.daemon_link = None;
                 self.state = ConnectionState::Closed;
                 cx.emit(TerminalEvent::Closed);
                 cx.notify();
@@ -441,6 +456,9 @@ impl TerminalView {
                 false
             }
             UiMsg::Dead(reason) => {
+                // 链路已死：释放接入句柄，错误态保留在视图上；临时终端下次
+                // 打开时由 workspace 按当前目标重建。
+                self.daemon_link = None;
                 self.state = ConnectionState::Error(reason);
                 cx.notify();
                 true

@@ -80,3 +80,26 @@ local, two different remotes, or a remote whose fingerprint changed.
 - Workspace slots store their negotiated capabilities and a lazily connected data client;
   Git status caches and viewer/note windows are keyed by target identity, while local
   mode remains independent of remote capability negotiation.
+
+## Remote Scratch Terminal
+
+The scratch terminal reuses the existing terminal session protocol instead of adding a
+separate RPC: `CreateRequest` carries a backward-compatible `scratch: bool`, and both sides
+declare `remote-scratch-v1` (`crates/crossh-session/src/handshake.rs`). A scratch create is
+accepted only on a remote (LAN TLS) connection that negotiated the capability; loopback or
+unnegotiated requests receive a fixed `capability_required` error and create no session.
+For an accepted remote scratch, the daemon ignores client `cwd`/`env`, rejects a non-empty
+`command`, resolves the daemon user's home directory as the initial cwd, and spawns the
+interactive shell with the daemon's own environment. The session stays unbound from
+workspace ownership and never appears in workspace snapshots or persisted layout.
+
+`TerminalView::from_daemon_create_remote` connects via `LinkTarget::Address` with
+`LinkMode::CreateScratch` and never sends client paths or environment
+(`crates/crossh-terminal-view`). Local scratch keeps `from_daemon_create` with the local
+home and caller environment. The workspace gates the status-bar button and command palette
+entry on the active slot's negotiated `remote-scratch-v1` capability (the local slot is
+always enabled) and tracks the scratch session's `DataTarget`: switching local/remote
+targets, changing a remote binding, or changing a same-name binding's fingerprint closes
+the old session and lazily creates a new one for the active target. A dead or closed link
+shows the error and is rebuilt on the next open; shutdown keeps the bounded 1.5 s `Close`
+grace.

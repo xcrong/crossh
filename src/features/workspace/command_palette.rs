@@ -77,7 +77,7 @@ pub(crate) enum PaletteCommandKind {
     ZoomWindow,
 }
 
-/// 当前槽位允许的命令能力：本机专用命令看 remote_mode，远端 Git/笔记看协商能力。
+/// 当前槽位允许的命令能力：本机专用命令看 remote_mode，远端 Git/笔记/临时终端看协商能力。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PaletteAvailability {
     pub(crate) open_in_editor: bool,
@@ -94,7 +94,7 @@ impl PaletteAvailability {
             open_in_editor: !remote_mode,
             open_git_viewer: supports(capabilities::GIT_V1),
             open_notes: supports(capabilities::NOTE_V1),
-            toggle_scratch: !remote_mode,
+            toggle_scratch: supports(capabilities::REMOTE_SCRATCH_V1),
         }
     }
 }
@@ -1137,12 +1137,20 @@ mod tests {
         assert!(git_only.open_git_viewer);
         assert!(!git_only.open_notes);
         assert!(!git_only.open_in_editor);
+        assert!(!git_only.toggle_scratch);
 
         remote.apply_capabilities(&[capabilities::NOTE_V1.to_string()]);
         let note_only = PaletteAvailability::for_slot(true, Some(&remote));
         assert!(note_only.open_notes);
         assert!(!note_only.open_git_viewer);
         assert!(!note_only.toggle_scratch);
+
+        remote.apply_capabilities(&[capabilities::REMOTE_SCRATCH_V1.to_string()]);
+        let scratch_only = PaletteAvailability::for_slot(true, Some(&remote));
+        assert!(scratch_only.toggle_scratch);
+        assert!(!scratch_only.open_git_viewer);
+        assert!(!scratch_only.open_notes);
+        assert!(!scratch_only.open_in_editor);
     }
 
     #[gpui::test]
@@ -1206,7 +1214,7 @@ mod tests {
 
             // 只协商 note-v1：仅笔记入口可用。
             let note_only = CommandPaletteState::new(
-                focus,
+                focus.clone(),
                 PaletteAvailability {
                     open_notes: true,
                     ..Default::default()
@@ -1219,6 +1227,22 @@ mod tests {
                 .collect();
             assert!(note_kinds.contains(&PaletteCommandKind::OpenNotes));
             assert!(!note_kinds.contains(&PaletteCommandKind::OpenGitViewer));
+
+            // 只协商 remote-scratch-v1：仅临时终端入口可用。
+            let scratch_only = CommandPaletteState::new(
+                focus,
+                PaletteAvailability {
+                    toggle_scratch: true,
+                    ..Default::default()
+                },
+            );
+            let scratch_kinds: Vec<PaletteCommandKind> = scratch_only
+                .filtered()
+                .into_iter()
+                .map(|cmd| cmd.kind)
+                .collect();
+            assert!(scratch_kinds.contains(&PaletteCommandKind::ToggleScratchTerminal));
+            assert!(!scratch_kinds.contains(&PaletteCommandKind::OpenGitViewer));
         });
     }
 

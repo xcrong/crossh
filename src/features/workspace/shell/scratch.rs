@@ -6,15 +6,64 @@ use std::path::PathBuf;
 use gpui::{Context, Window};
 
 use super::AppShell;
+use crossh_session::DataTarget;
+use crossh_session::handshake::capabilities;
+use crossh_terminal::ConnectionState;
 use crossh_terminal_view::TerminalItem as _;
 use crossh_terminal_view::TerminalView as TerminalViewEntity;
 
 pub(crate) const SCRATCH_DEFAULT_HEIGHT: f32 = 420.0;
 pub(crate) const SCRATCH_MIN_HEIGHT: f32 = 200.0;
 
+/// 临时终端创建去向：远端槽位无能力/无地址时不可用，绝不回退本机。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScratchCreateTarget {
+    Local,
+    Remote,
+    Unavailable,
+}
+
+/// 按槽位目标与能力决定临时终端创建来源。
+pub(crate) fn scratch_create_target(
+    target: &DataTarget,
+    supported: bool,
+    has_remote_addr: bool,
+) -> ScratchCreateTarget {
+    if target.is_local() {
+        if supported {
+            ScratchCreateTarget::Local
+        } else {
+            ScratchCreateTarget::Unavailable
+        }
+    } else if supported && has_remote_addr {
+        ScratchCreateTarget::Remote
+    } else {
+        ScratchCreateTarget::Unavailable
+    }
+}
+
+/// 单例 scratch 需要重建：目标身份变化，或链路已进入错误/关闭态。
+pub(crate) fn scratch_needs_recreate(
+    existing_target: Option<&DataTarget>,
+    active_target: &DataTarget,
+    state: &ConnectionState,
+) -> bool {
+    match existing_target {
+        None => true,
+        Some(target) => {
+            target != active_target
+                || matches!(state, ConnectionState::Error(_) | ConnectionState::Closed)
+        }
+    }
+}
+
 impl AppShell {
+    fn scratch_available(&self) -> bool {
+        self.active_slot_supports(capabilities::REMOTE_SCRATCH_V1)
+    }
+
     pub(crate) fn toggle_scratch_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_mode {
+        if !self.scratch_available() {
             return;
         }
         if self.scratch_visible {
@@ -25,10 +74,13 @@ impl AppShell {
     }
 
     pub(crate) fn show_scratch_terminal(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_mode {
+        if !self.scratch_available() {
             return;
         }
         self.ensure_scratch_terminal(cx);
+        if self.scratch_terminal.is_none() {
+            return;
+        }
         self.scratch_visible = true;
         if let Some(terminal) = &self.scratch_terminal {
             terminal.request_focus(cx);
@@ -51,25 +103,52 @@ impl AppShell {
     ///（`Close` 只是 mpsc 入队，真关闭需 pump 调度 + TCP roundtrip）。
     pub(crate) fn close_scratch_for_shutdown(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(terminal) = self.scratch_terminal.take() else {
+            self.scratch_target = None;
             return false;
         };
         terminal.update(cx, |view, cx| view.request_close(cx));
         self.scratch_subscription.take();
+        self.scratch_target = None;
         self.scratch_visible = false;
         true
     }
 
     fn ensure_scratch_terminal(&mut self, cx: &mut Context<Self>) {
+        let target = self.active_slot_target();
+        let needs_recreate = self.scratch_terminal.as_ref().is_some_and(|terminal| {
+            let state = terminal.read(cx).state.clone();
+            scratch_needs_recreate(self.scratch_target.as_ref(), &target, &state)
+        });
         if self.scratch_terminal.is_some() {
-            return;
+            if !needs_recreate {
+                return;
+            }
+            self.close_scratch_for_shutdown(cx);
         }
-        let cwd = self.scratch_initial_cwd(cx);
-        let terminal =
-            TerminalViewEntity::from_daemon_create(cwd, self.terminal_settings.clone(), cx);
+        let supported = self.scratch_available();
+        let has_addr = self.active_daemon_addr().is_some();
+        let terminal = match scratch_create_target(&target, supported, has_addr) {
+            ScratchCreateTarget::Local => {
+                let cwd = self.scratch_initial_cwd(cx);
+                TerminalViewEntity::from_daemon_create(cwd, self.terminal_settings.clone(), cx)
+            }
+            ScratchCreateTarget::Remote => {
+                let Some(addr) = self.active_daemon_addr() else {
+                    return;
+                };
+                TerminalViewEntity::from_daemon_create_remote(
+                    addr,
+                    self.terminal_settings.clone(),
+                    cx,
+                )
+            }
+            ScratchCreateTarget::Unavailable => return,
+        };
         let subscription = cx.subscribe(&terminal, |this, _terminal, event, cx| {
             if matches!(event, crossh_terminal_view::TerminalEvent::Closed) {
                 this.scratch_terminal = None;
                 this.scratch_subscription = None;
+                this.scratch_target = None;
                 this.scratch_visible = false;
                 this.refocus_active_terminal(cx);
                 cx.notify();
@@ -77,6 +156,7 @@ impl AppShell {
         });
         self.scratch_terminal = Some(terminal);
         self.scratch_subscription = Some(subscription);
+        self.scratch_target = Some(target);
     }
 
     fn scratch_initial_cwd(&self, _cx: &Context<Self>) -> PathBuf {
@@ -113,6 +193,81 @@ pub(crate) fn clamp_scratch_height(raw: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn remote(name: &str, fingerprint: &str) -> DataTarget {
+        DataTarget::Remote {
+            name: name.to_string(),
+            fingerprint: fingerprint.to_string(),
+        }
+    }
+
+    #[test]
+    fn scratch_create_target_never_falls_back_to_local_for_remote() {
+        assert_eq!(
+            scratch_create_target(&DataTarget::Local, true, false),
+            ScratchCreateTarget::Local
+        );
+        assert_eq!(
+            scratch_create_target(&remote("mac", "a"), true, true),
+            ScratchCreateTarget::Remote
+        );
+        assert_eq!(
+            scratch_create_target(&remote("mac", "a"), true, false),
+            ScratchCreateTarget::Unavailable
+        );
+        assert_eq!(
+            scratch_create_target(&remote("mac", "a"), false, true),
+            ScratchCreateTarget::Unavailable,
+            "无 remote-scratch-v1 不得回退本机"
+        );
+    }
+
+    #[test]
+    fn scratch_recreates_only_on_target_change_or_dead_link() {
+        let local = DataTarget::Local;
+        let remote_a = remote("mac", "a");
+        let remote_b = remote("mac", "b");
+        assert!(scratch_needs_recreate(
+            None,
+            &local,
+            &ConnectionState::Connected
+        ));
+        assert!(!scratch_needs_recreate(
+            Some(&local),
+            &local,
+            &ConnectionState::Connected
+        ));
+        assert!(!scratch_needs_recreate(
+            Some(&local),
+            &local,
+            &ConnectionState::Connecting
+        ));
+        assert!(scratch_needs_recreate(
+            Some(&local),
+            &local,
+            &ConnectionState::Error("lost".to_string())
+        ));
+        assert!(scratch_needs_recreate(
+            Some(&local),
+            &local,
+            &ConnectionState::Closed
+        ));
+        assert!(scratch_needs_recreate(
+            Some(&local),
+            &remote_a,
+            &ConnectionState::Connected
+        ));
+        assert!(scratch_needs_recreate(
+            Some(&remote_a),
+            &remote_b,
+            &ConnectionState::Connected
+        ));
+        assert!(!scratch_needs_recreate(
+            Some(&remote_a),
+            &remote("mac", "a"),
+            &ConnectionState::Connected
+        ));
+    }
 
     #[test]
     fn scratch_height_clamps_between_bounds_and_falls_back_to_default() {

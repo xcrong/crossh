@@ -33,6 +33,7 @@ pub(crate) use crossh_core::git::GitSyncOperation;
 use crossh_core::i18n::{self, LanguagePreference};
 use crossh_core::system_stats::{SystemMonitorState, SystemSampler};
 use crossh_core::text_editing::{EditingKeystroke, TextEditingState, handle_text_editing_key};
+use crossh_session::DataTarget;
 use crossh_session::workspace::{OpErrorKind, PaneId, ProjectId, TabId, WorkspaceOp};
 use crossh_shortcuts::global as shortcuts;
 use crossh_terminal::TerminalSettings;
@@ -305,6 +306,8 @@ pub struct AppShell {
     _system_monitor_task: Option<Task<()>>,
     pub(crate) scratch_visible: bool,
     pub(crate) scratch_terminal: Option<Entity<TerminalView>>,
+    /// 当前临时终端所属目标身份（本地或远端绑定名+指纹）。
+    scratch_target: Option<DataTarget>,
     pub(crate) scratch_height: Rc<Cell<f32>>,
     pub(crate) scratch_dragging: Rc<Cell<bool>>,
     scratch_subscription: Option<Subscription>,
@@ -415,6 +418,7 @@ impl AppShell {
                 _system_monitor_task: None,
                 scratch_visible: false,
                 scratch_terminal: None,
+                scratch_target: None,
                 scratch_height: Rc::new(Cell::new(0.)),
                 scratch_dragging: Rc::new(Cell::new(false)),
                 scratch_subscription: None,

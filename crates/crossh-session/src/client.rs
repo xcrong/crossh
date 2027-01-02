@@ -163,6 +163,7 @@ pub(crate) fn client_capabilities() -> Vec<String> {
         capabilities::AUTO_INPUT_V1,
         capabilities::GIT_V1,
         capabilities::NOTE_V1,
+        capabilities::REMOTE_SCRATCH_V1,
     ]
     .into_iter()
     .map(str::to_string)
@@ -401,6 +402,12 @@ impl Client {
             .iter()
             .any(|c| c == capabilities::AUTO_INPUT_V1)
     }
+    /// 远端临时终端：双方协商具备 `remote-scratch-v1` 才可发送 scratch 创建。
+    pub fn supports_remote_scratch(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|c| c == capabilities::REMOTE_SCRATCH_V1)
+    }
     pub async fn connect() -> io::Result<Self> {
         let addr = connect_configured().await?;
         Self::connect_to(&addr).await
@@ -467,6 +474,28 @@ impl Client {
             rows,
             command: None,
             env: Some(caller_env()),
+            scratch: false,
+        })
+        .await
+    }
+
+    /// 在远端 daemon 创建临时交互 shell：不发送客户端 cwd/env，由 daemon 解析主目录与自身环境。
+    /// 未协商 `remote-scratch-v1` 时不发送请求并返回错误。
+    pub async fn create_scratch(&mut self, cols: u16, rows: u16) -> io::Result<Attached> {
+        if !self.supports_remote_scratch() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "remote-scratch-v1 capability not negotiated",
+            ));
+        }
+        self.create(CreateRequest {
+            shell: None,
+            cwd: None,
+            cols,
+            rows,
+            command: None,
+            env: None,
+            scratch: true,
         })
         .await
     }
@@ -714,6 +743,7 @@ pub async fn run_command(argv: &[String], out: &mut dyn Write) -> io::Result<i32
             rows: 24,
             command: Some(argv.to_vec()),
             env: Some(caller_env()),
+            scratch: false,
         })
         .await?;
     // 一次性命令可能在订阅建立前就退出（Windows 的 `cmd /C echo` 尤其常见）。
@@ -1319,6 +1349,7 @@ mod tests {
         assert!(client_capabilities().contains(&capabilities::REATTACH_NUDGE_V1.to_string()));
         assert!(client_capabilities().contains(&capabilities::SMALLEST_SIZE_V1.to_string()));
         assert!(client_capabilities().contains(&capabilities::AUTO_INPUT_V1.to_string()));
+        assert!(client_capabilities().contains(&capabilities::REMOTE_SCRATCH_V1.to_string()));
     }
 
     #[tokio::test]

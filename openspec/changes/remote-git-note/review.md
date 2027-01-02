@@ -226,3 +226,26 @@
 
 - `openspec validate remote-git-note --strict` → `Change 'remote-git-note' is valid`。
 - 追加范围改动仅规划产物，未修改任何 Rust 源码；`tasks.md` 由 14/14 变为 14/19（实现尚未开始），归档前须完成 6.1–6.5 并按本节条件复核。
+
+### 实现与验证证据（2027-01-02）
+
+- 代码落点：`crates/crossh-session/src/{handshake.rs,protocol.rs,client.rs,serve.rs}` 追加 `remote-scratch-v1`、`CreateRequest.scratch` 与 daemon 能力门控/主目录与环境归一化；`crates/crossh-terminal-view/src/{daemon_link.rs,view.rs}` 增加 `LinkMode::CreateScratch`、`Client::create_scratch`、`TerminalView::from_daemon_create_remote` 与 Dead/Exited 清理；`src/features/workspace/{shell/scratch.rs,shell/mod.rs,shell/workspaces.rs,command_palette.rs,view.rs}` 改为按槽位能力门控、记录 `scratch_target` 并在目标切换/重配时关闭旧会话；README 与 `docs/architecture.md` 已同步。
+- 条件关闭证据：
+  - S1：`serve.rs::prepare_remote_scratch` 拒绝非空 `command`、强制 `cwd=daemon home` 与 `env=None`（`home_unavailable` 错误路径由单元测试覆盖）；真实 daemon 集成测试断言 `cwd` 与 shell 输出为 daemon 主目录/环境而非客户端提供的路径/环境。
+  - S2：能力缺失/回环连接/未协商远端连接发送 scratch 均回 `capability_required` 且连接存活（`remote_data.rs` 集成断言 + `serve.rs`/`client.rs` 能力声明断言）；旧 `Create` 请求缺省 `scratch=false`（`protocol.rs` 单测）；本地创建与 `run --` 回归由 `daemon_lifecycle`、`cli_sessions` 覆盖；`terminal-view` 测试覆盖未协商时不发送请求。
+  - S3：`scratch_create_target` / `scratch_needs_recreate` 单测覆盖远端无能力/无地址不回退本机、本地/远端/同名换指纹切换需重建且同目标复用；`workspaces.rs` 在 `switch_workspace` 与 `sync_remote_workspaces` 按 `previous_target != active_slot_target()` 关闭旧会话；`terminal-view` 测试覆盖显式 `Close` 帧。
+  - S4：`TerminalView` 在 `UiMsg::Dead`/`Exited` 释放 `daemon_link`，错误态保留至下次打开重建；有界 1.5s `Close` 宽限单测保持通过；`remote_data.rs` 验证 scratch 不进入工作区快照与列表角色为空。
+  - S5：`PaletteAvailability::for_slot`、`WorkspaceSlot::supports` 与状态栏按钮均改为 `supports(REMOTE_SCRATCH_V1)`（本地恒 true）；命令面板/槽位测试同步断言无能力远端禁用、协商后启用。
+  - S6：README 与 architecture 已更新；下方门禁全部通过。
+- 验证命令与结果：
+  - `cargo fmt --all -- --check` → 通过；`scripts/check-architecture.sh` → `architecture checks passed`。
+  - `openspec validate remote-git-note --strict` → `Change 'remote-git-note' is valid`。
+  - `cargo test -p crossh-session --lib` → 157 passed。
+  - `cargo test -p crossh-session --test remote_data remote_scratch_terminal` → 1 passed；`remote_git_note_roundtrip` → 1 passed。
+  - `cargo test -p crossh-session --test cli_sessions` → 2 passed；`daemon_lifecycle` → 1 passed。
+  - `cargo test -p crossh-terminal-view` → 18 passed（含 remote scratch TLS/能力门控/本地请求形状/退出事件测试）。
+  - `cargo test --bin crossh` → 107 passed。
+  - `cargo clippy -p crossh-session -p crossh-terminal-view --all-targets -- -D warnings --force-warn clippy::too_many_lines` → 无错误；仅既有/测试函数长度 force-warning。
+  - `cargo clippy -p crossh --all-targets -- -D warnings --force-warn clippy::too_many_lines` → 无错误；仅既有函数长度 force-warning。
+  - 平台说明：本地实际运行环境为 Linux x86_64，未运行 macOS/Windows 专属验证；新增 shell 语法集成测试带 `#[cfg(unix)]`，Windows 行为由跨平台协议单测与 CI 覆盖。
+- 结论：S1–S6 的实现与测试证据已齐备；本节仅补充实现证据，最终归档 verdict 仍按 Review Gate 在归档前复核确认。

@@ -248,6 +248,10 @@ pub struct CreateRequest {
     /// 用的是调用方的新鲜环境，此处显式传过来恢复原语义。
     #[serde(default)]
     pub env: Option<Vec<(String, String)>>,
+    /// 远端临时终端请求：仅远端连接协商 `remote-scratch-v1` 时接受；
+    /// daemon 忽略 `cwd` / `env` 并拒绝非空 `command`，由 daemon 解析主目录与自身环境。
+    #[serde(default)]
+    pub scratch: bool,
 }
 
 /// 会话信息（`Created`/`Listed`/`Attached` 共用）。
@@ -438,6 +442,29 @@ mod tests {
         let size: crate::workspace::TermSize = serde_json::from_slice(&back).unwrap();
         assert_eq!(size.cols, 100);
         assert_eq!(size.rows, 30);
+    }
+
+    #[test]
+    fn create_request_scratch_defaults_false_for_old_peers() {
+        let legacy: CreateRequest = serde_json::from_value(serde_json::json!({
+            "shell": "/bin/sh",
+            "cwd": "/tmp",
+            "cols": 80,
+            "rows": 24,
+            "command": null,
+            "env": null
+        }))
+        .unwrap();
+        assert!(!legacy.scratch);
+        let scratch: CreateRequest = serde_json::from_value(serde_json::json!({
+            "cols": 100,
+            "rows": 30,
+            "scratch": true
+        }))
+        .unwrap();
+        assert!(scratch.scratch);
+        assert!(scratch.cwd.is_none());
+        assert!(scratch.env.is_none());
     }
 
     #[test]

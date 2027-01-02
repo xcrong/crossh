@@ -187,6 +187,7 @@ async fn create_session(c1: &mut Conn) -> String {
         rows: 24,
         command: None,
         env: None,
+        scratch: false,
     };
     send(&mut c1.writer, MessageKind::Create, &json(&create))
         .await

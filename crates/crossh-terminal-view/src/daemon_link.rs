@@ -22,8 +22,19 @@ pub enum LinkTarget {
 
 /// 建链模式：新建交互会话，或接入既有会话（固定标签恢复）。
 pub enum LinkMode {
-    Create { cwd: PathBuf, cols: u16, rows: u16 },
-    Attach { id: String },
+    Create {
+        cwd: PathBuf,
+        cols: u16,
+        rows: u16,
+    },
+    /// 远端临时终端：只传尺寸，cwd/环境由 daemon 解析，客户端不发送本机路径/环境。
+    CreateScratch {
+        cols: u16,
+        rows: u16,
+    },
+    Attach {
+        id: String,
+    },
 }
 
 /// UI → pump。输入走 Remote 终端的 out channel（按键/粘贴/鼠标统一漏斗），
@@ -135,6 +146,7 @@ async fn run_link(
                 .create_shell(Some(cwd.to_string_lossy().into_owned()), *cols, *rows)
                 .await
         }
+        LinkMode::CreateScratch { cols, rows } => client.create_scratch(*cols, *rows).await,
         LinkMode::Attach { id } => client.attach(id).await,
     };
     let attached = match attached {
@@ -251,3 +263,351 @@ async fn run_link(
 }
 
 // （测试已精简：回放不抖由 `replay_done_needs_resize` 恒假保证，无需单测桩。）
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossh_session::handshake::{
+        HandshakeOk, HandshakeRequest, PROTOCOL_VERSION, capabilities, verify_handshake,
+    };
+    use crossh_session::protocol::{
+        AttachedReply, CloseRequest, CreateRequest, CreatedReply, ExitedNotice, ListReply,
+        MessageKind, ReplayEndMarker, SessionInfo, decode_frame, encode_frame,
+    };
+    use crossh_session::remote;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn json<T: serde::Serialize>(value: &T) -> Vec<u8> {
+        serde_json::to_vec(value).unwrap()
+    }
+
+    fn remote_addr(cred: &remote::DaemonCredentials, port: u16) -> DaemonAddr {
+        DaemonAddr {
+            host: "127.0.0.1".to_string(),
+            port,
+            token: cred.token.clone(),
+            tls_fingerprint: Some(cred.fingerprint().unwrap()),
+        }
+    }
+
+    async fn read_frame<R: AsyncRead + Unpin>(
+        r: &mut R,
+    ) -> std::io::Result<(MessageKind, Vec<u8>)> {
+        let mut head = [0u8; 5];
+        r.read_exact(&mut head).await?;
+        let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        if len < 1 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "bad frame length",
+            ));
+        }
+        let mut payload = vec![0u8; len - 1];
+        r.read_exact(&mut payload).await?;
+        let mut whole = Vec::with_capacity(4 + len);
+        whole.extend_from_slice(&head[..4]);
+        whole.push(head[4]);
+        whole.extend_from_slice(&payload);
+        decode_frame(&whole)
+    }
+
+    async fn write_frame<W: AsyncWrite + Unpin>(
+        w: &mut W,
+        kind: MessageKind,
+        payload: &[u8],
+    ) -> std::io::Result<()> {
+        w.write_all(&encode_frame(kind, payload)?).await
+    }
+
+    async fn handshake_server<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+        r: &mut R,
+        w: &mut W,
+        token: &str,
+        server_caps: &[&str],
+        client_id: u64,
+    ) -> HandshakeOk {
+        let (kind, payload) = read_frame(r).await.unwrap();
+        assert_eq!(kind, MessageKind::Hello);
+        let hello: HandshakeRequest = serde_json::from_slice(&payload).unwrap();
+        let caps: Vec<String> = server_caps.iter().map(|cap| cap.to_string()).collect();
+        let ok = verify_handshake(&hello, PROTOCOL_VERSION, token, &caps, client_id).unwrap();
+        write_frame(w, MessageKind::Welcome, &json(&ok))
+            .await
+            .unwrap();
+        ok
+    }
+
+    fn session_info(id: &str, cwd: Option<&str>, controller: u64) -> SessionInfo {
+        SessionInfo {
+            id: id.to_string(),
+            cwd: cwd.map(str::to_string),
+            program: None,
+            controller: Some(controller),
+            alive: true,
+            exit_code: None,
+            project_id: None,
+            tab_id: None,
+            pane_id: None,
+        }
+    }
+
+    async fn send_attached<W: AsyncWrite + Unpin>(w: &mut W, session: SessionInfo) {
+        write_frame(
+            w,
+            MessageKind::Created,
+            &json(&CreatedReply {
+                session: session.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        write_frame(
+            w,
+            MessageKind::Attached,
+            &json(&AttachedReply {
+                session,
+                end_seq: 0,
+                size: None,
+            }),
+        )
+        .await
+        .unwrap();
+        write_frame(
+            w,
+            MessageKind::ReplayEnd,
+            &json(&ReplayEndMarker { end_seq: 0 }),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_scratch_link_uses_tls_address_and_daemon_cwd() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cred = remote::generate_credentials(port).unwrap();
+        let tls = remote::server_tls_config(&cred).unwrap();
+        let addr = remote_addr(&cred, port);
+        let token = cred.token.clone();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let stream = remote::accept_server_stream(sock, &tls).await.unwrap();
+            let (mut r, mut w) = tokio::io::split(stream);
+            handshake_server(
+                &mut r,
+                &mut w,
+                &token,
+                &[capabilities::REMOTE_SCRATCH_V1],
+                9,
+            )
+            .await;
+            let (kind, payload) = read_frame(&mut r).await.unwrap();
+            assert_eq!(kind, MessageKind::Create);
+            let req: CreateRequest = serde_json::from_slice(&payload).unwrap();
+            assert!(req.scratch);
+            assert_eq!((req.cols, req.rows), (100, 30));
+            assert!(req.cwd.is_none(), "远端 scratch 不得发送客户端 cwd");
+            assert!(req.env.is_none(), "远端 scratch 不得发送客户端 env");
+            assert!(req.command.is_none());
+            assert!(req.shell.is_none());
+            let session = session_info("scratch-1", Some("/daemon/home"), 9);
+            send_attached(&mut w, session.clone()).await;
+            loop {
+                let (kind, payload) =
+                    tokio::time::timeout(Duration::from_secs(5), read_frame(&mut r))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                match kind {
+                    MessageKind::List => {
+                        write_frame(
+                            &mut w,
+                            MessageKind::Listed,
+                            &json(&ListReply {
+                                sessions: vec![session.clone()],
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                    MessageKind::Close => {
+                        let close: CloseRequest = serde_json::from_slice(&payload).unwrap();
+                        assert_eq!(close.id, "scratch-1");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let (_out_tx, out_rx) = async_channel::unbounded();
+        let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiMsg>();
+        let link = DaemonLink::spawn(
+            LinkTarget::Address(addr),
+            LinkMode::CreateScratch {
+                cols: 100,
+                rows: 30,
+            },
+            out_rx,
+            ui_tx,
+        );
+        let msg = tokio::time::timeout(Duration::from_secs(5), ui_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match msg {
+            UiMsg::Attached { cwd, .. } => assert_eq!(cwd.as_deref(), Some("/daemon/home")),
+            _ => panic!("expected Attached"),
+        }
+        link.send(LinkCmd::Close);
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_scratch_link_does_not_send_without_negotiated_capability() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cred = remote::generate_credentials(port).unwrap();
+        let tls = remote::server_tls_config(&cred).unwrap();
+        let addr = remote_addr(&cred, port);
+        let token = cred.token.clone();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let stream = remote::accept_server_stream(sock, &tls).await.unwrap();
+            let (mut r, mut w) = tokio::io::split(stream);
+            handshake_server(&mut r, &mut w, &token, &[], 3).await;
+            // 客户端发现无能力后直接失败并断开：不得收到任何 Create。
+            tokio::time::timeout(Duration::from_secs(1), read_frame(&mut r))
+                .await
+                .ok()
+                .and_then(|result| result.ok())
+                .is_some_and(|(kind, _)| kind == MessageKind::Create)
+        });
+        let (_out_tx, out_rx) = async_channel::unbounded();
+        let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiMsg>();
+        let _link = DaemonLink::spawn(
+            LinkTarget::Address(addr),
+            LinkMode::CreateScratch { cols: 80, rows: 24 },
+            out_rx,
+            ui_tx,
+        );
+        let msg = tokio::time::timeout(Duration::from_secs(5), ui_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match msg {
+            UiMsg::Dead(reason) => assert!(reason.contains("remote-scratch-v1"), "{reason}"),
+            _ => panic!("expected Dead"),
+        }
+        let saw_create = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!saw_create, "未协商能力时不得发送 Create 请求");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_create_request_keeps_cwd_env_and_scratch_false() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cred = remote::generate_credentials(port).unwrap();
+        let tls = remote::server_tls_config(&cred).unwrap();
+        let addr = remote_addr(&cred, port);
+        let token = cred.token.clone();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let stream = remote::accept_server_stream(sock, &tls).await.unwrap();
+            let (mut r, mut w) = tokio::io::split(stream);
+            handshake_server(&mut r, &mut w, &token, &[], 4).await;
+            let (kind, payload) = read_frame(&mut r).await.unwrap();
+            assert_eq!(kind, MessageKind::Create);
+            let req: CreateRequest = serde_json::from_slice(&payload).unwrap();
+            assert!(!req.scratch);
+            assert_eq!(req.cwd.as_deref(), Some("/local/home"));
+            assert!(
+                req.env.as_ref().is_some_and(|env| !env.is_empty()),
+                "本地创建保留调用方环境"
+            );
+            assert!(req.command.is_none());
+            send_attached(&mut w, session_info("local-1", Some("/local/home"), 4)).await;
+        });
+        let mut client = Client::connect_to(&addr).await.unwrap();
+        let attached = client
+            .create_shell(Some("/local/home".to_string()), 80, 24)
+            .await
+            .unwrap();
+        assert_eq!(attached.session.id, "local-1");
+        server.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_scratch_link_reports_session_exit_as_closed_event() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cred = remote::generate_credentials(port).unwrap();
+        let tls = remote::server_tls_config(&cred).unwrap();
+        let addr = remote_addr(&cred, port);
+        let token = cred.token.clone();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let stream = remote::accept_server_stream(sock, &tls).await.unwrap();
+            let (mut r, mut w) = tokio::io::split(stream);
+            handshake_server(
+                &mut r,
+                &mut w,
+                &token,
+                &[capabilities::REMOTE_SCRATCH_V1],
+                5,
+            )
+            .await;
+            let (kind, _) = read_frame(&mut r).await.unwrap();
+            assert_eq!(kind, MessageKind::Create);
+            send_attached(
+                &mut w,
+                session_info("scratch-exit", Some("/daemon/home"), 5),
+            )
+            .await;
+            write_frame(
+                &mut w,
+                MessageKind::Exited,
+                &json(&ExitedNotice {
+                    id: "scratch-exit".to_string(),
+                    code: 0,
+                }),
+            )
+            .await
+            .unwrap();
+            // 等客户端读到 Exited 后断开。
+            let _ = read_frame(&mut r).await;
+        });
+        let (_out_tx, out_rx) = async_channel::unbounded();
+        let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiMsg>();
+        let _link = DaemonLink::spawn(
+            LinkTarget::Address(addr),
+            LinkMode::CreateScratch { cols: 80, rows: 24 },
+            out_rx,
+            ui_tx,
+        );
+        let mut saw_exited = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            let msg = tokio::time::timeout_at(deadline, ui_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match msg {
+                UiMsg::Exited => {
+                    saw_exited = true;
+                    break;
+                }
+                UiMsg::Attached { .. } | UiMsg::ReplayDone | UiMsg::Meta { .. } => {}
+                _ => panic!("expected exit notification"),
+            }
+        }
+        assert!(saw_exited);
+        let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+    }
+}

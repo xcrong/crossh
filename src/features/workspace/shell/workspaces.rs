@@ -281,6 +281,7 @@ impl AppShell {
 
     /// 按 remote.toml 对账工作区槽位：只增删/重连对应远端，绝不清空本机工作区。
     pub(crate) fn sync_remote_workspaces(&mut self, cx: &mut Context<Self>) {
+        let previous_active_target = self.active_slot_target();
         let cfg = remote::load_config().unwrap_or_default();
         let active_key = self
             .workspaces
@@ -360,6 +361,10 @@ impl AppShell {
             self.remote_mode = slot.binding.is_some();
             self.status = status_for_connection(&self.workspace.connection);
         }
+        if previous_active_target != self.active_slot_target() {
+            // 配置移除活动远端或同名换指纹：关闭旧目标临时会话，下次打开重建。
+            self.close_scratch_for_shutdown(cx);
+        }
         for key in keys_to_start {
             self.start_slot_connection(key, cx);
         }
@@ -371,6 +376,7 @@ impl AppShell {
             return;
         }
         let old_index = self.active_workspace;
+        let previous_target = self.active_slot_target();
         let mut incoming = self.workspaces[index].parked.take().unwrap_or_default();
         std::mem::swap(&mut self.workspace, &mut incoming.state);
         std::mem::swap(&mut self.git_sync, &mut incoming.git_sync);
@@ -384,6 +390,7 @@ impl AppShell {
         self.git_fetching.clear();
         self.workspaces[old_index].parked = Some(incoming);
         self.active_workspace = index;
+        let target_changed = previous_target != self.active_slot_target();
 
         self.remote_mode = self.workspaces[index].binding.is_some();
         self.persist_active_workspace_target(cx);
@@ -395,9 +402,12 @@ impl AppShell {
         self.inbox_visible = false;
         self.inbox_task = None;
         self.hide_link_preview(cx);
+        if target_changed {
+            // 临时终端单例不跨目标：目标变更即关闭旧会话，下次打开懒创建。
+            let _ = self.close_scratch_for_shutdown(cx);
+        }
         if self.remote_mode {
             // 本地附属能力不跟随进远端工作区。
-            self.close_scratch_for_shutdown(cx);
             self.system_monitor.visible = false;
             self.system_sampler = None;
             self._system_monitor_task.take();
@@ -796,16 +806,22 @@ mod tests {
         );
         let local = WorkspaceSlot::new(WorkspaceKey::Local, None, true);
         assert_eq!(local.target(), DataTarget::Local);
-        // 本地槽位不依赖协商能力，恒启用 Git / 笔记。
+        // 本地槽位不依赖协商能力，恒启用 Git / 笔记 / 临时终端。
         assert!(local.supports(capabilities::GIT_V1));
         assert!(local.supports(capabilities::NOTE_V1));
+        assert!(local.supports(capabilities::REMOTE_SCRATCH_V1));
         // 远端未协商能力时禁用，协商哪项只开哪项。
         let mut remote = WorkspaceSlot::new(WorkspaceKey::Remote("mac".into()), Some(first), true);
         assert!(!remote.supports(capabilities::GIT_V1));
         assert!(!remote.supports(capabilities::NOTE_V1));
+        assert!(!remote.supports(capabilities::REMOTE_SCRATCH_V1));
         remote.capabilities.push(capabilities::GIT_V1.to_string());
         assert!(remote.supports(capabilities::GIT_V1));
         assert!(!remote.supports(capabilities::NOTE_V1));
+        remote
+            .capabilities
+            .push(capabilities::REMOTE_SCRATCH_V1.to_string());
+        assert!(remote.supports(capabilities::REMOTE_SCRATCH_V1));
     }
 
     #[test]

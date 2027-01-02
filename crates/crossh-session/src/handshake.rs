@@ -45,6 +45,11 @@ pub mod capabilities {
     /// 不支持的对端：客户端不发送笔记请求并保持远端笔记入口隐藏/禁用，
     /// 不回退访问本机笔记库；daemon 对未协商连接的笔记帧回固定能力错误。
     pub const NOTE_V1: &str = "note-v1";
+    /// 远端临时终端：复用 `Create` 帧 + `CreateRequest.scratch`，由远端 daemon
+    /// 解析用户主目录与自身环境创建交互 shell（不进入工作区）。
+    /// 不支持的对端：客户端隐藏/禁用远端临时终端且不回退本机 shell；
+    /// daemon 拒绝未协商连接的 scratch 创建并回固定 `capability_required`。
+    pub const REMOTE_SCRATCH_V1: &str = "remote-scratch-v1";
 }
 
 /// 握手请求载荷（`MessageKind::Hello` 的 JSON）。

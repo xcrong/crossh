@@ -20,8 +20,15 @@ use crossh_session::data_protocol::{
 use crossh_session::handshake::{
     ErrorPayload, HandshakeOk, HandshakeRequest, PROTOCOL_VERSION, capabilities,
 };
+#[cfg(unix)]
+use crossh_session::protocol::{
+    AttachedReply, CloseRequest, CreateRequest, CreatedReply, ExitedNotice, ListReply,
+    decode_output,
+};
 use crossh_session::protocol::{MAX_FRAME, MessageKind, decode_frame, encode_frame};
 use crossh_session::remote::{self, DaemonCredentials, RemoteBinding};
+#[cfg(unix)]
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
@@ -74,15 +81,27 @@ struct Daemon {
 
 impl Daemon {
     fn spawn_with_config(config: &Path, cache: PathBuf, cred: DaemonCredentials) -> Self {
+        Self::spawn_with_env(config, cache, cred, &[])
+    }
+
+    fn spawn_with_env(
+        config: &Path,
+        cache: PathBuf,
+        cred: DaemonCredentials,
+        envs: &[(&str, &str)],
+    ) -> Self {
         std::fs::create_dir_all(&cache).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_crossh-daemon"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crossh-daemon"));
+        command
             .env("CROSSH_CONFIG_DIR", config)
             .env("CROSSH_CACHE_DIR", &cache)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn crossh-daemon");
+            .stderr(Stdio::null());
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let child = command.spawn().expect("spawn crossh-daemon");
         let mut daemon = Self {
             cache,
             cred,
@@ -228,6 +247,69 @@ fn read_error(stream: &mut TcpStream) -> ErrorPayload {
     let (kind, payload) = read_raw_frame(stream).unwrap();
     assert_eq!(kind, MessageKind::Error);
     serde_json::from_slice(&payload).unwrap()
+}
+
+#[cfg(unix)]
+async fn read_async_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<(MessageKind, Vec<u8>)> {
+    let mut head = [0u8; 5];
+    r.read_exact(&mut head).await?;
+    let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+    if !(1..=MAX_FRAME).contains(&len) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad frame"));
+    }
+    let mut payload = vec![0u8; len - 1];
+    r.read_exact(&mut payload).await?;
+    let mut whole = Vec::with_capacity(4 + len);
+    whole.extend_from_slice(&head[..4]);
+    whole.push(head[4]);
+    whole.extend_from_slice(&payload);
+    decode_frame(&whole).map_err(io::Error::other)
+}
+
+#[cfg(unix)]
+async fn send_async_frame<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    kind: MessageKind,
+    payload: &[u8],
+) -> io::Result<()> {
+    w.write_all(&encode_frame(kind, payload)?).await
+}
+
+#[cfg(unix)]
+async fn async_handshake<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    r: &mut R,
+    w: &mut W,
+    token: &str,
+    caps: &[&str],
+) -> HandshakeOk {
+    let hello = HandshakeRequest {
+        version: PROTOCOL_VERSION,
+        capabilities: caps.iter().map(|cap| cap.to_string()).collect(),
+        token: token.to_string(),
+    };
+    send_async_frame(w, MessageKind::Hello, &serde_json::to_vec(&hello).unwrap())
+        .await
+        .unwrap();
+    let (kind, payload) = read_async_frame(r).await.unwrap();
+    assert_eq!(kind, MessageKind::Welcome);
+    serde_json::from_slice(&payload).unwrap()
+}
+
+#[cfg(unix)]
+fn scratch_create_request(
+    cwd: Option<&str>,
+    env: Option<Vec<(String, String)>>,
+    command: Option<Vec<String>>,
+) -> CreateRequest {
+    CreateRequest {
+        shell: None,
+        cwd: cwd.map(str::to_string),
+        cols: 100,
+        rows: 30,
+        command,
+        env,
+        scratch: true,
+    }
 }
 
 fn protocol_gates_against_real_daemon(port: u16, token: &str) {
@@ -837,4 +919,296 @@ fn remote_git_note_roundtrip_isolation_reconnect_and_daemon_restart() {
     assert!(!logs.contains(private_marker), "日志泄露笔记正文: {logs}");
 
     restarted.stop();
+}
+
+#[cfg(unix)]
+type ScratchStream = (
+    tokio::io::ReadHalf<remote::DaemonStream>,
+    tokio::io::WriteHalf<remote::DaemonStream>,
+);
+
+#[cfg(unix)]
+async fn reject_unnegotiated_remote_scratch(binding: &RemoteBinding) {
+    let addr = binding.addr();
+    let stream = remote::connect_stream(&addr).await.unwrap();
+    let (mut r, mut w) = tokio::io::split(stream);
+    let welcome = async_handshake(&mut r, &mut w, &binding.token, &[]).await;
+    assert!(
+        !welcome
+            .capabilities
+            .iter()
+            .any(|cap| cap == capabilities::REMOTE_SCRATCH_V1)
+    );
+    let req = scratch_create_request(
+        Some("/client-must-not-be-used"),
+        Some(vec![(
+            "CROSSH_REMOTE_SCRATCH_TEST".to_string(),
+            "client-only".to_string(),
+        )]),
+        None,
+    );
+    send_async_frame(
+        &mut w,
+        MessageKind::Create,
+        &serde_json::to_vec(&req).unwrap(),
+    )
+    .await
+    .unwrap();
+    let (kind, payload) = read_async_frame(&mut r).await.unwrap();
+    assert_eq!(kind, MessageKind::Error);
+    let error: ErrorPayload = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(error.code, "capability_required");
+    send_async_frame(&mut w, MessageKind::List, &[])
+        .await
+        .unwrap();
+    let (kind, payload) = read_async_frame(&mut r).await.unwrap();
+    assert_eq!(kind, MessageKind::Listed);
+    let listed: ListReply = serde_json::from_slice(&payload).unwrap();
+    assert!(
+        listed.sessions.is_empty(),
+        "unnegotiated remote scratch must not create a session"
+    );
+}
+
+#[cfg(unix)]
+async fn create_remote_scratch_session(
+    binding: &RemoteBinding,
+    remote_home_text: &str,
+) -> (ScratchStream, String) {
+    let addr = binding.addr();
+    let stream = remote::connect_stream(&addr).await.unwrap();
+    let (mut r, mut w) = tokio::io::split(stream);
+    let welcome = async_handshake(
+        &mut r,
+        &mut w,
+        &binding.token,
+        &[capabilities::REMOTE_SCRATCH_V1, capabilities::WORKSPACE_V1],
+    )
+    .await;
+    assert!(
+        welcome
+            .capabilities
+            .iter()
+            .any(|cap| cap == capabilities::REMOTE_SCRATCH_V1)
+    );
+    let bad = scratch_create_request(
+        None,
+        None,
+        Some(vec!["echo".to_string(), "nope".to_string()]),
+    );
+    send_async_frame(
+        &mut w,
+        MessageKind::Create,
+        &serde_json::to_vec(&bad).unwrap(),
+    )
+    .await
+    .unwrap();
+    let (kind, payload) = read_async_frame(&mut r).await.unwrap();
+    assert_eq!(kind, MessageKind::Error);
+    let error: ErrorPayload = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(error.code, "bad_request");
+
+    let valid = scratch_create_request(
+        Some("/client-must-not-be-used"),
+        Some(vec![
+            (
+                "CROSSH_REMOTE_SCRATCH_TEST".to_string(),
+                "client-only".to_string(),
+            ),
+            ("HOME".to_string(), "/client-home".to_string()),
+        ]),
+        None,
+    );
+    send_async_frame(
+        &mut w,
+        MessageKind::Create,
+        &serde_json::to_vec(&valid).unwrap(),
+    )
+    .await
+    .unwrap();
+    let (kind, payload) = read_async_frame(&mut r).await.unwrap();
+    assert_eq!(kind, MessageKind::Created);
+    let created: CreatedReply = serde_json::from_slice(&payload).unwrap();
+    let sid = created.session.id.clone();
+    assert_eq!(created.session.cwd.as_deref(), Some(remote_home_text));
+    assert!(created.session.project_id.is_none());
+    assert!(created.session.tab_id.is_none());
+    assert!(created.session.pane_id.is_none());
+    let (kind, payload) = read_async_frame(&mut r).await.unwrap();
+    assert_eq!(kind, MessageKind::Attached);
+    let attached: AttachedReply = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(attached.session.id, sid);
+    ((r, w), sid)
+}
+
+#[cfg(unix)]
+async fn assert_scratch_shell_io(
+    r: &mut tokio::io::ReadHalf<remote::DaemonStream>,
+    w: &mut tokio::io::WriteHalf<remote::DaemonStream>,
+    remote_home_text: &str,
+) {
+    let input = b"printf 'SCRATCH_MARK:%s:%s:%s\\n' \"$PWD\" \"$CROSSH_REMOTE_SCRATCH_TEST\" \"$(stty size)\"\n";
+    send_async_frame(w, MessageKind::Input, input)
+        .await
+        .unwrap();
+    let expected = format!("SCRATCH_MARK:{remote_home_text}:daemon-only:30 100");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut output = Vec::new();
+    loop {
+        if String::from_utf8_lossy(&output).contains(&expected) {
+            break;
+        }
+        let (kind, payload) = tokio::time::timeout_at(deadline, read_async_frame(r))
+            .await
+            .unwrap()
+            .unwrap();
+        match kind {
+            MessageKind::Output => {
+                let (_, bytes) = decode_output(&payload).unwrap();
+                output.extend_from_slice(&bytes);
+            }
+            MessageKind::Exited => panic!("scratch shell exited before marker"),
+            _ => {}
+        }
+    }
+    let text = String::from_utf8_lossy(&output);
+    assert!(
+        text.contains(&expected),
+        "missing daemon shell output: {text:?}"
+    );
+    assert!(!text.contains("/client-must-not-be-used"));
+    assert!(!text.contains("client-only"));
+}
+
+#[cfg(unix)]
+async fn assert_scratch_close(
+    r: &mut tokio::io::ReadHalf<remote::DaemonStream>,
+    w: &mut tokio::io::WriteHalf<remote::DaemonStream>,
+    watcher: &mut crossh_session::Client,
+    sid: &str,
+) {
+    send_async_frame(
+        w,
+        MessageKind::Close,
+        &serde_json::to_vec(&CloseRequest {
+            id: sid.to_string(),
+        })
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let (kind, payload) = tokio::time::timeout_at(deadline, read_async_frame(r))
+            .await
+            .unwrap()
+            .unwrap();
+        if kind == MessageKind::Exited {
+            let exited: ExitedNotice = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(exited.id, sid);
+            break;
+        }
+    }
+    let mut removed = false;
+    for _ in 0..50 {
+        let sessions = watcher.list().await.unwrap();
+        if sessions.iter().all(|session| session.id != sid) {
+            removed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(removed, "closed scratch session must be removed from list");
+}
+
+/// 远端临时终端：真实 daemon/TLS 下的能力门控、daemon 主目录/环境归属、
+/// 输入输出与关闭，以及不进入工作区快照。
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_scratch_terminal_uses_daemon_home_env_and_capability_gates() {
+    let root = TestRoot::new("scratch");
+    let config = root.0.join("config");
+    let cache = root.0.join("cache");
+    std::fs::create_dir_all(&config).unwrap();
+    let remote_home = root.0.join("daemon-home");
+    std::fs::create_dir_all(&remote_home).unwrap();
+    let remote_home_text = remote_home.to_string_lossy().into_owned();
+    let port = free_port();
+    let cred = remote::generate_credentials(port).unwrap();
+    remote::save_daemon_credentials_in(&config, &cred).unwrap();
+    let mut daemon = Daemon::spawn_with_env(
+        &config,
+        cache,
+        cred.clone(),
+        &[
+            ("HOME", remote_home_text.as_str()),
+            ("CROSSH_REMOTE_SCRATCH_TEST", "daemon-only"),
+        ],
+    );
+    let binding = daemon.binding("linux");
+    let addr = binding.addr();
+
+    // 本机回环即便协商具备能力也不是远端连接：拒绝 scratch，连接保持存活。
+    let (loopback_port, loopback_token) = daemon.loopback_addr();
+    {
+        let mut stream = raw_connect(loopback_port);
+        let welcome = raw_handshake(
+            &mut stream,
+            &loopback_token,
+            &[capabilities::REMOTE_SCRATCH_V1],
+        );
+        assert!(
+            welcome
+                .capabilities
+                .iter()
+                .any(|cap| cap == capabilities::REMOTE_SCRATCH_V1)
+        );
+        let req = scratch_create_request(None, None, None);
+        send_raw_frame(
+            &mut stream,
+            MessageKind::Create,
+            &serde_json::to_vec(&req).unwrap(),
+        )
+        .unwrap();
+        let error = read_error(&mut stream);
+        assert_eq!(error.code, "capability_required");
+        send_raw_frame(&mut stream, MessageKind::List, &[]).unwrap();
+        let (kind, payload) = read_raw_frame(&mut stream).unwrap();
+        assert_eq!(kind, MessageKind::Listed);
+        let listed: ListReply = serde_json::from_slice(&payload).unwrap();
+        assert!(
+            listed.sessions.is_empty(),
+            "loopback scratch must not create a session: {:?}",
+            listed.sessions
+        );
+    }
+
+    // 远端连接未协商 remote-scratch-v1：拒绝且不创建会话，连接保持可用。
+    reject_unnegotiated_remote_scratch(&binding).await;
+
+    // 协商具备能力：非空 command 拒绝但连接存活；合法 scratch 忽略客户端 cwd/env。
+    let ((mut r, mut w), sid) = create_remote_scratch_session(&binding, &remote_home_text).await;
+
+    // 会话存在但无工作区归属，不出现在工作区快照。
+    let mut watcher = crossh_session::Client::connect_to(&addr).await.unwrap();
+    let sessions = watcher.list().await.unwrap();
+    let listed = sessions
+        .iter()
+        .find(|session| session.id == sid)
+        .expect("scratch session should be listed");
+    assert!(listed.project_id.is_none());
+    assert!(listed.tab_id.is_none());
+    assert!(listed.pane_id.is_none());
+    let snapshot = watcher.workspace_get().await.unwrap();
+    assert!(
+        snapshot.projects.is_empty(),
+        "remote scratch must not enter workspace snapshot"
+    );
+
+    // 输入在 daemon shell 执行：cwd=daemon 主目录、env=daemon 环境、尺寸=请求值。
+    assert_scratch_shell_io(&mut r, &mut w, &remote_home_text).await;
+
+    // 显式 Close 结束会话并从 daemon 会话表移除。
+    assert_scratch_close(&mut r, &mut w, &mut watcher, &sid).await;
+    daemon.stop();
 }

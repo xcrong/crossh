@@ -56,6 +56,7 @@ fn server_capabilities() -> Vec<String> {
         capabilities::AUTO_INPUT_V1,
         capabilities::GIT_V1,
         capabilities::NOTE_V1,
+        capabilities::REMOTE_SCRATCH_V1,
     ]
     .into_iter()
     .map(str::to_string)
@@ -454,6 +455,7 @@ fn spawn_effect_runtime(
                         rows: size.rows,
                         command: None,
                         env: Some(crossh_core::env::snapshot()),
+                        scratch: false,
                     };
                     match spawn_session(&req).await {
                         Ok(handle) => {
@@ -596,6 +598,9 @@ struct DaemonConn {
     reattach_nudge: bool,
     /// 双方协商出的 `smallest-size-v1`：允许 observer 上报目标尺寸并按权威几何渲染。
     smallest_size: bool,
+    /// 本次连接来自远端（LAN TLS）且双方协商出 `remote-scratch-v1`：
+    /// 仅此类连接接受 `CreateRequest.scratch`。
+    remote_scratch_allowed: bool,
     bound: Option<Handle>,
     /// 当前接入的转发任务（切换绑定/断开时 abort）。
     fwd: Option<tokio::task::JoinHandle<()>>,
@@ -646,6 +651,10 @@ async fn handle_conn(
         .capabilities
         .iter()
         .any(|cap| cap == capabilities::NOTE_V1);
+    let scratch_enabled = accepted
+        .capabilities
+        .iter()
+        .any(|cap| cap == capabilities::REMOTE_SCRATCH_V1);
     let data_slots = Arc::new(tokio::sync::Semaphore::new(
         crate::serve_data::MAX_INFLIGHT_DATA_REQUESTS,
     ));
@@ -654,6 +663,7 @@ async fn handle_conn(
         client_id,
         reattach_nudge,
         smallest_size,
+        remote_scratch_allowed: remote && scratch_enabled,
         bound: None,
         fwd: None,
         workspace_attached: false,
@@ -811,6 +821,34 @@ async fn handle_list(
     send_frame(writer, MessageKind::Listed, &body).await
 }
 
+/// 远端 scratch 的 daemon 侧归一化：拒绝非空 `command`，强制 cwd 为 daemon
+/// 用户主目录、`env: None`（走 daemon 自身环境），忽略客户端提供的 cwd/env。
+fn prepare_remote_scratch(
+    mut req: CreateRequest,
+    home: Option<std::path::PathBuf>,
+) -> Result<CreateRequest, (&'static str, &'static str)> {
+    if req
+        .command
+        .as_ref()
+        .is_some_and(|command| !command.is_empty())
+    {
+        return Err((
+            "bad_request",
+            "remote scratch create does not accept a command",
+        ));
+    }
+    let Some(home) = home else {
+        return Err((
+            "home_unavailable",
+            "cannot resolve daemon home directory for remote scratch",
+        ));
+    };
+    req.cwd = Some(home.to_string_lossy().into_owned());
+    req.env = None;
+    req.command = None;
+    Ok(req)
+}
+
 async fn handle_create(
     state: &mut DaemonConn,
     writer: &Arc<Mutex<ConnWriter>>,
@@ -820,6 +858,27 @@ async fn handle_create(
 ) -> io::Result<()> {
     let req: CreateRequest = serde_json::from_slice(payload)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad create"))?;
+    let req = if req.scratch {
+        if !state.remote_scratch_allowed {
+            return send_frame(
+                writer,
+                MessageKind::Error,
+                &err_payload(
+                    "capability_required",
+                    "remote-scratch-v1 capability not negotiated",
+                ),
+            )
+            .await;
+        }
+        match prepare_remote_scratch(req, dirs::home_dir()) {
+            Ok(req) => req,
+            Err((code, message)) => {
+                return send_frame(writer, MessageKind::Error, &err_payload(code, message)).await;
+            }
+        }
+    } else {
+        req
+    };
     let handle = spawn_session(&req).await?;
     let id = handle.lock().await.meta.id.clone();
     sessions.lock().await.insert(id.clone(), handle.clone());
@@ -1723,6 +1782,7 @@ mod tests {
             capabilities::AUTO_INPUT_V1,
             capabilities::GIT_V1,
             capabilities::NOTE_V1,
+            capabilities::REMOTE_SCRATCH_V1,
         ] {
             assert!(
                 server_capabilities().iter().any(|cap| cap == capability),
@@ -1735,6 +1795,33 @@ mod tests {
                 "client should declare {capability}"
             );
         }
+    }
+
+    #[test]
+    fn prepare_remote_scratch_uses_daemon_home_and_rejects_bad_input() {
+        let base = || CreateRequest {
+            shell: Some("/bin/sh".to_string()),
+            cwd: Some("/client-home".to_string()),
+            cols: 100,
+            rows: 30,
+            command: None,
+            env: Some(vec![("CLIENT_ONLY".to_string(), "1".to_string())]),
+            scratch: true,
+        };
+        let ready = prepare_remote_scratch(base(), Some(std::path::PathBuf::from("/daemon/home")))
+            .expect("daemon home resolves scratch");
+        assert_eq!(ready.cwd.as_deref(), Some("/daemon/home"));
+        assert!(ready.env.is_none(), "daemon 自身环境：不得保留客户端 env");
+        assert!(ready.command.is_none());
+        assert!(ready.scratch);
+
+        let mut with_command = base();
+        with_command.command = Some(vec!["echo".to_string(), "nope".to_string()]);
+        let error = prepare_remote_scratch(with_command, Some("/daemon/home".into())).unwrap_err();
+        assert_eq!(error.0, "bad_request");
+
+        let error = prepare_remote_scratch(base(), None).unwrap_err();
+        assert_eq!(error.0, "home_unavailable");
     }
 
     /// 无能力旧客户端：单流 `Output` 回放，不出现新帧 `Size`，末端 `seq` 不变。

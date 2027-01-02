@@ -23,6 +23,7 @@ use crate::features::workspace::toaster::{ToastNotice, ToastTone};
 use crossh_core::editor_launcher;
 use crossh_core::git_status::GitStatus;
 use crossh_core::i18n;
+use crossh_session::handshake::capabilities;
 use crossh_session::workspace::layout::{Rect, clamp_split_ratio, split_child_rects};
 use crossh_session::workspace::{
     Axis, PaneId, PaneNodeSnapshot, PaneSnapshot, PaneStatus, SplitId, TabSnapshot,
@@ -787,7 +788,7 @@ fn render_status_right(shell: &AppShell, cx: &mut Context<AppShell>) -> gpui::Di
         .items_center()
         .gap_1()
         .child(render_connection_indicator(shell, cx));
-    if !shell.remote_mode {
+    if shell.active_slot_supports(capabilities::REMOTE_SCRATCH_V1) {
         right = right.child(
             Button::new("status-scratch")
                 .size(ButtonSize::Icon(px(theme::ICON_BUTTON)))
